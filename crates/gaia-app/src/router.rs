@@ -93,6 +93,9 @@ routes! {
     transfer::MsgTransfer => transfer::transfer,
     tokenfactory::MsgMint => tokenfactory::handle_mint,
     tokenfactory::MsgBurn => tokenfactory::handle_burn,
+    tokenfactory::MsgCreateDenom => tokenfactory::handle_create_denom,
+    tokenfactory::MsgChangeAdmin => tokenfactory::handle_change_admin,
+    tokenfactory::MsgSetDenomMetadata => tokenfactory::handle_set_denom_metadata,
 }
 
 /// Runs a transaction's or a proposal's messages, and those inside them.
@@ -146,6 +149,15 @@ impl MsgRouter for Router<'_> {
         }
         if msg.type_url == tokenfactory::MsgBurn::type_url() {
             return tokenfactory::validate_burn(&decode(msg)?).map(|_| ());
+        }
+        if msg.type_url == tokenfactory::MsgCreateDenom::type_url() {
+            return tokenfactory::validate_create_denom(&decode(msg)?).map(|_| ());
+        }
+        if msg.type_url == tokenfactory::MsgChangeAdmin::type_url() {
+            return tokenfactory::validate_change_admin(&decode(msg)?);
+        }
+        if msg.type_url == tokenfactory::MsgSetDenomMetadata::type_url() {
+            return tokenfactory::validate_set_denom_metadata(&decode(msg)?);
         }
         if msg.type_url == ibc::MsgUpdateClient::type_url()
             && let Some(checked) = ibc::validate_wasm_update(&decode(msg)?)

@@ -1,5 +1,9 @@
-//! `x/tokenfactory`: tokens that contracts mint and burn.
+//! `x/tokenfactory`: tokens that anyone can create, and their admins mint and
+//! burn.
 
+use std::collections::HashSet;
+
+use celestia_proto::cosmos::bank::v1beta1::{DenomUnit, Metadata};
 use celestia_proto::cosmos::base::v1beta1::Coin as ProtoCoin;
 use math::Int;
 use prost::{Message, Name};
@@ -17,6 +21,9 @@ use crate::{tx, unsupported};
 const STORE: &str = "tokenfactory";
 /// `DenomMetadataPrefix` of x/bank.
 const BANK_METADATA_KEY: u8 = 1;
+const PARAMS_KEY: u8 = 0;
+const MAX_SUBDENOM_LENGTH: usize = 44;
+const MAX_CREATOR_LENGTH: usize = 75;
 
 /// The `TokenFactoryMsg` of the module's bindings. Go's decoder accepts more
 /// than this one does; what this one refuses is not supported.
@@ -78,6 +85,53 @@ pub(crate) struct MsgBurn {
 #[derive(Clone, PartialEq, Message)]
 pub(crate) struct MsgBurnResponse {}
 
+/// Creates the denom `factory/{sender}/{subdenom}`.
+#[derive(Clone, PartialEq, Message)]
+pub(crate) struct MsgCreateDenom {
+    #[prost(string, tag = "1")]
+    sender: String,
+    #[prost(string, tag = "2")]
+    subdenom: String,
+}
+
+#[derive(Clone, PartialEq, Message)]
+pub(crate) struct MsgCreateDenomResponse {
+    #[prost(string, tag = "1")]
+    new_token_denom: String,
+}
+
+#[derive(Clone, PartialEq, Message)]
+pub(crate) struct MsgChangeAdmin {
+    #[prost(string, tag = "1")]
+    sender: String,
+    #[prost(string, tag = "2")]
+    denom: String,
+    #[prost(string, tag = "3")]
+    new_admin: String,
+}
+
+#[derive(Clone, PartialEq, Message)]
+pub(crate) struct MsgChangeAdminResponse {}
+
+#[derive(Clone, PartialEq, Message)]
+pub(crate) struct MsgSetDenomMetadata {
+    #[prost(string, tag = "1")]
+    sender: String,
+    #[prost(message, optional, tag = "2")]
+    metadata: Option<Metadata>,
+}
+
+#[derive(Clone, PartialEq, Message)]
+pub(crate) struct MsgSetDenomMetadataResponse {}
+
+#[derive(Clone, PartialEq, Message)]
+struct Params {
+    #[prost(message, repeated, tag = "1")]
+    denom_creation_fee: Vec<ProtoCoin>,
+    #[prost(uint64, tag = "2")]
+    denom_creation_gas_consume: u64,
+}
+
 macro_rules! names {
     ($($name:ident)*) => {
         $(impl Name for $name {
@@ -91,7 +145,13 @@ macro_rules! names {
     };
 }
 
-names!(MsgMint MsgMintResponse MsgBurn MsgBurnResponse);
+names!(
+    MsgMint MsgMintResponse
+    MsgBurn MsgBurnResponse
+    MsgCreateDenom MsgCreateDenomResponse
+    MsgChangeAdmin MsgChangeAdminResponse
+    MsgSetDenomMetadata MsgSetDenomMetadataResponse
+);
 
 fn error(code: u32, log: &str) -> SdkError {
     SdkError::new(STORE, code, log)
@@ -192,6 +252,276 @@ pub(crate) fn handle_burn(ctx: &mut Context<'_>, msg: &MsgBurn) -> Result<MsgBur
     Ok(MsgBurnResponse {})
 }
 
+fn check_sender(sender: &str) -> Result<()> {
+    acc_address(sender)
+        .map(|_| ())
+        .map_err(|e| errors::invalid_address(format!("Invalid sender address ({})", e.log)))
+}
+
+/// An error that Go makes without a code.
+fn plain(log: impl Into<String>) -> SdkError {
+    sdk::error::internal(log.into())
+}
+
+/// `sdk.ValidateDenom`.
+fn validate_denom(denom: &str) -> Result<()> {
+    if sdk::coins::is_valid_denom(denom) {
+        Ok(())
+    } else {
+        Err(plain(format!("invalid denom: {denom}")))
+    }
+}
+
+/// `GetTokenDenom`.
+fn token_denom(creator: &str, subdenom: &str) -> Result<String> {
+    if subdenom.len() > MAX_SUBDENOM_LENGTH {
+        let log = format!("subdenom too long, max length is {MAX_SUBDENOM_LENGTH} bytes");
+        return Err(error(8, &log));
+    }
+    if creator.len() > MAX_CREATOR_LENGTH {
+        let log = format!("creator too long, max length is {MAX_CREATOR_LENGTH} bytes");
+        return Err(error(9, &log));
+    }
+    // Valid addresses have no slash.
+    let denom = format!("factory/{creator}/{subdenom}");
+    validate_denom(&denom)?;
+    Ok(denom)
+}
+
+/// `MsgCreateDenom.ValidateBasic`. Returns the denom to create.
+pub(crate) fn validate_create_denom(msg: &MsgCreateDenom) -> Result<String> {
+    check_sender(&msg.sender)?;
+    token_denom(&msg.sender, &msg.subdenom).map_err(|e| error(4, "invalid denom").wrap(e.log))
+}
+
+fn metadata_key(denom: &str) -> Vec<u8> {
+    [&[BANK_METADATA_KEY], denom.as_bytes()].concat()
+}
+
+pub(crate) fn handle_create_denom(
+    ctx: &mut Context<'_>,
+    msg: &MsgCreateDenom,
+) -> Result<MsgCreateDenomResponse> {
+    let denom = validate_create_denom(msg)?;
+    if ctx.get(x_bank::STORE_KEY, &metadata_key(&denom))?.is_some() {
+        let log = "attempting to create a denom that already exists (has bank metadata)";
+        return Err(error(2, log));
+    }
+    charge(ctx, &msg.sender)?;
+
+    let metadata = Metadata {
+        denom_units: vec![DenomUnit {
+            denom: denom.clone(),
+            ..DenomUnit::default()
+        }],
+        base: denom.clone(),
+        display: denom.clone(),
+        name: denom.clone(),
+        symbol: denom.clone(),
+        ..Metadata::default()
+    };
+    x_bank::set_denom_metadata(ctx, &metadata)?;
+    set_admin(ctx, &denom, &msg.sender)?;
+    let key = format!("creator|{}|{denom}", msg.sender);
+    ctx.set(STORE, key.into_bytes(), denom.clone().into_bytes())?;
+    ctx.events.emit(event(
+        "create_denom",
+        [
+            ("creator", msg.sender.clone()),
+            ("new_token_denom", denom.clone()),
+        ],
+    ));
+    Ok(MsgCreateDenomResponse {
+        new_token_denom: denom,
+    })
+}
+
+/// `chargeForCreateDenom`: in Gaia, the fee goes to the community pool.
+fn charge(ctx: &mut Context<'_>, creator: &str) -> Result<()> {
+    let params = ctx.get(STORE, &[PARAMS_KEY])?.unwrap_or_default();
+    let params =
+        Params::decode(params.as_slice()).map_err(|e| sdk::error::go_panic(e.to_string()))?;
+    if !params.denom_creation_fee.is_empty() {
+        let creator = acc_address(creator)?;
+        if tx::is_disputed(&creator) {
+            return Err(unsupported("a denom created by a module account"));
+        }
+        let fee = Coins::from_proto(&params.denom_creation_fee)?;
+        x_distribution::keeper::fund_community_pool(ctx, &fee, &creator)?;
+    }
+    let gas = params.denom_creation_gas_consume;
+    if gas != 0 {
+        let reason = "consume denom creation gas";
+        ctx.gas
+            .consume(gas, reason)
+            .map_err(|_| errors::out_of_gas(reason))?;
+    }
+    Ok(())
+}
+
+/// `setAuthorityMetadata`.
+fn set_admin(ctx: &mut Context<'_>, denom: &str, admin: &str) -> Result<()> {
+    let authority = DenomAuthorityMetadata {
+        admin: admin.to_owned(),
+    };
+    ctx.set(STORE, admin_key(denom), authority.encode_to_vec())
+}
+
+fn admin_key(denom: &str) -> Vec<u8> {
+    format!("denoms|{denom}|authoritymetadata").into_bytes()
+}
+
+/// `MsgChangeAdmin.ValidateBasic`.
+pub(crate) fn validate_change_admin(msg: &MsgChangeAdmin) -> Result<()> {
+    check_sender(&msg.sender)?;
+    acc_address(&msg.new_admin)
+        .map_err(|e| errors::invalid_address(format!("Invalid address ({})", e.log)))?;
+    validate_denom(&msg.denom)?;
+    check_denom(&msg.denom)
+}
+
+pub(crate) fn handle_change_admin(
+    ctx: &mut Context<'_>,
+    msg: &MsgChangeAdmin,
+) -> Result<MsgChangeAdminResponse> {
+    check_admin(ctx, &msg.denom, &msg.sender)?;
+    set_admin(ctx, &msg.denom, &msg.new_admin)?;
+    ctx.events.emit(event(
+        "change_admin",
+        [
+            ("denom", msg.denom.clone()),
+            ("new_admin", msg.new_admin.clone()),
+        ],
+    ));
+    Ok(MsgChangeAdminResponse {})
+}
+
+/// `MsgSetDenomMetadata.ValidateBasic`.
+pub(crate) fn validate_set_denom_metadata(msg: &MsgSetDenomMetadata) -> Result<()> {
+    check_sender(&msg.sender)?;
+    let metadata = msg.metadata.clone().unwrap_or_default();
+    validate_metadata(&metadata)?;
+    check_denom(&metadata.base)
+}
+
+pub(crate) fn handle_set_denom_metadata(
+    ctx: &mut Context<'_>,
+    msg: &MsgSetDenomMetadata,
+) -> Result<MsgSetDenomMetadataResponse> {
+    let metadata = msg.metadata.clone().unwrap_or_default();
+    validate_metadata(&metadata)?;
+    check_admin(ctx, &metadata.base, &msg.sender)?;
+    x_bank::set_denom_metadata(ctx, &metadata)?;
+    ctx.events.emit(event(
+        "set_denom_metadata",
+        [
+            ("denom", metadata.base.clone()),
+            ("denom_metadata", metadata_text(&metadata)),
+        ],
+    ));
+    Ok(MsgSetDenomMetadataResponse {})
+}
+
+/// `Metadata.Validate` of x/bank.
+fn validate_metadata(metadata: &Metadata) -> Result<()> {
+    let blank = |field: &str| plain(format!("{field} field cannot be blank"));
+    if metadata.name.trim().is_empty() {
+        return Err(blank("name"));
+    }
+    if metadata.symbol.trim().is_empty() {
+        return Err(blank("symbol"));
+    }
+    validate_denom(&metadata.base).map_err(|e| e.wrap("invalid metadata base denom"))?;
+    validate_denom(&metadata.display).map_err(|e| e.wrap("invalid metadata display denom"))?;
+    let mut seen = HashSet::new();
+    let mut last_exponent = None;
+    for unit in &metadata.denom_units {
+        match last_exponent {
+            None if unit.denom != metadata.base || unit.exponent != 0 => {
+                let base = &metadata.base;
+                let log = format!("the first denomination unit must be {base}, with exponent 0");
+                return Err(plain(log));
+            }
+            Some(last) if last >= unit.exponent => {
+                return Err(plain("denom units should be sorted asc by exponent"));
+            }
+            _ => last_exponent = Some(unit.exponent),
+        }
+        if !seen.insert(&unit.denom) {
+            let log = format!("duplicate denomination unit {}", unit.denom);
+            return Err(plain(log));
+        }
+        validate_denom(&unit.denom).map_err(|e| e.wrap("invalid denom unit"))?;
+        let mut aliases = HashSet::new();
+        for alias in &unit.aliases {
+            if alias.trim().is_empty() || !aliases.insert(alias) {
+                let log = format!("blank or duplicate alias for denom unit {}", unit.denom);
+                return Err(plain(log));
+            }
+        }
+    }
+    if !seen.contains(&metadata.display) {
+        let display = &metadata.display;
+        let log =
+            format!("metadata must contain a denomination unit with display denom '{display}'");
+        return Err(plain(log));
+    }
+    Ok(())
+}
+
+/// The metadata in protobuf's compact text format.
+fn metadata_text(metadata: &Metadata) -> String {
+    let units: String = metadata
+        .denom_units
+        .iter()
+        .map(|unit| {
+            let exponent = match unit.exponent {
+                0 => String::new(),
+                exponent => format!("exponent:{exponent} "),
+            };
+            let aliases: String = unit.aliases.iter().map(|a| quoted("aliases", a)).collect();
+            let denom = text_field("denom", &unit.denom);
+            format!("denom_units:<{denom}{exponent}{aliases}> ")
+        })
+        .collect();
+    [
+        text_field("description", &metadata.description),
+        units,
+        text_field("base", &metadata.base),
+        text_field("display", &metadata.display),
+        text_field("name", &metadata.name),
+        text_field("symbol", &metadata.symbol),
+        text_field("uri", &metadata.uri),
+        text_field("uri_hash", &metadata.uri_hash),
+    ]
+    .concat()
+}
+
+fn text_field(name: &str, value: &str) -> String {
+    if value.is_empty() {
+        String::new()
+    } else {
+        quoted(name, value)
+    }
+}
+
+fn quoted(name: &str, value: &str) -> String {
+    let mut text = format!("{name}:\"");
+    for byte in value.bytes() {
+        match byte {
+            b'\n' => text.push_str("\\n"),
+            b'\r' => text.push_str("\\r"),
+            b'\t' => text.push_str("\\t"),
+            b'"' => text.push_str("\\\""),
+            b'\\' => text.push_str("\\\\"),
+            0x20..=0x7e => text.push(byte.into()),
+            _ => text.push_str(&format!("\\{byte:03o}")),
+        }
+    }
+    text.push_str("\" ");
+    text
+}
+
 /// The message server's `Burn` of one coin.
 fn burn(ctx: &mut Context<'_>, msg: &MsgBurn, coins: &Coins) -> Result<()> {
     let denom = coins.iter().next().map_or("", |coin| &coin.denom);
@@ -225,8 +555,7 @@ fn burn(ctx: &mut Context<'_>, msg: &MsgBurn, coins: &Coins) -> Result<()> {
 }
 
 fn check_admin(ctx: &mut Context<'_>, denom: &str, sender: &str) -> Result<()> {
-    let key = format!("denoms|{denom}|authoritymetadata");
-    let authority = ctx.get(STORE, key.as_bytes())?.unwrap_or_default();
+    let authority = ctx.get(STORE, &admin_key(denom))?.unwrap_or_default();
     let authority = DenomAuthorityMetadata::decode(authority.as_slice())
         .map_err(|e| errors::logic(e.to_string()))?;
     if authority.admin == sender {
@@ -239,8 +568,7 @@ fn check_admin(ctx: &mut Context<'_>, denom: &str, sender: &str) -> Result<()> {
 /// The message server's `Mint` of one coin. An empty `recipient` is the sender.
 fn mint(ctx: &mut Context<'_>, sender: &str, coins: &Coins, recipient: &str) -> Result<()> {
     let denom = coins.iter().next().map_or("", |coin| &coin.denom);
-    let metadata = [&[BANK_METADATA_KEY], denom.as_bytes()].concat();
-    if ctx.get(x_bank::STORE_KEY, &metadata)?.is_none() {
+    if ctx.get(x_bank::STORE_KEY, &metadata_key(denom))?.is_none() {
         return Err(error(10, "denom does not exist").wrap(format!("denom: {denom}")));
     }
     check_admin(ctx, denom, sender)?;
@@ -360,7 +688,13 @@ mod tests {
         crate::configure_shared_crates().unwrap();
         sdk::version::set_app_version(12);
         let mut stores = MultiStore::new();
-        for store in [STORE, x_auth::STORE_KEY, x_bank::STORE_KEY] {
+        let stores_used = [
+            STORE,
+            x_auth::STORE_KEY,
+            x_bank::STORE_KEY,
+            x_distribution::STORE_KEY,
+        ];
+        for store in stores_used {
             stores.mount(store, Kind::Iavl).unwrap();
         }
         let ctx = &mut Context::new(&mut stores, Header::default(), ExecMode::Finalize);
@@ -376,8 +710,8 @@ mod tests {
         x_auth::set_account(ctx, &Account::Module(account)).unwrap();
         let admin = x_auth::bech32(&CONTRACT).unwrap();
         let denom = format!("factory/{admin}/share");
-        let metadata = [&[BANK_METADATA_KEY], denom.as_bytes()].concat();
-        ctx.set(x_bank::STORE_KEY, metadata, vec![]).unwrap();
+        ctx.set(x_bank::STORE_KEY, metadata_key(&denom), vec![])
+            .unwrap();
         let authority = DenomAuthorityMetadata { admin };
         let key = format!("denoms|{denom}|authoritymetadata").into_bytes();
         ctx.set(STORE, key, authority.encode_to_vec()).unwrap();
@@ -450,6 +784,112 @@ mod tests {
             assert!(handle_mint(ctx, &message).is_err());
             message.mint_to_address = "cosmos1".into();
             assert_eq!(validate_mint(&message).unwrap_err().code, 7);
+        });
+    }
+
+    #[test]
+    fn creates_denoms_for_a_fee() {
+        with_denom(|ctx, denom| {
+            let creator = x_auth::bech32(&RECIPIENT).unwrap();
+            let params = Params {
+                denom_creation_fee: vec![Coin::new("uatom", 10).to_proto()],
+                denom_creation_gas_consume: 2_000_000,
+            };
+            ctx.set(STORE, [PARAMS_KEY], params.encode_to_vec())
+                .unwrap();
+            x_distribution::store::set_fee_pool(ctx, &sdk::dec_coins::DecCoins::default()).unwrap();
+            let mut msg = MsgCreateDenom {
+                sender: creator.clone(),
+                subdenom: "a/b".into(),
+            };
+            assert_eq!(handle_create_denom(ctx, &msg).unwrap_err().code, 5);
+            x_bank::set_balance(ctx, &RECIPIENT, &Coin::new("uatom", 15)).unwrap();
+            let before = ctx.gas.consumed();
+            let created = handle_create_denom(ctx, &msg).unwrap().new_token_denom;
+            assert!(ctx.gas.consumed() - before > 2_000_000);
+            assert_eq!(created, format!("factory/{creator}/a/b"));
+            assert_eq!(balance(ctx, &RECIPIENT, "uatom"), Int::from_u64(5));
+            let pool = x_distribution::store::get_fee_pool(ctx).unwrap();
+            assert_eq!(pool.truncate_decimal().unwrap().0.to_string(), "10uatom");
+            check_admin(ctx, &created, &creator).unwrap();
+            let key = format!("creator|{creator}|{created}");
+            let stored = ctx.get(STORE, key.as_bytes()).unwrap();
+            assert_eq!(stored, Some(created.into_bytes()));
+
+            assert_eq!(handle_create_denom(ctx, &msg).unwrap_err().code, 2);
+            for subdenom in ["not valid", &"x".repeat(45)] {
+                msg.subdenom = subdenom.into();
+                assert_eq!(validate_create_denom(&msg).unwrap_err().code, 4);
+            }
+            assert_ne!(denom, msg.subdenom);
+        });
+    }
+
+    #[test]
+    fn only_the_admin_changes_the_admin() {
+        with_denom(|ctx, denom| {
+            let [old, new] =
+                [&CONTRACT[..], &RECIPIENT].map(|address| x_auth::bech32(address).unwrap());
+            let msg = MsgChangeAdmin {
+                sender: old.clone(),
+                denom: denom.into(),
+                new_admin: new.clone(),
+            };
+            validate_change_admin(&msg).unwrap();
+            handle_change_admin(ctx, &msg).unwrap();
+            check_admin(ctx, denom, &new).unwrap();
+            assert_eq!(handle_change_admin(ctx, &msg).unwrap_err().code, 3);
+            let mut other = msg.clone();
+            other.denom = "uatom".into();
+            assert_eq!(validate_change_admin(&other).unwrap_err().code, 4);
+            other.new_admin = String::new();
+            assert_eq!(validate_change_admin(&other).unwrap_err().code, 7);
+        });
+    }
+
+    #[test]
+    fn sets_metadata() {
+        with_denom(|ctx, denom| {
+            let unit = |denom: &str, exponent| DenomUnit {
+                denom: denom.into(),
+                exponent,
+                aliases: vec![],
+            };
+            let metadata = Metadata {
+                description: "The \"share\"\né".into(),
+                denom_units: vec![unit(denom, 0), unit("share", 6)],
+                base: denom.into(),
+                display: "share".into(),
+                name: "Share".into(),
+                symbol: "SHARE".into(),
+                ..Metadata::default()
+            };
+            let msg = MsgSetDenomMetadata {
+                sender: x_auth::bech32(&CONTRACT).unwrap(),
+                metadata: Some(metadata.clone()),
+            };
+            validate_set_denom_metadata(&msg).unwrap();
+            handle_set_denom_metadata(ctx, &msg).unwrap();
+            // As in mainnet block 34404259.
+            let expected = format!(
+                r#"description:"The \"share\"\n\303\251" denom_units:<denom:"{denom}" > denom_units:<denom:"share" exponent:6 > base:"{denom}" display:"share" name:"Share" symbol:"SHARE" "#
+            );
+            let event = ctx.events.take().pop().unwrap();
+            assert_eq!(event.attributes[1].value, expected);
+
+            let changes: [fn(&mut Metadata); 6] = [
+                |m| m.name = " ".into(),
+                |m| m.symbol = String::new(),
+                |m| m.display = "other".into(),
+                |m| m.denom_units.reverse(),
+                |m| m.denom_units[1].exponent = 0,
+                |m| m.denom_units[1].aliases = vec!["a".into(), "a".into()],
+            ];
+            for change in changes {
+                let mut metadata = metadata.clone();
+                change(&mut metadata);
+                assert_eq!(validate_metadata(&metadata).unwrap_err().code, 1);
+            }
         });
     }
 
