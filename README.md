@@ -5,8 +5,8 @@ A Rust implementation of the Cosmos Hub, built on the crates of
 
 **Status: early.** Today this verifies blocks read from an untrusted RPC server,
 restores the Hub's state from a snapshot, and executes blocks with the more
-common transactions. It does **not** run CosmWasm contracts, join the P2P
-network or validate. Do not use it to secure funds.
+common transactions, including calls of CosmWasm contracts. It does **not**
+join the P2P network or validate. Do not use it to secure funds.
 
 ## What works
 
@@ -21,7 +21,7 @@ network or validate. Do not use it to secure funds.
   is the one in a verified header.
 - **`replay`** executes the blocks after a restored state and saves each one
   only if the next header has its app hash and transaction results. It stops at
-  the first block that needs something not implemented, most often CosmWasm.
+  the first block that needs something not implemented.
 - **`gaia_verify::state::get`** reads one key with a proof that it is present
   or absent.
 
