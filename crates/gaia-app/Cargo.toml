@@ -1,0 +1,33 @@
+[package]
+name = "gaia-app"
+description = "The Cosmos Hub state machine (Gaia v29)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+celestia-core-proto.workspace = true
+celestia-proto.workspace = true
+gaia-state.workspace = true
+math.workspace = true
+multistore.workspace = true
+prost.workspace = true
+prost-types.workspace = true
+protobuf-wkt.workspace = true
+sdk.workspace = true
+x-auth.workspace = true
+x-authz.workspace = true
+x-bank.workspace = true
+x-consensus.workspace = true
+x-distribution.workspace = true
+x-feegrant.workspace = true
+x-gov.workspace = true
+x-slashing.workspace = true
+x-staking.workspace = true
+x-upgrade.workspace = true

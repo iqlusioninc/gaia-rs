@@ -13,10 +13,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Read;
 use std::path::Path;
+use std::sync::Arc;
 
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use flate2::read::GzDecoder;
-use kvdb::DbOptions;
+use kvdb::{DbOptions, KvBackend};
 use multistore::{CommitId, PruningOptions, Store, StoreKind, StoreOptions};
 use sha2::{Digest as _, Sha256};
 use snapshots::proto::snapshot_item::Item;
@@ -190,14 +191,23 @@ fn code_hashes(store: &Store, name: &str) -> Result<BTreeSet<[u8; 32]>> {
         .collect()
 }
 
-fn mount(dir: &Path, stores: &[&str]) -> Result<Store> {
-    let db = kvdb::open_backend(dir, DATABASE, &DbOptions::default())
-        .map_err(|e| anyhow!("open database in {}: {e}", dir.display()))?;
-    let options = StoreOptions {
+/// Opens the database of the state in `dir`, or creates it.
+pub fn open_database(dir: &Path) -> Result<Arc<dyn KvBackend>> {
+    kvdb::open_backend(dir, DATABASE, &DbOptions::default())
+        .map_err(|e| anyhow!("open database in {}: {e}", dir.display()))
+}
+
+/// How the state is stored and pruned.
+#[must_use]
+pub fn store_options() -> StoreOptions {
+    StoreOptions {
         pruning: PruningOptions::sdk_default(),
         ..StoreOptions::default()
-    };
-    let mut store = Store::open(db, options);
+    }
+}
+
+fn mount(dir: &Path, stores: &[&str]) -> Result<Store> {
+    let mut store = Store::open(open_database(dir)?, store_options());
     for name in stores {
         store.mount_store(*name, StoreKind::Iavl)?;
     }

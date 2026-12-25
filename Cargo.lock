@@ -86,6 +86,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c"
 
 [[package]]
+name = "base16ct"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fd307490d624467aa6f74b0eabb77633d1f758a7b25f12bceb0b22e08d9726f6"
+
+[[package]]
 name = "base64"
 version = "0.21.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -98,10 +104,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 
 [[package]]
+name = "base64ct"
+version = "1.8.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
+
+[[package]]
 name = "bech32"
 version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d86b93f97252c47b41663388e6d155714a9d0c398b99f1005cbc5f978b29f445"
+
+[[package]]
+name = "beef"
+version = "0.5.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3a8241f3ebb85c056b509d4327ad0358fbbba6ffb340bf388f26350aeda225b1"
 
 [[package]]
 name = "bindgen"
@@ -195,6 +213,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "block-buffer"
+version = "0.12.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "43e7eabd7bc4da18c621ff9b7b3c6709f373bc4894616cdc37a72d4cf98b5e88"
+dependencies = [
+ "hybrid-array",
+]
+
+[[package]]
 name = "blst"
 version = "0.3.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -237,12 +264,27 @@ dependencies = [
 [[package]]
 name = "celestia-core-proto"
 version = "0.0.1"
-source = "git+https://github.com/celestiaorg/celestia-rs?rev=21c945d7e4299c321490eeac7faf418d7c305dee#21c945d7e4299c321490eeac7faf418d7c305dee"
+source = "git+https://github.com/zmanian/celestia-rs?rev=cfe02ca9d55cdbd70cd281decda1c78ac170d6cb#cfe02ca9d55cdbd70cd281decda1c78ac170d6cb"
 dependencies = [
  "pbjson",
  "prost-gostr-std",
  "protobuf-wkt",
  "serde",
+]
+
+[[package]]
+name = "celestia-proto"
+version = "0.0.1"
+source = "git+https://github.com/zmanian/celestia-rs?rev=cfe02ca9d55cdbd70cd281decda1c78ac170d6cb#cfe02ca9d55cdbd70cd281decda1c78ac170d6cb"
+dependencies = [
+ "celestia-core-proto",
+ "gostr",
+ "ics23",
+ "pbjson",
+ "prost-gostr",
+ "protobuf-wkt",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -324,6 +366,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8f7f11958434c85b6efac08f8299dc08bd263184ce080232e2168940cda4368e"
 
 [[package]]
+name = "const-oid"
+version = "0.10.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "be95d4a884358a21a199689323c29e9256b4a1b315e22f183d155422041d3a9a"
+
+[[package]]
 name = "constant_time_eq"
 version = "0.6.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -331,6 +379,12 @@ checksum = "144e7f1de087984240b7816d47f698b414979faa6f40839c5b86d6bd47db57b7"
 dependencies = [
  "rustversion",
 ]
+
+[[package]]
+name = "cpubits"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "15b85f9c39137c3a891689859392b1bd49812121d0d61c9caf00d46ed5ce06ae"
 
 [[package]]
 name = "cpufeatures"
@@ -387,7 +441,7 @@ checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
 [[package]]
 name = "crypto"
 version = "0.0.1"
-source = "git+https://github.com/celestiaorg/celestia-rs?rev=21c945d7e4299c321490eeac7faf418d7c305dee#21c945d7e4299c321490eeac7faf418d7c305dee"
+source = "git+https://github.com/zmanian/celestia-rs?rev=cfe02ca9d55cdbd70cd281decda1c78ac170d6cb#cfe02ca9d55cdbd70cd281decda1c78ac170d6cb"
 dependencies = [
  "blst",
  "curve25519-dalek",
@@ -397,7 +451,23 @@ dependencies = [
  "rand 0.8.8",
  "rayon",
  "secp256k1",
- "thiserror",
+ "thiserror 2.0.24",
+ "zeroize",
+]
+
+[[package]]
+name = "crypto-bigint"
+version = "0.7.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c20ddcb723ddbfd26159cd407e040dcfd3b07b1021a0d9548a8a63d3bdd47ddd"
+dependencies = [
+ "cpubits",
+ "ctutils",
+ "getrandom 0.4.4",
+ "hybrid-array",
+ "num-traits",
+ "rand_core 0.10.1",
+ "subtle",
  "zeroize",
 ]
 
@@ -417,7 +487,9 @@ version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ce6e4c961d6cd6c9a86db418387425e8bdeaf05b3c8bc1411e6dca4c252f1453"
 dependencies = [
+ "getrandom 0.4.4",
  "hybrid-array",
+ "rand_core 0.10.1",
 ]
 
 [[package]]
@@ -427,12 +499,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "46e5308b8efe0682b61acf9a49226e64aadfad52dfe9d6e21566550b0bc3ae13"
 dependencies = [
  "cmov",
+ "subtle",
 ]
 
 [[package]]
 name = "ctypes"
 version = "0.0.1"
-source = "git+https://github.com/celestiaorg/celestia-rs?rev=21c945d7e4299c321490eeac7faf418d7c305dee#21c945d7e4299c321490eeac7faf418d7c305dee"
+source = "git+https://github.com/zmanian/celestia-rs?rev=cfe02ca9d55cdbd70cd281decda1c78ac170d6cb#cfe02ca9d55cdbd70cd281decda1c78ac170d6cb"
 dependencies = [
  "celestia-core-proto",
  "crypto",
@@ -470,12 +543,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "der"
+version = "0.8.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6a996a108feb8b427a6e12fcf6af4aa83409b79d72c15337d7741368131ee004"
+dependencies = [
+ "const-oid",
+ "zeroize",
+]
+
+[[package]]
 name = "digest"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9ed9a281f7bc9b7576e61468ba615a66a5c8cfdff42420a70aa82701a3b1e292"
 dependencies = [
- "block-buffer",
+ "block-buffer 0.10.4",
  "crypto-common 0.1.7",
  "subtle",
 ]
@@ -486,7 +569,25 @@ version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f1dd6dbb5841937940781866fa1281a1ff7bd3bf827091440879f9994983d5c2"
 dependencies = [
+ "block-buffer 0.12.3",
+ "const-oid",
  "crypto-common 0.2.2",
+ "ctutils",
+]
+
+[[package]]
+name = "ecdsa"
+version = "0.17.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b31635845eb6b8be1cc614f7362b617641f5cac177e88da15cc759461c832d53"
+dependencies = [
+ "der",
+ "digest 0.11.3",
+ "elliptic-curve",
+ "rfc6979",
+ "signature",
+ "spki",
+ "zeroize",
 ]
 
 [[package]]
@@ -496,9 +597,29 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 
 [[package]]
+name = "elliptic-curve"
+version = "0.14.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "900f37e7e18d74a2347389af6cd69e3a30d5cc9e697f40004865679aa75e9c7c"
+dependencies = [
+ "base16ct",
+ "crypto-bigint",
+ "crypto-common 0.2.2",
+ "digest 0.11.3",
+ "ff",
+ "group",
+ "hybrid-array",
+ "pkcs8",
+ "rand_core 0.10.1",
+ "sec1",
+ "subtle",
+ "zeroize",
+]
+
+[[package]]
 name = "encoding"
 version = "0.0.1"
-source = "git+https://github.com/celestiaorg/celestia-rs?rev=21c945d7e4299c321490eeac7faf418d7c305dee#21c945d7e4299c321490eeac7faf418d7c305dee"
+source = "git+https://github.com/zmanian/celestia-rs?rev=cfe02ca9d55cdbd70cd281decda1c78ac170d6cb#cfe02ca9d55cdbd70cd281decda1c78ac170d6cb"
 dependencies = [
  "base64 0.23.1",
  "bech32",
@@ -506,7 +627,7 @@ dependencies = [
  "gostr",
  "hex",
  "prost",
- "thiserror",
+ "thiserror 2.0.24",
 ]
 
 [[package]]
@@ -526,6 +647,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
+name = "ff"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a1f686ab92a9fb0eaf188f6c6c87b89490baa6fdb0db4544ba4dc47f7942489f"
+dependencies = [
+ "rand_core 0.10.1",
+ "subtle",
+]
+
+[[package]]
 name = "fiat-crypto"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -538,6 +669,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4bdf85a5bc8b49a7a104626cda0d7687a65acf630529b5486b88f92a0d1160c1"
 
 [[package]]
+name = "fixedbitset"
+version = "0.5.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5905ec755cc8386d7928353e4d356d2be3e89e81e5ca01fe630a1ca4d08dc175"
+
+[[package]]
 name = "flate2"
 version = "1.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -548,20 +685,55 @@ dependencies = [
 ]
 
 [[package]]
+name = "fnv"
+version = "1.0.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3f9eec918d3f24069decb9af1554cad7c880e2da24a9afd88aca000531ab82c1"
+
+[[package]]
 name = "foldhash"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
+name = "gaia-app"
+version = "0.1.0"
+dependencies = [
+ "celestia-core-proto",
+ "celestia-proto",
+ "gaia-state",
+ "math",
+ "multistore",
+ "prost",
+ "prost-types",
+ "protobuf-wkt",
+ "sdk",
+ "x-auth",
+ "x-authz",
+ "x-bank",
+ "x-consensus",
+ "x-distribution",
+ "x-feegrant",
+ "x-gov",
+ "x-slashing",
+ "x-staking",
+ "x-upgrade",
+]
+
+[[package]]
 name = "gaia-rs"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "celestia-core-proto",
  "clap",
+ "gaia-app",
  "gaia-state",
  "gaia-verify",
  "hex",
+ "protobuf-wkt",
+ "sdk",
 ]
 
 [[package]]
@@ -575,7 +747,7 @@ dependencies = [
  "kvdb",
  "multistore",
  "prost",
- "sha2",
+ "sha2 0.10.9",
  "snapshots",
  "tempfile",
 ]
@@ -636,6 +808,7 @@ dependencies = [
  "cfg-if",
  "libc",
  "r-efi 7.2.0",
+ "rand_core 0.10.1",
 ]
 
 [[package]]
@@ -645,18 +818,34 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
 
 [[package]]
+name = "gojson"
+version = "0.0.1"
+source = "git+https://github.com/zmanian/celestia-rs?rev=cfe02ca9d55cdbd70cd281decda1c78ac170d6cb#cfe02ca9d55cdbd70cd281decda1c78ac170d6cb"
+
+[[package]]
 name = "gostr"
 version = "0.0.1"
-source = "git+https://github.com/celestiaorg/celestia-rs?rev=21c945d7e4299c321490eeac7faf418d7c305dee#21c945d7e4299c321490eeac7faf418d7c305dee"
+source = "git+https://github.com/zmanian/celestia-rs?rev=cfe02ca9d55cdbd70cd281decda1c78ac170d6cb#cfe02ca9d55cdbd70cd281decda1c78ac170d6cb"
+
+[[package]]
+name = "group"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7fd1a1c7a5206c5b7a3f5a0d7ccd3ff85d0c8f5133d62a02680255b0004af5f4"
+dependencies = [
+ "ff",
+ "rand_core 0.10.1",
+ "subtle",
+]
 
 [[package]]
 name = "hash"
 version = "0.0.1"
-source = "git+https://github.com/celestiaorg/celestia-rs?rev=21c945d7e4299c321490eeac7faf418d7c305dee#21c945d7e4299c321490eeac7faf418d7c305dee"
+source = "git+https://github.com/zmanian/celestia-rs?rev=cfe02ca9d55cdbd70cd281decda1c78ac170d6cb#cfe02ca9d55cdbd70cd281decda1c78ac170d6cb"
 dependencies = [
  "digest 0.10.7",
  "ripemd",
- "sha2",
+ "sha2 0.10.9",
 ]
 
 [[package]]
@@ -696,19 +885,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "hmac"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6303bc9732ae41b04cb554b844a762b4115a61bfaa81e3e83050991eeb56863f"
+dependencies = [
+ "digest 0.11.3",
+]
+
+[[package]]
 name = "hybrid-array"
 version = "0.4.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bddab54b28b8a2c2c8b5c976a5a325b3f166910cf5b0f64f0a415e9317072a89"
 dependencies = [
  "ctutils",
+ "subtle",
  "typenum",
+ "zeroize",
 ]
 
 [[package]]
 name = "iavl"
 version = "0.0.1"
-source = "git+https://github.com/celestiaorg/celestia-rs?rev=21c945d7e4299c321490eeac7faf418d7c305dee#21c945d7e4299c321490eeac7faf418d7c305dee"
+source = "git+https://github.com/zmanian/celestia-rs?rev=cfe02ca9d55cdbd70cd281decda1c78ac170d6cb#cfe02ca9d55cdbd70cd281decda1c78ac170d6cb"
 dependencies = [
  "foldhash",
  "hash",
@@ -730,14 +930,14 @@ dependencies = [
  "prost",
  "ripemd",
  "serde",
- "sha2",
+ "sha2 0.10.9",
  "sha3",
 ]
 
 [[package]]
 name = "ics23-proofs"
 version = "0.0.1"
-source = "git+https://github.com/celestiaorg/celestia-rs?rev=21c945d7e4299c321490eeac7faf418d7c305dee#21c945d7e4299c321490eeac7faf418d7c305dee"
+source = "git+https://github.com/zmanian/celestia-rs?rev=cfe02ca9d55cdbd70cd281decda1c78ac170d6cb#cfe02ca9d55cdbd70cd281decda1c78ac170d6cb"
 dependencies = [
  "iavl",
  "ics23",
@@ -816,7 +1016,7 @@ dependencies = [
 [[package]]
 name = "kvdb"
 version = "0.0.1"
-source = "git+https://github.com/celestiaorg/celestia-rs?rev=21c945d7e4299c321490eeac7faf418d7c305dee#21c945d7e4299c321490eeac7faf418d7c305dee"
+source = "git+https://github.com/zmanian/celestia-rs?rev=cfe02ca9d55cdbd70cd281decda1c78ac170d6cb#cfe02ca9d55cdbd70cd281decda1c78ac170d6cb"
 dependencies = [
  "libc",
  "redb",
@@ -826,10 +1026,21 @@ dependencies = [
 [[package]]
 name = "kvstore"
 version = "0.0.1"
-source = "git+https://github.com/celestiaorg/celestia-rs?rev=21c945d7e4299c321490eeac7faf418d7c305dee#21c945d7e4299c321490eeac7faf418d7c305dee"
+source = "git+https://github.com/zmanian/celestia-rs?rev=cfe02ca9d55cdbd70cd281decda1c78ac170d6cb#cfe02ca9d55cdbd70cd281decda1c78ac170d6cb"
 dependencies = [
  "iavl",
 ]
+
+[[package]]
+name = "lazy_static"
+version = "1.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
+
+[[package]]
+name = "leopard"
+version = "0.0.1"
+source = "git+https://github.com/zmanian/celestia-rs?rev=cfe02ca9d55cdbd70cd281decda1c78ac170d6cb#cfe02ca9d55cdbd70cd281decda1c78ac170d6cb"
 
 [[package]]
 name = "libc"
@@ -876,7 +1087,7 @@ dependencies = [
 [[package]]
 name = "light"
 version = "0.0.1"
-source = "git+https://github.com/celestiaorg/celestia-rs?rev=21c945d7e4299c321490eeac7faf418d7c305dee#21c945d7e4299c321490eeac7faf418d7c305dee"
+source = "git+https://github.com/zmanian/celestia-rs?rev=cfe02ca9d55cdbd70cd281decda1c78ac170d6cb#cfe02ca9d55cdbd70cd281decda1c78ac170d6cb"
 dependencies = [
  "base64 0.23.1",
  "ctypes",
@@ -895,6 +1106,39 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 
 [[package]]
+name = "logos"
+version = "0.14.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7251356ef8cb7aec833ddf598c6cb24d17b689d20b993f9d11a3d764e34e6458"
+dependencies = [
+ "logos-derive",
+]
+
+[[package]]
+name = "logos-codegen"
+version = "0.14.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "59f80069600c0d66734f5ff52cc42f2dabd6b29d205f333d61fd7832e9e9963f"
+dependencies = [
+ "beef",
+ "fnv",
+ "lazy_static",
+ "proc-macro2",
+ "quote",
+ "regex-syntax",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "logos-derive"
+version = "0.14.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "24fb722b06a9dc12adb0963ed585f19fc61dc5413e6a9be9422ef92c091e731d"
+dependencies = [
+ "logos-codegen",
+]
+
+[[package]]
 name = "lz4-sys"
 version = "1.11.1+lz4-1.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -902,6 +1146,18 @@ checksum = "6bd8c0d6c6ed0cd30b3652886bb8711dc4bb01d637a68105a3d5158039b418e6"
 dependencies = [
  "cc",
  "libc",
+]
+
+[[package]]
+name = "math"
+version = "0.0.1"
+source = "git+https://github.com/zmanian/celestia-rs?rev=cfe02ca9d55cdbd70cd281decda1c78ac170d6cb#cfe02ca9d55cdbd70cd281decda1c78ac170d6cb"
+dependencies = [
+ "num-bigint",
+ "num-traits",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.24",
 ]
 
 [[package]]
@@ -913,10 +1169,32 @@ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 [[package]]
 name = "merkle"
 version = "0.0.1"
-source = "git+https://github.com/celestiaorg/celestia-rs?rev=21c945d7e4299c321490eeac7faf418d7c305dee#21c945d7e4299c321490eeac7faf418d7c305dee"
+source = "git+https://github.com/zmanian/celestia-rs?rev=cfe02ca9d55cdbd70cd281decda1c78ac170d6cb#cfe02ca9d55cdbd70cd281decda1c78ac170d6cb"
 dependencies = [
  "hash",
- "thiserror",
+ "thiserror 2.0.24",
+]
+
+[[package]]
+name = "miette"
+version = "7.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5f98efec8807c63c752b5bd61f862c165c115b0a35685bdcfd9238c7aeb592b7"
+dependencies = [
+ "cfg-if",
+ "miette-derive",
+ "unicode-width",
+]
+
+[[package]]
+name = "miette-derive"
+version = "7.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "db5b29714e950dbb20d5e6f74f9dcec4edbcc1067bb7f8ed198c097b8c1a818b"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -962,7 +1240,7 @@ dependencies = [
 [[package]]
 name = "multistore"
 version = "0.0.1"
-source = "git+https://github.com/celestiaorg/celestia-rs?rev=21c945d7e4299c321490eeac7faf418d7c305dee#21c945d7e4299c321490eeac7faf418d7c305dee"
+source = "git+https://github.com/zmanian/celestia-rs?rev=cfe02ca9d55cdbd70cd281decda1c78ac170d6cb#cfe02ca9d55cdbd70cd281decda1c78ac170d6cb"
 dependencies = [
  "encoding",
  "hash",
@@ -984,6 +1262,25 @@ checksum = "d273983c5a657a70a3e8f2a01329822f3b8c8172b73826411a55751e404a0a4a"
 dependencies = [
  "memchr",
  "minimal-lexical",
+]
+
+[[package]]
+name = "num-bigint"
+version = "0.4.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c89e69e7e0f03bea5ef08013795c25018e101932225a656383bd384495ecc367"
+dependencies = [
+ "num-integer",
+ "num-traits",
+]
+
+[[package]]
+name = "num-integer"
+version = "0.1.47"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7ce2d95d4b3734dc35aa2f45e1aa22cd416814592a4f9d9205e11affd5b8e10b"
+dependencies = [
+ "num-traits",
 ]
 
 [[package]]
@@ -1018,6 +1315,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
+name = "p256"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d2c9239b2dbc807adbbe147e8cf72ea7450c3a0aabe62cb8e75ff4ec22e1f72a"
+dependencies = [
+ "ecdsa",
+ "elliptic-curve",
+ "primefield",
+ "primeorder",
+ "sha2 0.11.3",
+]
+
+[[package]]
 name = "pbjson"
 version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1034,6 +1344,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
+name = "pkcs8"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "451913da69c775a56034ea8d9003d27ee8948e12443eae7c038ba100a4f21cb7"
+dependencies = [
+ "der",
+ "spki",
+]
+
+[[package]]
 name = "pkg-config"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1046,6 +1366,33 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "85eae3c4ed2f50dcfe72643da4befc30deadb458a9b590d720cde2f2b1e97da9"
 dependencies = [
  "zerocopy",
+]
+
+[[package]]
+name = "primefield"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c555a6e4eb7d4e158fcb028c835c3b8642206ddc279b5c6b202ef9a8bdb592f4"
+dependencies = [
+ "crypto-bigint",
+ "crypto-common 0.2.2",
+ "ff",
+ "rand_core 0.10.1",
+ "subtle",
+ "zeroize",
+]
+
+[[package]]
+name = "primeorder"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5c9f42978c78a00e3d68f69fc03e57a234debae69da4020a4fb588fcdcd07b06"
+dependencies = [
+ "elliptic-curve",
+ "once_cell",
+ "primefield",
+ "serdect",
+ "wnaf",
 ]
 
 [[package]]
@@ -1083,7 +1430,7 @@ dependencies = [
 [[package]]
 name = "prost-gostr"
 version = "0.0.1"
-source = "git+https://github.com/celestiaorg/celestia-rs?rev=21c945d7e4299c321490eeac7faf418d7c305dee#21c945d7e4299c321490eeac7faf418d7c305dee"
+source = "git+https://github.com/zmanian/celestia-rs?rev=cfe02ca9d55cdbd70cd281decda1c78ac170d6cb#cfe02ca9d55cdbd70cd281decda1c78ac170d6cb"
 dependencies = [
  "gostr",
  "prost",
@@ -1092,10 +1439,23 @@ dependencies = [
 [[package]]
 name = "prost-gostr-std"
 version = "0.0.1"
-source = "git+https://github.com/celestiaorg/celestia-rs?rev=21c945d7e4299c321490eeac7faf418d7c305dee#21c945d7e4299c321490eeac7faf418d7c305dee"
+source = "git+https://github.com/zmanian/celestia-rs?rev=cfe02ca9d55cdbd70cd281decda1c78ac170d6cb#cfe02ca9d55cdbd70cd281decda1c78ac170d6cb"
 dependencies = [
  "prost-gostr",
  "protobuf-wkt",
+]
+
+[[package]]
+name = "prost-reflect"
+version = "0.14.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7b5edd582b62f5cde844716e66d92565d7faf7ab1445c8cebce6e00fba83ddb2"
+dependencies = [
+ "logos",
+ "miette",
+ "once_cell",
+ "prost",
+ "prost-types",
 ]
 
 [[package]]
@@ -1110,12 +1470,39 @@ dependencies = [
 [[package]]
 name = "protobuf-wkt"
 version = "0.0.1"
-source = "git+https://github.com/celestiaorg/celestia-rs?rev=21c945d7e4299c321490eeac7faf418d7c305dee#21c945d7e4299c321490eeac7faf418d7c305dee"
+source = "git+https://github.com/zmanian/celestia-rs?rev=cfe02ca9d55cdbd70cd281decda1c78ac170d6cb#cfe02ca9d55cdbd70cd281decda1c78ac170d6cb"
 dependencies = [
  "bytes",
  "pbjson",
  "prost",
  "serde",
+]
+
+[[package]]
+name = "protox"
+version = "0.7.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6f352af331bf637b8ecc720f7c87bf903d2571fa2e14a66e9b2558846864b54a"
+dependencies = [
+ "bytes",
+ "miette",
+ "prost",
+ "prost-reflect",
+ "prost-types",
+ "protox-parse",
+ "thiserror 1.0.69",
+]
+
+[[package]]
+name = "protox-parse"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a3a462d115462c080ae000c29a47f0b3985737e5d3a995fcdbcaa5c782068dde"
+dependencies = [
+ "logos",
+ "miette",
+ "prost-types",
+ "thiserror 1.0.69",
 ]
 
 [[package]]
@@ -1199,6 +1586,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "rand_core"
+version = "0.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69"
+
+[[package]]
 name = "rayon"
 version = "1.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1219,12 +1612,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "readme-rustdocifier"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "08ad765b21a08b1a8e5cdce052719188a23772bcbefb3c439f0baaf62c56ceac"
+
+[[package]]
 name = "redb"
 version = "2.6.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3d64e07496d293ad8ed401c4d193d5b9f0f97671fbd5bf21d691a0c7d2c53dc8"
 dependencies = [
  "libc",
+]
+
+[[package]]
+name = "reed-solomon-simd"
+version = "3.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cffef0520d30fbd4151fb20e262947ae47fb0ab276a744a19b6398438105a072"
+dependencies = [
+ "cpufeatures 0.2.17",
+ "fixedbitset",
+ "once_cell",
+ "readme-rustdocifier",
 ]
 
 [[package]]
@@ -1255,6 +1666,16 @@ name = "regex-syntax"
 version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
+
+[[package]]
+name = "rfc6979"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b4a459cddafb3fe76b31fd8f1108007566c40301feb64dc7b54656eb7388172b"
+dependencies = [
+ "crypto-bigint",
+ "hmac",
+]
 
 [[package]]
 name = "ripemd"
@@ -1308,6 +1729,40 @@ name = "rustversion"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
+
+[[package]]
+name = "sdk"
+version = "0.0.1"
+source = "git+https://github.com/zmanian/celestia-rs?rev=cfe02ca9d55cdbd70cd281decda1c78ac170d6cb#cfe02ca9d55cdbd70cd281decda1c78ac170d6cb"
+dependencies = [
+ "celestia-core-proto",
+ "celestia-proto",
+ "encoding",
+ "gostr",
+ "hash",
+ "kvstore",
+ "math",
+ "multistore",
+ "prost",
+ "protobuf-wkt",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.24",
+]
+
+[[package]]
+name = "sec1"
+version = "0.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d56d437c2f19203ce5f7122e507831de96f3d2d4d3be5af44a0b0a09d8a80e4d"
+dependencies = [
+ "base16ct",
+ "ctutils",
+ "der",
+ "hybrid-array",
+ "subtle",
+ "zeroize",
+]
 
 [[package]]
 name = "secp256k1"
@@ -1379,6 +1834,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "serdect"
+version = "0.4.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "66cf8fedced2fcf12406bcb34223dffb92eaf34908ede12fed414c82b7f00b3e"
+dependencies = [
+ "base16ct",
+ "serde",
+]
+
+[[package]]
 name = "sha2"
 version = "0.10.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1388,6 +1853,17 @@ dependencies = [
  "cpufeatures 0.2.17",
  "digest 0.10.7",
  "sha2-asm",
+]
+
+[[package]]
+name = "sha2"
+version = "0.11.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "820083d430c52864bf834423fc988cbcf61685d6f9d22a765a64e3f6cfe3521c"
+dependencies = [
+ "cfg-if",
+ "cpufeatures 0.3.2",
+ "digest 0.11.3",
 ]
 
 [[package]]
@@ -1421,6 +1897,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "shares"
+version = "0.0.1"
+source = "git+https://github.com/zmanian/celestia-rs?rev=cfe02ca9d55cdbd70cd281decda1c78ac170d6cb#cfe02ca9d55cdbd70cd281decda1c78ac170d6cb"
+dependencies = [
+ "encoding",
+ "hash",
+ "prost",
+]
+
+[[package]]
 name = "shlex"
 version = "1.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1439,12 +1925,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "28d567dcbaf0049cb8ac2608a76cd95ff9e4412e1899d389ee400918ca7537f5"
 dependencies = [
  "digest 0.11.3",
+ "rand_core 0.10.1",
 ]
 
 [[package]]
 name = "snapshots"
 version = "0.0.1"
-source = "git+https://github.com/celestiaorg/celestia-rs?rev=21c945d7e4299c321490eeac7faf418d7c305dee#21c945d7e4299c321490eeac7faf418d7c305dee"
+source = "git+https://github.com/zmanian/celestia-rs?rev=cfe02ca9d55cdbd70cd281decda1c78ac170d6cb#cfe02ca9d55cdbd70cd281decda1c78ac170d6cb"
 dependencies = [
  "flate2",
  "hash",
@@ -1455,10 +1942,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "spki"
+version = "0.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7ef958a98b9d5da290cfc78946e9f3e61e1e62a18db0d92cac0b83cc161491a9"
+dependencies = [
+ "base64ct",
+ "der",
+]
+
+[[package]]
 name = "sponge-cursor"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a0219bd7d979d58245a4f41f695e1ac9f8befdffadd7f61f1bae9e39abc6620"
+
+[[package]]
+name = "square"
+version = "0.0.1"
+source = "git+https://github.com/zmanian/celestia-rs?rev=cfe02ca9d55cdbd70cd281decda1c78ac170d6cb#cfe02ca9d55cdbd70cd281decda1c78ac170d6cb"
+dependencies = [
+ "encoding",
+ "hash",
+ "leopard",
+ "merkle",
+ "prost",
+ "reed-solomon-simd",
+ "shares",
+]
 
 [[package]]
 name = "strsim"
@@ -1501,10 +2012,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "thiserror"
+version = "1.0.69"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b6aaf5339b578ea85b50e080feb250a3e8ae8cfcdff9a461c9ec2904bc923f52"
+dependencies = [
+ "thiserror-impl 1.0.69",
 ]
 
 [[package]]
@@ -1513,7 +2033,18 @@ version = "2.0.24"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c21300cb2a837045128c2d4c73955e9e85128ad08d789c1b41c24ee1b116d8d6"
 dependencies = [
- "thiserror-impl",
+ "thiserror-impl 2.0.24",
+]
+
+[[package]]
+name = "thiserror-impl"
+version = "1.0.69"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4fee6c4efc90059e10f81e6d42c60a18f76588c3d74cb83a0b242a2b6c7504c1"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -1565,6 +2096,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "35ce68ad442924d0ecb5b35745e9f6c4acff2825ebb76cfccafacef9eed5315f"
 
 [[package]]
+name = "txdecode"
+version = "0.0.1"
+source = "git+https://github.com/zmanian/celestia-rs?rev=cfe02ca9d55cdbd70cd281decda1c78ac170d6cb#cfe02ca9d55cdbd70cd281decda1c78ac170d6cb"
+dependencies = [
+ "celestia-proto",
+ "gojson",
+ "gostr",
+ "math",
+ "p256",
+ "prost",
+ "sdk",
+]
+
+[[package]]
 name = "typenum"
 version = "1.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1575,6 +2120,12 @@ name = "unicode-ident"
 version = "1.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
+
+[[package]]
+name = "unicode-width"
+version = "0.1.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7dd6e30e90baa6f72411720665d41d89b9a3d039dc45b8faea1ddd07f617f6af"
 
 [[package]]
 name = "utf8parse"
@@ -1644,6 +2195,316 @@ name = "wit-bindgen"
 version = "0.57.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
+
+[[package]]
+name = "wnaf"
+version = "0.14.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "795ca18b3fdb5e62bf982199278341ddcf7ebf7d32e25e212ad05d496e95f6fa"
+dependencies = [
+ "ff",
+ "group",
+ "hybrid-array",
+ "primefield",
+]
+
+[[package]]
+name = "x-ante"
+version = "0.0.1"
+source = "git+https://github.com/zmanian/celestia-rs?rev=cfe02ca9d55cdbd70cd281decda1c78ac170d6cb#cfe02ca9d55cdbd70cd281decda1c78ac170d6cb"
+dependencies = [
+ "base64 0.23.1",
+ "celestia-core-proto",
+ "celestia-proto",
+ "crypto",
+ "encoding",
+ "gostr",
+ "hash",
+ "hex",
+ "kvstore",
+ "math",
+ "p256",
+ "prost",
+ "prost-reflect",
+ "protobuf-wkt",
+ "protox",
+ "sdk",
+ "serde_json",
+ "txdecode",
+ "x-auth",
+ "x-bank",
+ "x-blob",
+ "x-distribution",
+ "x-feegrant",
+ "x-fibre",
+ "x-minfee",
+ "x-params",
+]
+
+[[package]]
+name = "x-auth"
+version = "0.0.1"
+source = "git+https://github.com/zmanian/celestia-rs?rev=cfe02ca9d55cdbd70cd281decda1c78ac170d6cb#cfe02ca9d55cdbd70cd281decda1c78ac170d6cb"
+dependencies = [
+ "celestia-proto",
+ "encoding",
+ "hash",
+ "math",
+ "prost",
+ "protobuf-wkt",
+ "sdk",
+ "serde_json",
+ "x-params",
+]
+
+[[package]]
+name = "x-authz"
+version = "0.0.1"
+source = "git+https://github.com/zmanian/celestia-rs?rev=cfe02ca9d55cdbd70cd281decda1c78ac170d6cb#cfe02ca9d55cdbd70cd281decda1c78ac170d6cb"
+dependencies = [
+ "celestia-proto",
+ "encoding",
+ "gostr",
+ "math",
+ "prost",
+ "protobuf-wkt",
+ "sdk",
+ "serde",
+ "serde_json",
+ "txdecode",
+ "x-ante",
+ "x-auth",
+ "x-bank",
+ "x-ibc",
+]
+
+[[package]]
+name = "x-bank"
+version = "0.0.1"
+source = "git+https://github.com/zmanian/celestia-rs?rev=cfe02ca9d55cdbd70cd281decda1c78ac170d6cb#cfe02ca9d55cdbd70cd281decda1c78ac170d6cb"
+dependencies = [
+ "celestia-proto",
+ "gostr",
+ "math",
+ "prost",
+ "sdk",
+ "serde_json",
+ "x-auth",
+ "x-params",
+]
+
+[[package]]
+name = "x-blob"
+version = "0.0.1"
+source = "git+https://github.com/zmanian/celestia-rs?rev=cfe02ca9d55cdbd70cd281decda1c78ac170d6cb#cfe02ca9d55cdbd70cd281decda1c78ac170d6cb"
+dependencies = [
+ "celestia-proto",
+ "merkle",
+ "prost",
+ "sdk",
+ "serde_json",
+ "shares",
+ "square",
+ "x-params",
+]
+
+[[package]]
+name = "x-capability"
+version = "0.0.1"
+source = "git+https://github.com/zmanian/celestia-rs?rev=cfe02ca9d55cdbd70cd281decda1c78ac170d6cb#cfe02ca9d55cdbd70cd281decda1c78ac170d6cb"
+dependencies = [
+ "celestia-proto",
+ "kvstore",
+ "prost",
+ "sdk",
+ "serde_json",
+]
+
+[[package]]
+name = "x-consensus"
+version = "0.0.1"
+source = "git+https://github.com/zmanian/celestia-rs?rev=cfe02ca9d55cdbd70cd281decda1c78ac170d6cb#cfe02ca9d55cdbd70cd281decda1c78ac170d6cb"
+dependencies = [
+ "celestia-proto",
+ "prost",
+ "protobuf-wkt",
+ "sdk",
+ "x-ante",
+]
+
+[[package]]
+name = "x-distribution"
+version = "0.0.1"
+source = "git+https://github.com/zmanian/celestia-rs?rev=cfe02ca9d55cdbd70cd281decda1c78ac170d6cb#cfe02ca9d55cdbd70cd281decda1c78ac170d6cb"
+dependencies = [
+ "celestia-proto",
+ "gostr",
+ "math",
+ "prost",
+ "protobuf-wkt",
+ "sdk",
+ "serde_json",
+ "x-auth",
+ "x-bank",
+ "x-params",
+ "x-staking",
+]
+
+[[package]]
+name = "x-feegrant"
+version = "0.0.1"
+source = "git+https://github.com/zmanian/celestia-rs?rev=cfe02ca9d55cdbd70cd281decda1c78ac170d6cb#cfe02ca9d55cdbd70cd281decda1c78ac170d6cb"
+dependencies = [
+ "celestia-proto",
+ "gostr",
+ "prost",
+ "protobuf-wkt",
+ "sdk",
+ "serde_json",
+ "txdecode",
+ "x-auth",
+ "x-bank",
+]
+
+[[package]]
+name = "x-fibre"
+version = "0.0.1"
+source = "git+https://github.com/zmanian/celestia-rs?rev=cfe02ca9d55cdbd70cd281decda1c78ac170d6cb#cfe02ca9d55cdbd70cd281decda1c78ac170d6cb"
+dependencies = [
+ "celestia-proto",
+ "crypto",
+ "gostr",
+ "hash",
+ "hex",
+ "prost",
+ "protobuf-wkt",
+ "sdk",
+ "serde",
+ "serde_json",
+ "shares",
+ "x-bank",
+ "x-staking",
+]
+
+[[package]]
+name = "x-gov"
+version = "0.0.1"
+source = "git+https://github.com/zmanian/celestia-rs?rev=cfe02ca9d55cdbd70cd281decda1c78ac170d6cb#cfe02ca9d55cdbd70cd281decda1c78ac170d6cb"
+dependencies = [
+ "celestia-proto",
+ "encoding",
+ "gojson",
+ "gostr",
+ "math",
+ "prost",
+ "protobuf-wkt",
+ "sdk",
+ "serde_json",
+ "txdecode",
+ "x-ante",
+ "x-auth",
+ "x-bank",
+ "x-distribution",
+ "x-params",
+ "x-staking",
+]
+
+[[package]]
+name = "x-ibc"
+version = "0.0.1"
+source = "git+https://github.com/zmanian/celestia-rs?rev=cfe02ca9d55cdbd70cd281decda1c78ac170d6cb#cfe02ca9d55cdbd70cd281decda1c78ac170d6cb"
+dependencies = [
+ "celestia-proto",
+ "crypto",
+ "encoding",
+ "gojson",
+ "gostr",
+ "hash",
+ "hex",
+ "ics23",
+ "merkle",
+ "prost",
+ "protobuf-wkt",
+ "sdk",
+ "serde_json",
+ "txdecode",
+ "x-ante",
+ "x-auth",
+ "x-capability",
+ "x-upgrade",
+]
+
+[[package]]
+name = "x-minfee"
+version = "0.0.1"
+source = "git+https://github.com/zmanian/celestia-rs?rev=cfe02ca9d55cdbd70cd281decda1c78ac170d6cb#cfe02ca9d55cdbd70cd281decda1c78ac170d6cb"
+dependencies = [
+ "celestia-proto",
+ "math",
+ "prost",
+ "sdk",
+ "serde_json",
+ "x-params",
+]
+
+[[package]]
+name = "x-params"
+version = "0.0.1"
+source = "git+https://github.com/zmanian/celestia-rs?rev=cfe02ca9d55cdbd70cd281decda1c78ac170d6cb#cfe02ca9d55cdbd70cd281decda1c78ac170d6cb"
+dependencies = [
+ "gostr",
+ "math",
+ "sdk",
+ "serde_json",
+]
+
+[[package]]
+name = "x-slashing"
+version = "0.0.1"
+source = "git+https://github.com/zmanian/celestia-rs?rev=cfe02ca9d55cdbd70cd281decda1c78ac170d6cb#cfe02ca9d55cdbd70cd281decda1c78ac170d6cb"
+dependencies = [
+ "celestia-proto",
+ "encoding",
+ "math",
+ "prost",
+ "protobuf-wkt",
+ "sdk",
+ "serde_json",
+ "x-params",
+ "x-staking",
+]
+
+[[package]]
+name = "x-staking"
+version = "0.0.1"
+source = "git+https://github.com/zmanian/celestia-rs?rev=cfe02ca9d55cdbd70cd281decda1c78ac170d6cb#cfe02ca9d55cdbd70cd281decda1c78ac170d6cb"
+dependencies = [
+ "celestia-proto",
+ "encoding",
+ "gostr",
+ "hash",
+ "math",
+ "prost",
+ "protobuf-wkt",
+ "sdk",
+ "serde_json",
+ "tracing",
+ "x-auth",
+ "x-bank",
+ "x-params",
+]
+
+[[package]]
+name = "x-upgrade"
+version = "0.0.1"
+source = "git+https://github.com/zmanian/celestia-rs?rev=cfe02ca9d55cdbd70cd281decda1c78ac170d6cb#cfe02ca9d55cdbd70cd281decda1c78ac170d6cb"
+dependencies = [
+ "celestia-proto",
+ "gostr",
+ "prost",
+ "sdk",
+ "tracing",
+]
 
 [[package]]
 name = "zerocopy"

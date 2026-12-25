@@ -5,7 +5,7 @@ use std::time::Duration;
 use anyhow::{Context as _, Result, anyhow, bail};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use ctypes::proto::abci::ExecTxResult;
+use ctypes::proto::abci::{Event, EventAttribute, ExecTxResult};
 use ctypes::{Block, BlockId, ConsensusParams, LightBlock, SignedHeader, ValidatorSet};
 use light::http::{
     block_from_json, commit_from_json, consensus_params_from_json, header_from_json,
@@ -138,6 +138,31 @@ pub fn tx_results(source: &dyn Source, height: i64) -> Result<Vec<ExecTxResult>>
             })
         })
         .collect()
+}
+
+/// The events of the block at `height` itself, not of its transactions. No
+/// header commits to them.
+pub fn block_events(source: &dyn Source, height: i64) -> Result<Vec<Event>> {
+    let answer = source.get(&format!("/block_results?height={height}"))?;
+    let Some(list) = answer["finalize_block_events"].as_array() else {
+        return Ok(Vec::new());
+    };
+    let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
+    let attribute = |a: &Value| EventAttribute {
+        key: text(&a["key"]),
+        value: text(&a["value"]),
+        index: a["index"].as_bool().unwrap_or_default(),
+    };
+    Ok(list
+        .iter()
+        .map(|event| Event {
+            r#type: text(&event["type"]),
+            attributes: event["attributes"]
+                .as_array()
+                .map(|list| list.iter().map(attribute).collect())
+                .unwrap_or_default(),
+        })
+        .collect())
 }
 
 /// The consensus params in force at `height`.

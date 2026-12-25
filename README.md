@@ -3,9 +3,10 @@
 A Rust implementation of the Cosmos Hub, built on the crates of
 [celestia-rs](https://github.com/celestiaorg/celestia-rs).
 
-**Status: early.** Today this verifies blocks read from an untrusted RPC server
-and restores the Hub's state from a snapshot. It does **not** execute
-transactions, join the P2P network or validate. Do not use it to secure funds.
+**Status: early.** Today this verifies blocks read from an untrusted RPC server,
+restores the Hub's state from a snapshot, and executes blocks without
+transactions. It does **not** execute transactions, join the P2P network or
+validate. Do not use it to secure funds.
 
 ## What works
 
@@ -18,6 +19,9 @@ transactions, join the P2P network or validate. Do not use it to secure funds.
 - **`restore`** imports a cosmos-sdk state-sync snapshot, including the
   CosmWasm code, into a local database. It keeps the state only if its app hash
   is the one in a verified header.
+- **`replay`** executes the blocks after a restored state and saves each one
+  only if the next header has its app hash. It stops at the first block with
+  transactions.
 - **`gaia_verify::state::get`** reads one key with a proof that it is present
   or absent.
 
@@ -44,6 +48,13 @@ gaiad snapshots dump <height> 3 --output snapshot.tar.gz
 mkdir snapshot && tar -xzf snapshot.tar.gz -C snapshot
 target/release/gaia-rs restore --rpc <url> --trust-height <height> \
   --trust-hash <header hash> --snapshot snapshot --state state
+```
+
+Then execute the blocks after it. This changes the state:
+
+```sh
+target/release/gaia-rs replay --rpc <url> --trust-height <height> \
+  --trust-hash <header hash> --state state --blocks 100
 ```
 
 The RPC server must still have the snapshot's height, and the height must be
