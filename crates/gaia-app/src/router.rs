@@ -12,7 +12,7 @@ use sdk::{Context, Result};
 use crate::liquid::messages as liquid;
 use crate::transfer::send as transfer;
 use crate::wasm::{self, Contracts, MsgExecuteContract};
-use crate::{distribution as rewards, gov as votes, ibc, unsupported};
+use crate::{distribution as rewards, gov as votes, ibc, multisend, tokenfactory, unsupported};
 
 pub(crate) fn decode<M: Message + Default>(msg: &Any) -> Result<M> {
     M::decode(msg.value.as_slice()).map_err(|e| errors::tx_decode(e.to_string()))
@@ -37,7 +37,7 @@ macro_rules! routes {
 routes! {
     router;
     bank::v1beta1::MsgSend => x_bank::msgs::handle_send,
-    bank::v1beta1::MsgMultiSend => x_bank::msgs::handle_multi_send,
+    bank::v1beta1::MsgMultiSend => multisend::multi_send,
     staking::v1beta1::MsgCreateValidator => x_staking::handle_create_validator,
     staking::v1beta1::MsgDelegate => x_staking::handle_delegate,
     staking::v1beta1::MsgBeginRedelegate => x_staking::handle_begin_redelegate,
@@ -85,6 +85,7 @@ routes! {
     ibc::MsgRecvPacket => ibc::recv_packet,
     ibc::MsgAcknowledgement => ibc::acknowledge,
     transfer::MsgTransfer => transfer::transfer,
+    tokenfactory::MsgMint => tokenfactory::handle_mint,
 }
 
 /// Runs a transaction's or a proposal's messages, and those inside them.
@@ -125,6 +126,9 @@ impl MsgRouter for Router<'_> {
         }
         if msg.type_url == transfer::MsgTransfer::type_url() {
             return transfer::validate_message(&decode(msg)?);
+        }
+        if msg.type_url == tokenfactory::MsgMint::type_url() {
+            return tokenfactory::validate_mint(&decode(msg)?).map(|_| ());
         }
         x_ibc::msgs::validate_basic(msg).unwrap_or(Ok(()))
     }

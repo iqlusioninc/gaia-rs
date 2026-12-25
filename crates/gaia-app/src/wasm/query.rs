@@ -13,7 +13,7 @@ use serde_json::Value;
 
 use super::{
     Failure, FailureKind, GAS_MULTIPLIER, JsonCoin, Result, STORE, charge, check_json,
-    distribution, get_code, get_contract, go_json, instance, is_pinned, messages,
+    distribution, get_code, get_contract, go_json, grpc, instance, is_pinned, messages,
     settle_out_of_gas, setup_cost, staking, storage_prefix, wasm_error,
 };
 use crate::router::Router;
@@ -146,13 +146,10 @@ impl Router<'_> {
                 })
             }
             #[expect(deprecated, reason = "older contracts use it")]
-            QueryRequest::Stargate { .. } => {
-                let kind = "Stargate queries are disabled on this chain".into();
-                Err(Failure {
-                    error: sdk::error::internal(format!("unsupported request: {kind}")),
-                    kind: FailureKind::System(SystemError::UnsupportedRequest { kind }),
-                })
-            }
+            QueryRequest::Stargate { .. } => Err(not_allowed(
+                "Stargate queries are disabled on this chain".into(),
+            )),
+            QueryRequest::Grpc(query) => grpc::answer(ctx, &query),
             request => {
                 let request = serde_json::to_value(request).unwrap_or_default();
                 Err(unsupported(&format!(
@@ -186,6 +183,14 @@ impl Router<'_> {
             ContractResult::Ok(answer) => Ok(answer.to_vec()),
             ContractResult::Err(error) => Err(Failure::deterministic(wasm_error(9, &error))),
         }
+    }
+}
+
+/// wasmvm's `UnsupportedRequest`, which the contract is told about.
+pub(super) fn not_allowed(kind: String) -> Failure {
+    Failure {
+        error: sdk::error::internal(format!("unsupported request: {kind}")),
+        kind: FailureKind::System(SystemError::UnsupportedRequest { kind }),
     }
 }
 

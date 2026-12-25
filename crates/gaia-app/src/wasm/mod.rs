@@ -7,6 +7,7 @@
 
 mod authz;
 mod distribution;
+mod grpc;
 pub(crate) mod messages;
 mod query;
 mod staking;

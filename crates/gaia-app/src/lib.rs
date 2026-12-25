@@ -14,6 +14,7 @@ mod gov;
 mod ibc;
 mod liquid;
 mod mint;
+mod multisend;
 mod ratelimit;
 mod router;
 mod slashing;
