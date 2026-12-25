@@ -8,13 +8,9 @@ use sdk::error::sdk as errors;
 use sdk::{Context, Result};
 use x_authz::errors as authz_errors;
 
-use super::MsgExecuteContract;
+use super::{MsgExecuteContract, is_wasm_message, name, validate};
 use crate::router::{Router, decode};
 use crate::unsupported;
-
-fn is_contract_message(message: &Any) -> bool {
-    message.type_url == MsgExecuteContract::type_url()
-}
 
 /// x/authz's `Exec`.
 pub(crate) fn exec(
@@ -22,31 +18,31 @@ pub(crate) fn exec(
     router: &Router<'_>,
     msg: &MsgExec,
 ) -> Result<MsgExecResponse> {
-    if !msg.msgs.iter().any(is_contract_message) {
+    if !msg.msgs.iter().any(|m| is_wasm_message(&m.type_url)) {
         return x_authz::handle_exec(ctx, router, msg);
     }
-    if !msg.msgs.iter().all(is_contract_message) {
+    if !msg.msgs.iter().all(|m| is_wasm_message(&m.type_url)) {
         return Err(unsupported("contract messages among others in a MsgExec"));
     }
     let grantee = sdk::address::acc_codec_to_bytes(&msg.grantee)
         .map_err(|e| errors::invalid_address(format!("invalid grantee address: {}", e.log)))?;
-    let messages = msg
-        .msgs
+    msg.msgs
         .iter()
-        .map(decode::<MsgExecuteContract>)
-        .collect::<Result<Vec<_>>>()?;
-    for message in &messages {
-        message.validate()?;
-    }
+        .filter_map(validate)
+        .collect::<Result<()>>()?;
     let mut results = vec![];
-    for (i, message) in messages.iter().enumerate() {
-        let granter = sdk::address::acc_codec_to_bytes(&message.sender)?;
-        if granter != grantee {
-            use_grant(ctx, &granter, &grantee, message)?;
+    for (i, message) in msg.msgs.iter().enumerate() {
+        let signers = x_ante::txview::msg_signers(message)?;
+        let [granter] = signers.as_slice() else {
+            return Err(authz_errors::authorization_num_of_signers());
+        };
+        if *granter != grantee {
+            use_grant(ctx, granter, &grantee, message)?;
         }
         let before = ctx.events.len();
         let response = router
-            .execute_contract(ctx, message)
+            .handle_wasm(ctx, message)
+            .unwrap_or_else(|| Err(unsupported(&message.type_url).into()))
             .map_err(|e| e.error.wrap("failed to execute message"))?;
         ctx.events
             .append_attribute_since(before, "authz_msg_index", &i.to_string());
@@ -55,15 +51,10 @@ pub(crate) fn exec(
     Ok(MsgExecResponse { results })
 }
 
-/// Checks that `grantee` may execute the message for `granter`, and counts it.
-fn use_grant(
-    ctx: &mut Context<'_>,
-    granter: &[u8],
-    grantee: &[u8],
-    message: &MsgExecuteContract,
-) -> Result<()> {
-    let url = MsgExecuteContract::type_url();
-    let key = x_authz::grant_key(grantee, granter, &url);
+/// Checks that `grantee` may send the message for `granter`, and counts it.
+fn use_grant(ctx: &mut Context<'_>, granter: &[u8], grantee: &[u8], message: &Any) -> Result<()> {
+    let url = &message.type_url;
+    let key = x_authz::grant_key(grantee, granter, url);
     let mut grant =
         x_authz::get_grant(ctx, &key)?.ok_or_else(authz_errors::no_authorization_found)?;
     if let Some(expiration) = &grant.expiration
@@ -81,10 +72,10 @@ fn use_grant(
         return Err(unsupported(&authorization.type_url));
     }
     let authorization: ContractExecutionAuthorization = decode(authorization)?;
-    match authorization.accept(ctx, message)? {
+    match authorization.accept(ctx, &decode(message)?)? {
         Answer::Rejected => Err(errors::unauthorized("")),
         Answer::Accepted => Ok(()),
-        Answer::UsedUp => x_authz::delete_grant(ctx, grantee, granter, &url),
+        Answer::UsedUp => x_authz::delete_grant(ctx, grantee, granter, url),
         Answer::Updated(updated) => {
             // `update` reads the grant again.
             x_authz::get_grant(ctx, &key)?;
@@ -92,15 +83,6 @@ fn use_grant(
             ctx.set(x_authz::STORE_KEY, key, grant.encode_to_vec())
         }
     }
-}
-
-macro_rules! name {
-    ($message:ident) => {
-        impl Name for $message {
-            const PACKAGE: &'static str = "cosmwasm.wasm.v1";
-            const NAME: &'static str = stringify!($message);
-        }
-    };
 }
 
 /// Lets the grantee execute some contracts.

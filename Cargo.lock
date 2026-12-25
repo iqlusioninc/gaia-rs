@@ -1558,6 +1558,7 @@ dependencies = [
  "celestia-proto",
  "cosmwasm-std",
  "cosmwasm-vm",
+ "flate2",
  "gaia-state",
  "hex",
  "kvstore",

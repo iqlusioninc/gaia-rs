@@ -17,6 +17,7 @@ celestia-core-proto.workspace = true
 celestia-proto.workspace = true
 cosmwasm-std.workspace = true
 cosmwasm-vm.workspace = true
+flate2.workspace = true
 gaia-state.workspace = true
 hex.workspace = true
 kvstore.workspace = true

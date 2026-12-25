@@ -7,8 +7,11 @@ use kvstore::unwind::{self, Unwind};
 use sdk::coins::Coin as SdkCoin;
 use sdk::store::{Kind, MultiStore};
 use sdk::{ExecMode, Header};
-use sha2::{Digest, Sha256};
 
+use super::manage::{
+    MsgClearAdmin, MsgInstantiateContract, MsgInstantiateContract2, MsgInstantiateContractResponse,
+    MsgMigrateContract, MsgStoreCode, MsgStoreCodeResponse, MsgUpdateAdmin,
+};
 use super::*;
 
 const CONTRACT: [u8; 32] = [7; 32];
@@ -45,7 +48,9 @@ pub(super) fn code(response: &str) -> Vec<u8> {
                 (global.set $free
                     (i32.add (local.get $region) (i32.add (local.get $size) (i32.const 12))))
                 (local.get $region))
+            (func (export "instantiate") (param i32 i32 i32) (result i32) (i32.const 16))
             (func (export "execute") (param i32 i32 i32) (result i32) (i32.const 16))
+            (func (export "migrate") (param i32 i32) (result i32) (i32.const 16))
             (func (export "query") (param i32 i32) (result i32) (i32.const 16))
             (func (export "sudo") (param i32 i32) (result i32) (i32.const 16)))"#
     );
@@ -58,14 +63,51 @@ fn execute<T>(
     gas: u64,
     check: impl FnOnce(&mut Context<'_>, Result<Any>, Option<Unwind>) -> T,
 ) -> T {
+    with_chain(|ctx, contracts| {
+        let hash = contracts.store(&code(response)).unwrap().unwrap();
+        for address in [&CONTRACT[..], &RECIPIENT] {
+            let account = x_auth::new_account_with_address(ctx, address).unwrap();
+            x_auth::set_account(ctx, &account).unwrap();
+        }
+        let info = CodeInfo {
+            code_hash: hash.as_slice().to_vec(),
+            creator: bech32(&SENDER),
+            ..CodeInfo::default()
+        };
+        ctx.set(STORE, code_key(1, 5), info.encode_to_vec())
+            .unwrap();
+        let info = ContractInfo {
+            code_id: 5,
+            creator: bech32(&SENDER),
+            ..ContractInfo::default()
+        };
+        ctx.set(STORE, [&[2][..], &CONTRACT].concat(), info.encode_to_vec())
+            .unwrap();
+        let message = MsgExecuteContract {
+            sender: bech32(&SENDER),
+            contract: bech32(&CONTRACT),
+            msg: b"{}".to_vec(),
+            funds: funds(),
+        };
+        ctx.gas = GasMeter::new(gas);
+        let router = Router::new(contracts, Some(0), 0);
+        let (result, unwound) = unwind::scope(|| router.execute_contract(ctx, &message));
+        check(ctx, result, unwound)
+    })
+}
+
+fn funds() -> Vec<Coin> {
+    vec![Coin {
+        denom: "uatom".into(),
+        amount: "100".into(),
+    }]
+}
+
+/// A chain where the sender has 100uatom and anyone may store code.
+fn with_chain<T>(run: impl FnOnce(&mut Context<'_>, &Contracts) -> T) -> T {
     crate::configure_shared_crates().unwrap();
     sdk::version::set_app_version(12);
     let dir = tempfile::tempdir().unwrap();
-    let code = code(response);
-    let hash = Sha256::digest(&code).to_vec();
-    std::fs::create_dir(dir.path().join("wasm")).unwrap();
-    std::fs::write(dir.path().join("wasm").join(hex::encode(&hash)), &code).unwrap();
-
     let mut stores = MultiStore::new();
     for store in [STORE, x_bank::STORE_KEY, x_auth::STORE_KEY] {
         stores.mount(store, Kind::Iavl).unwrap();
@@ -78,39 +120,18 @@ fn execute<T>(
     x_bank::set_params(ctx, params).unwrap();
     let coin = SdkCoin::new("uatom", 100);
     x_bank::set_balance(ctx, &SENDER, &coin).unwrap();
-    for address in [&SENDER[..], &CONTRACT, &RECIPIENT] {
-        let account = x_auth::new_account_with_address(ctx, address).unwrap();
-        x_auth::set_account(ctx, &account).unwrap();
-    }
-    let info = CodeInfo {
-        code_hash: hash,
-        creator: bech32(&SENDER),
+    let account = x_auth::new_account_with_address(ctx, &SENDER).unwrap();
+    x_auth::set_account(ctx, &account).unwrap();
+    let params = manage::Params {
+        code_upload_access: Some(manage::AccessConfig {
+            permission: manage::EVERYBODY,
+            ..manage::AccessConfig::default()
+        }),
+        instantiate_default_permission: manage::EVERYBODY,
     };
-    ctx.set(STORE, code_key(1, 5), info.encode_to_vec())
-        .unwrap();
-    let info = ContractInfo {
-        code_id: 5,
-        creator: bech32(&SENDER),
-        ..ContractInfo::default()
-    };
-    ctx.set(STORE, [&[2][..], &CONTRACT].concat(), info.encode_to_vec())
-        .unwrap();
-
-    let contracts = Contracts::new(dir.path().to_owned());
-    let message = MsgExecuteContract {
-        sender: bech32(&SENDER),
-        contract: bech32(&CONTRACT),
-        msg: b"{}".to_vec(),
-        funds: vec![Coin {
-            denom: "uatom".into(),
-            amount: "100".into(),
-        }],
-    };
+    ctx.set(STORE, [0x10], params.encode_to_vec()).unwrap();
     ctx.events.take();
-    ctx.gas = GasMeter::new(gas);
-    let (result, unwound) =
-        unwind::scope(|| Router::new(&contracts, Some(0)).execute_contract(ctx, &message));
-    check(ctx, result, unwound)
+    run(ctx, &Contracts::new(dir.path().to_owned()))
 }
 
 fn balance(ctx: &mut Context<'_>, address: &[u8]) -> String {
@@ -190,4 +211,229 @@ fn writes_json_as_go_does() {
     let json = go_json(&"<a & b>\u{2028}\u{e9}").unwrap();
     let expected = "\"\\u003ca \\u0026 b\\u003e\\u2028\u{e9}\"";
     assert_eq!(String::from_utf8(json).unwrap(), expected);
+}
+
+const OK: &str = r#"{"ok":{"messages":[],"attributes":[],"events":[],"data":"AQI="}}"#;
+
+/// Sends a message, after transactions that consumed 9 gas.
+fn send<M: Message + prost::Name>(
+    ctx: &mut Context<'_>,
+    contracts: &Contracts,
+    message: &M,
+) -> Result<Any> {
+    let router = Router::new(contracts, Some(0), 9);
+    router.handle_wasm(ctx, &Any::pack(message)).unwrap()
+}
+
+fn store(ctx: &mut Context<'_>, contracts: &Contracts, code: Vec<u8>) -> u64 {
+    let message = MsgStoreCode {
+        sender: bech32(&SENDER),
+        wasm_byte_code: code,
+        instantiate_permission: None,
+    };
+    let response = send(ctx, contracts, &message).unwrap();
+    let response = MsgStoreCodeResponse::decode(response.value.as_slice()).unwrap();
+    response.code_id
+}
+
+fn new_contract(code_id: u64) -> MsgInstantiateContract {
+    MsgInstantiateContract {
+        sender: bech32(&SENDER),
+        admin: bech32(&SENDER),
+        code_id,
+        label: "test".into(),
+        msg: b"{}".to_vec(),
+        funds: vec![],
+    }
+}
+
+fn instantiate(ctx: &mut Context<'_>, contracts: &Contracts, code_id: u64) -> String {
+    let response = send(ctx, contracts, &new_contract(code_id)).unwrap();
+    let response = MsgInstantiateContractResponse::decode(response.value.as_slice()).unwrap();
+    assert_eq!(response.data, [1, 2]);
+    response.address
+}
+
+/// The keys and values that start with `prefix`.
+fn stored(ctx: &mut Context<'_>, prefix: u8) -> Vec<(Vec<u8>, Vec<u8>)> {
+    let entries = ctx.prefix_iter(STORE, &[prefix]).unwrap();
+    entries.into_items().unwrap()
+}
+
+#[test]
+fn stores_code_compressed_or_not() {
+    use std::io::Write;
+
+    with_chain(|ctx, contracts| {
+        let plain = code(OK);
+        assert_eq!(store(ctx, contracts, plain.clone()), 1);
+        let before = ctx.gas.consumed();
+        assert!(before >= 3 * plain.len() as u64);
+        let mut gzip = flate2::write::GzEncoder::new(vec![], flate2::Compression::default());
+        gzip.write_all(&plain).unwrap();
+        assert_eq!(store(ctx, contracts, gzip.finish().unwrap()), 2);
+        let [first, second] = [1, 2].map(|id| get_code(ctx, id).unwrap());
+        assert_eq!(first, second);
+        let event = &ctx.events.take()[0];
+        let keys: Vec<_> = event.attributes.iter().map(|a| a.key.as_str()).collect();
+        assert_eq!(keys, ["code_checksum", "code_id"]);
+    });
+}
+
+#[test]
+fn rejects_bad_code() {
+    with_chain(|ctx, contracts| {
+        for bad in [
+            b"\0asm\x01\0\0\0".to_vec(),
+            b"no".to_vec(),
+            vec![0x1f, 0x8b, 8],
+        ] {
+            let message = MsgStoreCode {
+                sender: bech32(&SENDER),
+                wasm_byte_code: bad,
+                instantiate_permission: None,
+            };
+            let error = send(ctx, contracts, &message).unwrap_err().error;
+            assert_eq!((error.codespace, error.code), ("wasm", 2));
+        }
+        assert!(stored(ctx, 1).is_empty());
+    });
+}
+
+#[test]
+fn creates_and_migrates_a_contract() {
+    with_chain(|ctx, contracts| {
+        let old = store(ctx, contracts, code(OK));
+        let new = store(ctx, contracts, code(&OK.replace("AQI=", "Aw==")));
+        ctx.events.take();
+        let address = instantiate(ctx, contracts, old);
+        let events = ctx.events.take();
+        let attributes = events[0].attributes.iter();
+        let attributes: Vec<_> = attributes.map(|a| (&*a.key, &*a.value)).collect();
+        assert_eq!(events[0].r#type, "instantiate");
+        assert_eq!(
+            attributes,
+            [("_contract_address", &*address), ("code_id", "1")]
+        );
+
+        let contract = parse_address(&address, "contract").unwrap();
+        let info = get_contract(ctx, &contract).unwrap();
+        assert_eq!((info.code_id, info.label.as_str()), (old, "test"));
+        // The height, and the gas of the block's earlier transactions.
+        let position = [[0; 8], 9u64.to_be_bytes()].concat();
+        let by_code = |id: u64| [&[6], &id.to_be_bytes()[..], &position, &contract].concat();
+        assert_eq!(stored(ctx, 6), [(by_code(old), vec![])]);
+        let by_creator = [&[9, 20], &SENDER[..], &position, &contract].concat();
+        assert_eq!(stored(ctx, 9), [(by_creator, vec![])]);
+
+        let mut migrate = MsgMigrateContract {
+            sender: bech32(&RECIPIENT),
+            contract: address.clone(),
+            code_id: new,
+            msg: b"{}".to_vec(),
+        };
+        let error = send(ctx, contracts, &migrate).unwrap_err().error;
+        assert_eq!((error.codespace, error.code), ("sdk", 4));
+        migrate.sender = bech32(&SENDER);
+        send(ctx, contracts, &migrate).unwrap();
+        assert_eq!(get_contract(ctx, &contract).unwrap().code_id, new);
+        assert_eq!(stored(ctx, 6), [(by_code(new), vec![])]);
+        let history: Vec<_> = stored(ctx, 5).into_iter().map(|(key, _)| key).collect();
+        let entry = |n: u64| [&[5], &contract[..], &n.to_be_bytes()].concat();
+        assert_eq!(history, [entry(1), entry(2)]);
+
+        let update = MsgUpdateAdmin {
+            sender: bech32(&SENDER),
+            new_admin: bech32(&RECIPIENT),
+            contract: address.clone(),
+        };
+        send(ctx, contracts, &update).unwrap();
+        let mut clear = MsgClearAdmin {
+            sender: bech32(&SENDER),
+            contract: address,
+        };
+        assert!(send(ctx, contracts, &clear).is_err());
+        clear.sender = bech32(&RECIPIENT);
+        send(ctx, contracts, &clear).unwrap();
+        assert_eq!(get_contract(ctx, &contract).unwrap().admin, "");
+    });
+}
+
+#[test]
+fn does_not_create_a_contract_twice() {
+    with_chain(|ctx, contracts| {
+        let id = store(ctx, contracts, code(OK));
+        assert_ne!(
+            instantiate(ctx, contracts, id),
+            instantiate(ctx, contracts, id)
+        );
+        let MsgInstantiateContract {
+            sender,
+            admin,
+            code_id,
+            label,
+            msg,
+            funds,
+        } = new_contract(id);
+        let message = MsgInstantiateContract2 {
+            sender,
+            admin,
+            code_id,
+            label,
+            msg,
+            funds,
+            salt: vec![1],
+            fix_msg: false,
+        };
+        send(ctx, contracts, &message).unwrap();
+        let error = send(ctx, contracts, &message).unwrap_err().error;
+        assert_eq!((error.codespace, error.code), ("wasm", 15));
+    });
+}
+
+#[test]
+fn contracts_of_governance_may_use_any_code() {
+    with_chain(|ctx, contracts| {
+        // A contract that creates one from the code 1.
+        let creates = r#"{"ok":{"messages":[{"id":0,"msg":{"wasm":{"instantiate":{"admin":null,"code_id":1,"msg":"e30=","funds":[],"label":"inner"}}},"gas_limit":null,"reply_on":"never"}],"attributes":[],"events":[],"data":null}}"#;
+        for code in [code(OK), code(creates)] {
+            let nobody = manage::AccessConfig {
+                permission: 1,
+                ..manage::AccessConfig::default()
+            };
+            let message = MsgStoreCode {
+                sender: bech32(&SENDER),
+                wasm_byte_code: code,
+                instantiate_permission: Some(nobody),
+            };
+            send(ctx, contracts, &message).unwrap();
+        }
+        let mut message = new_contract(2);
+        let error = send(ctx, contracts, &message).unwrap_err().error;
+        assert_eq!((error.codespace, error.code), ("sdk", 4));
+        message.sender = bech32(&x_auth::module_address("gov"));
+        send(ctx, contracts, &message).unwrap();
+        assert_eq!(stored(ctx, 2).len(), 2);
+    });
+}
+
+#[test]
+fn does_not_take_a_used_account() {
+    with_chain(|ctx, contracts| {
+        let id = store(ctx, contracts, code(OK));
+        // The first contract's address, from a run that is undone.
+        let branch = ctx.branch();
+        let address = instantiate(ctx, contracts, id);
+        ctx.discard(branch);
+        let address = parse_address(&address, "contract").unwrap();
+        let mut account = x_auth::new_account_with_address(ctx, &address).unwrap();
+        x_auth::set_account(ctx, &account).unwrap();
+        let branch = ctx.branch();
+        instantiate(ctx, contracts, id);
+        ctx.discard(branch);
+        account.base_mut().sequence = 1;
+        x_auth::set_account(ctx, &account).unwrap();
+        let error = send(ctx, contracts, &new_contract(id)).unwrap_err().error;
+        assert_eq!((error.codespace, error.code), ("wasm", 3));
+    });
 }

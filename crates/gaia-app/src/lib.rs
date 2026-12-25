@@ -167,7 +167,7 @@ impl App {
         }
 
         // `orderEndBlockers`, without the modules that have no end blocker.
-        let router = router::Router::new(&self.contracts, None);
+        let router = router::Router::new(&self.contracts, None, block_gas.consumed);
         x_gov::end_block(ctx, &router).map_err(|e| in_module("gov", e))?;
         let validator_updates = x_staking::end_block(ctx).map_err(|e| in_module("staking", e))?;
         x_feegrant::end_block(ctx).map_err(|e| in_module("feegrant", e))?;

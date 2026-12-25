@@ -11,7 +11,7 @@ use sdk::{Context, Result};
 
 use crate::liquid::messages as liquid;
 use crate::transfer::send as transfer;
-use crate::wasm::{self, Contracts, MsgExecuteContract};
+use crate::wasm::{self, Contracts};
 use crate::{distribution as rewards, gov as votes, ibc, multisend, tokenfactory, unsupported};
 
 pub(crate) fn decode<M: Message + Default>(msg: &Any) -> Result<M> {
@@ -101,15 +101,22 @@ pub(crate) struct Router<'a> {
     pub(crate) call_depth: u32,
     /// How many contracts are waiting for a contract's answer.
     pub(crate) query_depth: u32,
+    /// The gas that the block's earlier transactions consumed.
+    pub(crate) block_gas: u64,
+    /// Whether this is for a contract that governance instantiated, which may
+    /// instantiate others from any code.
+    pub(crate) for_governance: bool,
 }
 
 impl<'a> Router<'a> {
-    pub(crate) fn new(contracts: &'a Contracts, tx_index: Option<u32>) -> Self {
+    pub(crate) fn new(contracts: &'a Contracts, tx_index: Option<u32>, block_gas: u64) -> Self {
         Self {
             contracts,
             tx_index,
             call_depth: 0,
             query_depth: 0,
+            block_gas,
+            for_governance: false,
         }
     }
 }
@@ -117,15 +124,15 @@ impl<'a> Router<'a> {
 impl MsgRouter for Router<'_> {
     fn has_handler(&self, type_url: &str) -> bool {
         // Gaia may well know a message that is not routed here.
-        is_routed(type_url) || type_url == MsgExecuteContract::type_url() || {
+        is_routed(type_url) || wasm::is_wasm_message(type_url) || {
             unsupported(type_url);
             false
         }
     }
 
     fn validate_basic(&self, msg: &Any) -> Result<()> {
-        if msg.type_url == MsgExecuteContract::type_url() {
-            return decode::<MsgExecuteContract>(msg)?.validate();
+        if let Some(checked) = wasm::validate(msg) {
+            return checked;
         }
         if msg.type_url == transfer::MsgTransfer::type_url() {
             return transfer::validate_message(&decode(msg)?);
@@ -147,10 +154,8 @@ impl MsgRouter for Router<'_> {
     fn handle(&self, ctx: &mut Context<'_>, msg: &Any) -> Result<Any> {
         let compatible = txdecode::prost_compatible(msg);
         let msg = compatible.as_ref().unwrap_or(msg);
-        if msg.type_url == MsgExecuteContract::type_url() {
-            return self
-                .execute_contract(ctx, &decode(msg)?)
-                .map_err(|failure| failure.error);
+        if let Some(handled) = self.handle_wasm(ctx, msg) {
+            return handled.map_err(|failure| failure.error);
         }
         self.validate_basic(msg)?;
         route(self, ctx, msg)

@@ -11,15 +11,17 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fmt;
+use std::fs::File;
+use std::io::{self, Write};
 use std::path::PathBuf;
 use std::sync::mpsc::{Sender, channel};
 use std::thread;
 
 use cosmwasm_std::{Binary, Checksum, ContractResult, Order, Record, SystemResult};
-use cosmwasm_vm::internals::{compile_module, instance_from_module};
+use cosmwasm_vm::internals::{Logger, check_wasm, compile_module, instance_from_module};
 use cosmwasm_vm::{
     Backend, BackendApi, BackendError, BackendResult, GasInfo, Instance, Querier, Size, Storage,
-    VmResult,
+    VmResult, WasmLimits,
 };
 use kvstore::unwind::{self, Unwind};
 use sdk::context::Iter;
@@ -40,6 +42,35 @@ const MAX_ITERATORS: usize = 32_768;
 const HUMANIZE_COST: u64 = 5 * GAS_MULTIPLIER;
 const CANONICALIZE_COST: u64 = 4 * GAS_MULTIPLIER;
 const VALIDATE_COST: u64 = HUMANIZE_COST + CANONICALIZE_COST;
+
+/// wasmd's `BuiltInCapabilities`: what new code may require.
+const CAPABILITIES: [&str; 10] = [
+    "iterator",
+    "staking",
+    "stargate",
+    "cosmwasm_1_1",
+    "cosmwasm_1_2",
+    "cosmwasm_1_3",
+    "cosmwasm_1_4",
+    "cosmwasm_2_0",
+    "cosmwasm_2_1",
+    "cosmwasm_2_2",
+];
+/// `REQUIRED_IBC_EXPORTS`.
+const IBC_ENTRY_POINTS: [&str; 6] = [
+    "ibc_channel_open",
+    "ibc_channel_connect",
+    "ibc_channel_close",
+    "ibc_packet_receive",
+    "ibc_packet_ack",
+    "ibc_packet_timeout",
+];
+
+/// What wasmvm's `AnalyzeCode` reports, as far as needed.
+pub(super) struct Analysis {
+    pub(super) has_ibc_entry_points: bool,
+    pub(super) migrate_version: Option<u64>,
+}
 
 /// The contracts' code, compiled when first used.
 pub(crate) struct Contracts {
@@ -78,12 +109,66 @@ impl Contracts {
         }
         let module =
             compile_module(&code, Some(MEMORY_LIMIT)).map_err(|e| failed(e.to_string()))?;
+        self.keep(checksum, module.clone());
+        Ok(module)
+    }
+
+    fn keep(&self, checksum: Checksum, module: (Module, Engine)) {
         let mut modules = self.modules.borrow_mut();
         if modules.len() >= MAX_MODULES {
             modules.clear();
         }
-        modules.insert(checksum, module.clone());
-        Ok(module)
+        modules.insert(checksum, module);
+    }
+
+    /// wasmvm's `StoreCode`: checks and saves wasmd's code. The inner error is
+    /// about the code.
+    ///
+    /// A block that is not committed may leave a file. It does no harm, as its
+    /// name says what is in it.
+    pub(super) fn store(&self, code: &[u8]) -> Result<VmResult<Checksum>> {
+        let capabilities = CAPABILITIES.map(String::from).into();
+        let module = check_wasm(code, &capabilities, &WasmLimits::default(), Logger::Off)
+            .and_then(|()| compile_module(code, Some(MEMORY_LIMIT)));
+        let module = match module {
+            Ok(module) => module,
+            Err(error) => return Ok(Err(error)),
+        };
+        let checksum = Checksum::generate(code);
+        self.save(checksum, code)
+            .map_err(|e| unsupported(&format!("saving code failed ({e})")))?;
+        self.keep(checksum, module);
+        Ok(Ok(checksum))
+    }
+
+    fn save(&self, checksum: Checksum, code: &[u8]) -> io::Result<()> {
+        let dir = self.dir.join("wasm");
+        std::fs::create_dir_all(&dir)?;
+        let path = dir.join(checksum.to_hex());
+        let unfinished = path.with_extension("tmp");
+        let mut file = File::create(&unfinished)?;
+        file.write_all(code)?;
+        // The state that needs the file must not outlive it.
+        file.sync_all()?;
+        std::fs::rename(unfinished, path)?;
+        File::open(dir)?.sync_all()
+    }
+
+    /// Analyzes one of wasmd's contracts.
+    pub(super) fn analyze(&self, code_hash: &[u8]) -> Result<Analysis> {
+        let (module, _) = self.module("wasm", code_hash)?;
+        let functions: Vec<_> = module.exports().functions().collect();
+        let has = |name: &&str| functions.iter().any(|f| f.name() == *name);
+        let migrate_version = module
+            .custom_sections("cw_migrate_version")
+            .last()
+            .map(|version| std::str::from_utf8(&version).ok()?.parse().ok())
+            .map(|version| version.ok_or_else(|| unsupported("an invalid migrate version")))
+            .transpose()?;
+        Ok(Analysis {
+            has_ibc_entry_points: IBC_ENTRY_POINTS.iter().all(has),
+            migrate_version,
+        })
     }
 }
 
