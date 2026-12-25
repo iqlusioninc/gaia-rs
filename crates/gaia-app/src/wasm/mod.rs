@@ -7,7 +7,7 @@
 
 mod authz;
 mod distribution;
-mod messages;
+pub(crate) mod messages;
 mod query;
 mod staking;
 mod vm;

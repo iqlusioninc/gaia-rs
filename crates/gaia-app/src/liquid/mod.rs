@@ -113,4 +113,4 @@ impl StakingHooks for Hooks {
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "tests fail by panicking")]
-mod tests;
+pub(crate) mod tests;
