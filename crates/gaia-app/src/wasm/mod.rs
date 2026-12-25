@@ -8,6 +8,7 @@
 mod authz;
 mod distribution;
 mod grpc;
+pub(crate) mod light_client;
 pub(crate) mod messages;
 mod query;
 mod staking;
@@ -28,7 +29,7 @@ use serde_json::Value;
 pub(crate) use self::authz::exec;
 use self::messages::check_json;
 pub(crate) use self::vm::Contracts;
-use self::vm::{ContractInstance, Host, Outcome};
+use self::vm::{ContractInstance, Host, Owner};
 use crate::router::Router;
 use crate::unsupported;
 
@@ -219,6 +220,22 @@ struct Env {
     block: Block,
     transaction: Option<Transaction>,
     contract: Contract,
+}
+
+impl Env {
+    fn new(ctx: &Context<'_>, tx_index: Option<u32>, address: String) -> Self {
+        let time = &ctx.header.time;
+        let nanos = i128::from(time.seconds) * 1_000_000_000 + i128::from(time.nanos);
+        Self {
+            block: Block {
+                height: ctx.height(),
+                time: nanos.to_string(),
+                chain_id: ctx.header.chain_id.clone(),
+            },
+            transaction: tx_index.map(|index| Transaction { index }),
+            contract: Contract { address },
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -481,19 +498,7 @@ impl Router<'_> {
 
     /// `NewEnv`.
     fn env(self, ctx: &Context<'_>, contract: &[u8]) -> Result<Vec<u8>> {
-        let time = &ctx.header.time;
-        let nanos = i128::from(time.seconds) * 1_000_000_000 + i128::from(time.nanos);
-        go_json(&Env {
-            block: Block {
-                height: ctx.height(),
-                time: nanos.to_string(),
-                chain_id: ctx.header.chain_id.clone(),
-            },
-            transaction: self.tx_index.map(|index| Transaction { index }),
-            contract: Contract {
-                address: x_auth::bech32(contract)?,
-            },
-        })
+        go_json(&Env::new(ctx, self.tx_index, x_auth::bech32(contract)?))
     }
 
     /// Runs a contract, and charges its gas and that of reading its result.
@@ -505,22 +510,8 @@ impl Router<'_> {
         entry: impl FnOnce(&mut ContractInstance) -> cosmwasm_vm::VmResult<Vec<u8>> + Send,
     ) -> Result<Vec<u8>> {
         let gas_limit = vm_gas_left(ctx);
-        let Outcome {
-            result,
-            mut gas_used,
-        } = Host::new(ctx, self, contract).run(&code.code_hash, gas_limit, entry)?;
-        let result = result.map_err(|e| e.to_string()).and_then(|data| {
-            let gas = gas_used.saturating_add(GAS_MULTIPLIER * data.len() as u64);
-            if gas > gas_limit {
-                return Err(format!(
-                    "Insufficient gas left to deserialize contract execution result ({} bytes)",
-                    data.len()
-                ));
-            }
-            gas_used = gas;
-            Ok(data)
-        });
-        consume_vm_gas(ctx, gas_used)?;
+        let host = Host::new(ctx, Owner::Wasmd(self), storage_prefix(contract));
+        let result = host.run(&code.code_hash, gas_limit, entry)?;
         result.map_err(|e| wasm_error(29, &e).into())
     }
 

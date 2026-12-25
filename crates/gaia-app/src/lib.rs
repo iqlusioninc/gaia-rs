@@ -99,7 +99,7 @@ impl App {
         ms.load_latest_version()?;
         Ok(Self {
             stores: ms,
-            contracts: wasm::Contracts::new(dir.join("wasm")),
+            contracts: wasm::Contracts::new(dir.to_owned()),
             uncommitted: None,
         })
     }
@@ -242,10 +242,27 @@ fn with_mode(mut events: Vec<Event>, mode: &str) -> Vec<Event> {
 /// The messages that Celestia does not have.
 static MESSAGES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/messages.bin"));
 
+/// Those that Celestia has but does not register, each with one that it does.
+static LIGHT_CLIENT_TYPES: &[(&str, &str)] = &[
+    (
+        "/ibc.lightclients.wasm.v1.ClientState",
+        "/ibc.lightclients.tendermint.v1.ClientState",
+    ),
+    (
+        "/ibc.lightclients.wasm.v1.ConsensusState",
+        "/ibc.lightclients.tendermint.v1.ConsensusState",
+    ),
+    (
+        "/ibc.lightclients.wasm.v1.ClientMessage",
+        "/ibc.lightclients.tendermint.v1.Header",
+    ),
+];
+
 /// The shared crates use Celestia's messages and address prefixes unless told
 /// otherwise.
 fn configure_shared_crates() -> Result<()> {
     celestia_proto::extension::register(MESSAGES).map_err(errors::logic)?;
+    celestia_proto::extension::register_known(LIGHT_CLIENT_TYPES).map_err(errors::logic)?;
     sdk::address::set_prefixes(sdk::address::Prefixes {
         acc: "cosmos",
         valoper: "cosmosvaloper",

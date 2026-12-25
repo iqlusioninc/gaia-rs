@@ -4,6 +4,9 @@
 //! block's context. The instance runs on a thread of its own instead, and
 //! sends what it needs done to the caller's thread, which has the context and
 //! waits for the result.
+//!
+//! wasmd's contracts and the light clients of 08-wasm both run here. They
+//! differ in where their storage is and in what they can ask for.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -23,7 +26,7 @@ use sdk::context::Iter;
 use sdk::{Context, Result};
 use wasmer::{Engine, Module, Store};
 
-use super::{GAS_MULTIPLIER, STORE, settle_out_of_gas};
+use super::{GAS_MULTIPLIER, STORE, consume_vm_gas, light_client, query, settle_out_of_gas};
 use crate::router::Router;
 use crate::unsupported;
 
@@ -53,7 +56,8 @@ impl fmt::Debug for Contracts {
 }
 
 impl Contracts {
-    /// `dir` has a file for each code, named by its SHA-256.
+    /// `dir` is that of the state. For each kind of contract it has a
+    /// directory with a file for each code, named by its SHA-256.
     pub(crate) fn new(dir: PathBuf) -> Self {
         Self {
             dir,
@@ -61,14 +65,14 @@ impl Contracts {
         }
     }
 
-    fn module(&self, code_hash: &[u8]) -> Result<(Module, Engine)> {
+    fn module(&self, kind: &str, code_hash: &[u8]) -> Result<(Module, Engine)> {
         let failed = |e: String| unsupported(&format!("contract {}: {e}", hex::encode(code_hash)));
         let checksum = Checksum::try_from(code_hash).map_err(|e| failed(e.to_string()))?;
         if let Some(module) = self.modules.borrow().get(&checksum) {
             return Ok(module.clone());
         }
-        let code =
-            std::fs::read(self.dir.join(checksum.to_hex())).map_err(|e| failed(e.to_string()))?;
+        let code = std::fs::read(self.dir.join(kind).join(checksum.to_hex()))
+            .map_err(|e| failed(e.to_string()))?;
         if Checksum::generate(&code) != checksum {
             return Err(failed("its file has other code".into()));
         }
@@ -86,16 +90,25 @@ impl Contracts {
 pub(super) type ContractInstance = Instance<Api, Bridge, Bridge>;
 
 /// What a contract returned, and its own gas (in the VM's unit).
-pub(super) struct Outcome {
-    pub(super) result: VmResult<Vec<u8>>,
-    pub(super) gas_used: u64,
+struct Outcome {
+    result: VmResult<Vec<u8>>,
+    gas_used: u64,
+}
+
+/// The module that a contract belongs to.
+#[derive(Clone, Copy)]
+pub(super) enum Owner<'a> {
+    Wasmd(Router<'a>),
+    LightClient(&'a Contracts),
 }
 
 /// The contract that is running, and all that it can reach.
 pub(super) struct Host<'a, 'c> {
     ctx: &'a mut Context<'c>,
-    router: Router<'a>,
-    contract: Vec<u8>,
+    owner: Owner<'a>,
+    /// Where its storage is.
+    store: &'static str,
+    prefix: Vec<u8>,
     iterators: Vec<Cursor>,
 }
 
@@ -106,30 +119,74 @@ struct Cursor {
 }
 
 impl<'a, 'c> Host<'a, 'c> {
-    pub(super) fn new(ctx: &'a mut Context<'c>, router: Router<'a>, contract: &[u8]) -> Self {
+    /// `prefix` is what the keys of its storage start with.
+    pub(super) fn new(ctx: &'a mut Context<'c>, owner: Owner<'a>, prefix: Vec<u8>) -> Self {
+        let store = match owner {
+            Owner::Wasmd(_) => STORE,
+            Owner::LightClient(_) => x_ibc::STORE_KEY,
+        };
         Self {
             ctx,
-            router,
-            contract: contract.to_vec(),
+            owner,
+            store,
+            prefix,
             iterators: vec![],
         }
     }
 
-    /// Calls `entry` on a new instance of the contract.
+    /// Runs a contract with at most `gas_limit`, and charges its gas and that
+    /// of reading its result. The inner error is wasmvm's.
     pub(super) fn run(
+        self,
+        code_hash: &[u8],
+        gas_limit: u64,
+        entry: impl FnOnce(&mut ContractInstance) -> VmResult<Vec<u8>> + Send,
+    ) -> Result<core::result::Result<Vec<u8>, String>> {
+        let (ctx, outcome) = self.call(code_hash, gas_limit, entry);
+        let Outcome {
+            result,
+            mut gas_used,
+        } = outcome?;
+        let result = result.map_err(|e| e.to_string()).and_then(|data| {
+            let gas = gas_used.saturating_add(GAS_MULTIPLIER * data.len() as u64);
+            if gas > gas_limit {
+                return Err(format!(
+                    "Insufficient gas left to deserialize contract execution result ({} bytes)",
+                    data.len()
+                ));
+            }
+            gas_used = gas;
+            Ok(data)
+        });
+        consume_vm_gas(ctx, gas_used)?;
+        Ok(result)
+    }
+
+    /// Calls `entry` on a new instance of the contract.
+    fn call(
         mut self,
         code_hash: &[u8],
         gas_limit: u64,
         entry: impl FnOnce(&mut ContractInstance) -> VmResult<Vec<u8>> + Send,
-    ) -> Result<Outcome> {
-        let (module, engine) = self.router.contracts.module(code_hash)?;
-        thread::scope(|scope| {
+    ) -> (&'a mut Context<'c>, Result<Outcome>) {
+        let (module, api) = match self.owner {
+            Owner::Wasmd(router) => (router.contracts.module("wasm", code_hash), Api::Wasmd),
+            Owner::LightClient(contracts) => (
+                contracts.module(light_client::STORE, code_hash),
+                Api::LightClient,
+            ),
+        };
+        let (module, engine) = match module {
+            Ok(module) => module,
+            Err(error) => return (self.ctx, Err(error)),
+        };
+        let outcome = thread::scope(|scope| {
             let (sender, requests) = channel();
             let vm = scope.spawn(move || {
                 // Dropped last, also when the VM panics.
                 let _finished = Finished(sender.clone());
                 let backend = Backend {
-                    api: Api,
+                    api,
                     storage: Bridge(sender.clone()),
                     querier: Bridge(sender),
                 };
@@ -155,12 +212,13 @@ impl<'a, 'c> Host<'a, 'c> {
             }
             vm.join()
                 .map_err(|_| unsupported("a contract that crashes the VM"))
-        })
+        });
+        (self.ctx, outcome)
     }
 
     /// The key in the store of a contract's `key`.
     fn key(&self, key: &[u8]) -> Vec<u8> {
-        [&super::storage_prefix(&self.contract), key].concat()
+        [&self.prefix, key].concat()
     }
 
     /// Runs `f` and reports the gas that it consumed. The panics that Go
@@ -210,8 +268,8 @@ impl<'a, 'c> Host<'a, 'c> {
         let end = end.map(|end| end.max(start.clone()));
         let (start, end) = (Some(start.as_slice()), end.as_deref());
         let mut entries = match order {
-            Order::Ascending => self.ctx.iterator(STORE, start, end),
-            Order::Descending => self.ctx.reverse_iterator(STORE, start, end),
+            Order::Ascending => self.ctx.iterator(self.store, start, end),
+            Order::Descending => self.ctx.reverse_iterator(self.store, start, end),
         }
         .map_err(user_error)?;
         let next = entries.next(self.ctx).map_err(user_error)?;
@@ -286,7 +344,7 @@ impl Storage for Bridge {
         self.ask(move |host| {
             host.metered(|host| {
                 let key = host.key(&key);
-                host.ctx.get(STORE, &key).map_err(user_error)
+                host.ctx.get(host.store, &key).map_err(user_error)
             })
         })
     }
@@ -312,7 +370,7 @@ impl Storage for Bridge {
         self.ask(move |host| {
             host.metered(|host| {
                 let key = host.key(&key);
-                host.ctx.set(STORE, key, value).map_err(user_error)
+                host.ctx.set(host.store, key, value).map_err(user_error)
             })
         })
     }
@@ -322,7 +380,7 @@ impl Storage for Bridge {
         self.ask(move |host| {
             host.metered(|host| {
                 let key = host.key(&key);
-                host.ctx.delete(STORE, &key).map_err(user_error)
+                host.ctx.delete(host.store, &key).map_err(user_error)
             })
         })
     }
@@ -335,16 +393,40 @@ impl Querier for Bridge {
         gas_limit: u64,
     ) -> BackendResult<SystemResult<ContractResult<Binary>>> {
         let request = request.to_vec();
-        self.ask(move |host| host.metered(|host| host.router.query(host.ctx, &request, gas_limit)))
+        self.ask(move |host| {
+            host.metered(|host| match host.owner {
+                Owner::Wasmd(router) => {
+                    query::sub_query(host.ctx, &request, gas_limit, |ctx, q| {
+                        router.answer(ctx, q)
+                    })
+                }
+                Owner::LightClient(_) => query::sub_query(host.ctx, &request, gas_limit, |_, q| {
+                    light_client::answer(q)
+                }),
+            })
+        })
     }
 }
 
-/// wasmd's `cosmwasmAPI`.
+/// The functions for addresses that a contract can call.
 #[derive(Clone, Copy)]
-pub(super) struct Api;
+pub(super) enum Api {
+    /// wasmd's `cosmwasmAPI`.
+    Wasmd,
+    /// 08-wasm's, which only fails.
+    LightClient,
+}
+
+fn not_implemented<T>(function: &str) -> BackendResult<T> {
+    let error = format!("{function} not implemented");
+    (Err(BackendError::user_err(error)), GasInfo::free())
+}
 
 impl BackendApi for Api {
     fn addr_validate(&self, input: &str) -> BackendResult<()> {
+        if matches!(self, Self::LightClient) {
+            return not_implemented("validateAddress");
+        }
         let address = match sdk::address::acc_from_bech32_go(input) {
             Ok(address) => address,
             Err(error) => {
@@ -363,6 +445,9 @@ impl BackendApi for Api {
     }
 
     fn addr_canonicalize(&self, human: &str) -> BackendResult<Vec<u8>> {
+        if matches!(self, Self::LightClient) {
+            return not_implemented("canonicalizeAddress");
+        }
         (
             sdk::address::acc_from_bech32_go(human).map_err(BackendError::user_err),
             GasInfo::with_cost(CANONICALIZE_COST),
@@ -370,6 +455,9 @@ impl BackendApi for Api {
     }
 
     fn addr_humanize(&self, canonical: &[u8]) -> BackendResult<String> {
+        if matches!(self, Self::LightClient) {
+            return not_implemented("humanizeAddress");
+        }
         let result = sdk::address::verify_address_format(canonical)
             .map(|()| to_bech32(canonical))
             .map_err(user_error);
