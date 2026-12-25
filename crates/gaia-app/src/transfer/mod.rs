@@ -1,5 +1,6 @@
 //! ibc-go v10 `transfer`: tokens sent to and received from other chains.
 
+pub(crate) mod forward;
 pub(crate) mod send;
 
 use celestia_proto::cosmos::bank::v1beta1::{DenomUnit, Metadata};
@@ -49,14 +50,8 @@ impl Denom {
         while let [port, channel, after @ ..] = rest
             && parts.len() > 2
         {
-            if !x_ibc::channel::is_valid_channel_id(channel) {
-                // IBC v2 has client IDs in place of channel IDs.
-                if channel
-                    .rsplit_once('-')
-                    .is_some_and(|(name, number)| !name.is_empty() && number.parse::<u64>().is_ok())
-                {
-                    return Err(unsupported(&format!("the token {path}")));
-                }
+            // IBC v2 has client IDs in place of channel IDs.
+            if !x_ibc::channel::is_valid_channel_id(channel) && !is_client_id(channel) {
                 break;
             }
             trace.push(Hop {
@@ -180,9 +175,23 @@ impl Denom {
     }
 }
 
-/// What the packet-forward and callbacks middlewares look for in the memo of a
-/// received packet.
-pub(crate) const INSTRUCTIONS: &[&str] = &["forward", "dest_callback"];
+/// `IsValidClientID`.
+fn is_client_id(id: &str) -> bool {
+    let is_word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let Some((name, number)) = id.rsplit_once('-') else {
+        return false;
+    };
+    id == "09-localhost"
+        || name.starts_with(is_word)
+            && name.ends_with(is_word)
+            && name.chars().all(|c| is_word(c) || c == '-')
+            && number.len() <= 20
+            && number.chars().all(|c| c.is_ascii_digit())
+            && number.parse::<u64>().is_ok()
+}
+
+/// What the callbacks middleware looks for in the memo of a received packet.
+const CALLBACK: &str = "dest_callback";
 
 /// Packet data that Go's various decoders could read differently, or whose memo
 /// has one of the `instructions`, is not supported.
@@ -220,7 +229,7 @@ fn validate(data: &PacketData) -> Result<Int> {
 
 /// The transfer module's `OnRecvPacket`, with the callbacks middleware's.
 pub(crate) fn receive_packet(ctx: &mut Context<'_>, packet: &Packet) -> Result<Acknowledgement> {
-    let data = packet_data(packet, INSTRUCTIONS)?;
+    let data = packet_data(packet, &[CALLBACK])?;
     let result = match validate(&data) {
         Ok(amount) => {
             receive_tokens(ctx, packet, &data, amount).map_err(|error| (error, data.clone()))
@@ -365,7 +374,25 @@ mod tests {
         assert_eq!(denom.trace.len(), 1);
         assert_eq!(denom.base, "factory/osmo1abc/token");
         assert_eq!(Denom::parse("gamm/pool/1").unwrap().trace, []);
-        assert!(Denom::parse("transfer/07-tendermint-5/uatom").is_err());
+    }
+
+    #[test]
+    fn reads_paths_with_clients_of_ibc_v2() {
+        let hops = |path: &str| Denom::parse(path).unwrap().trace.len();
+        // From mainnet block 34395025.
+        assert_eq!(hops("transfer/channel-0/transfer/08-wasm-1369/0x2260"), 2);
+        assert_eq!(hops("transfer/09-localhost/uatom"), 1);
+        for id in [
+            "wasm",
+            "-1",
+            "a--1",
+            "a b-1",
+            "a-+1",
+            "a-",
+            "a-99999999999999999999",
+        ] {
+            assert_eq!(hops(&format!("transfer/{id}/uatom")), 0, "{id}");
+        }
     }
 
     #[test]
@@ -377,12 +404,12 @@ mod tests {
                 ..PacketData::default()
             }
             .marshal_unsorted();
-            packet_data(&packet, INSTRUCTIONS)
+            packet_data(&packet, &[CALLBACK])
         };
         for memo in ["", "forward", r#"{"note":"forward"}"#] {
             assert!(data(memo).is_ok(), "{memo}");
         }
-        for memo in [r#"{"forward":{}}"#, r#"{"dest_callback":{}}"#, "{"] {
+        for memo in [r#"{"dest_callback":{}}"#, "{"] {
             assert!(data(memo).is_err(), "{memo}");
         }
     }

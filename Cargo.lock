@@ -1583,6 +1583,7 @@ dependencies = [
  "x-feegrant",
  "x-gov",
  "x-ibc",
+ "x-packetforward",
  "x-slashing",
  "x-staking",
  "x-transfer",
@@ -4907,6 +4908,24 @@ dependencies = [
  "math",
  "sdk",
  "serde_json",
+]
+
+[[package]]
+name = "x-packetforward"
+version = "0.0.1"
+source = "git+https://github.com/zmanian/celestia-rs?rev=8747cbc7f6c923d02be616de10f2b972885a3dcc#8747cbc7f6c923d02be616de10f2b972885a3dcc"
+dependencies = [
+ "celestia-proto",
+ "encoding",
+ "gojson",
+ "gostr",
+ "hash",
+ "prost 0.13.5",
+ "sdk",
+ "serde_json",
+ "x-bank",
+ "x-ibc",
+ "x-transfer",
 ]
 
 [[package]]
