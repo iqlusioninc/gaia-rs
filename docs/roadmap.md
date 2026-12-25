@@ -33,8 +33,8 @@ long range of blocks. This decides whether the later stages are worth doing.
    and called, tokenfactory mints and burns by contracts, governance votes, a
    delegation that becomes tokenized shares and shares that become one again, and
    a withdrawal and transfers of such shares' rewards.
-   The other listed messages, such as storing contract code and migrating
-   contracts, are not checked against mainnet's app hashes yet,
+   The other listed messages, such as storing contract code, migrating
+   contracts and IBC timeouts, are not checked against mainnet's app hashes yet,
    nor are transfers that are refunded or return a token to its chain.
    Anything else stops the block:
    - CosmWasm beyond storing, instantiating, executing and migrating contracts
@@ -44,8 +44,8 @@ long range of blocks. This decides whether the later stages are worth doing.
    - `MsgUpdateParams` of `liquid`.
    - Light clients in CosmWasm beyond updating them: storing their code, creating
      clients, and verifying packets with them.
-   - IBC timeouts, handshakes, IBC v2, memos that call a contract, and invalid
-     memos to forward a packet.
+   - IBC handshakes, IBC v2, `MsgTimeoutOnClose`, ordered channels, memos that
+     call a contract, and invalid memos to forward a packet.
    - The messages of `ratelimit`, and those of `tokenfactory` other than minting
      and burning.
 
