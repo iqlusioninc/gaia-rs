@@ -21,6 +21,7 @@ mod slashing;
 mod tokenfactory;
 mod transfer;
 mod tx;
+mod validators;
 mod wasm;
 
 use std::cell::RefCell;

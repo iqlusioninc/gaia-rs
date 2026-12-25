@@ -12,7 +12,9 @@ use sdk::{Context, Result};
 use crate::liquid::messages as liquid;
 use crate::transfer::send as transfer;
 use crate::wasm::{self, Contracts};
-use crate::{distribution as rewards, gov as votes, ibc, multisend, tokenfactory, unsupported};
+use crate::{
+    distribution as rewards, gov as votes, ibc, multisend, tokenfactory, unsupported, validators,
+};
 
 pub(crate) fn decode<M: Message + Default>(msg: &Any) -> Result<M> {
     M::decode(msg.value.as_slice()).map_err(|e| errors::tx_decode(e.to_string()))
@@ -38,7 +40,8 @@ routes! {
     router;
     bank::v1beta1::MsgSend => x_bank::msgs::handle_send,
     bank::v1beta1::MsgMultiSend => multisend::multi_send,
-    staking::v1beta1::MsgCreateValidator => x_staking::handle_create_validator,
+    staking::v1beta1::MsgCreateValidator => validators::create,
+    staking::v1beta1::MsgEditValidator => validators::edit,
     staking::v1beta1::MsgDelegate => x_staking::handle_delegate,
     staking::v1beta1::MsgBeginRedelegate => x_staking::handle_begin_redelegate,
     staking::v1beta1::MsgUndelegate => x_staking::handle_undelegate,
@@ -157,6 +160,14 @@ impl MsgRouter for Router<'_> {
         let msg = compatible.as_ref().unwrap_or(msg);
         if let Some(handled) = self.handle_wasm(ctx, msg) {
             return handled.map_err(|failure| failure.error);
+        }
+        if msg.type_url == staking::v1beta1::MsgEditValidator::type_url()
+            && [3, 4]
+                .iter()
+                .any(|field| x_staking::msgs::empty_field(&msg.value, *field))
+        {
+            // Go tells it from one that is not there.
+            return Err(unsupported("an empty field in a MsgEditValidator"));
         }
         self.validate_basic(msg)?;
         route(self, ctx, msg)
