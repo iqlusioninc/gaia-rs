@@ -87,9 +87,9 @@ routes! {
     ibc::MsgUpdateClient => |ctx: &mut _, msg: &_| {
         ibc::update_client(ctx, router.contracts, msg)
     },
-    ibc::MsgRecvPacket => ibc::recv_packet,
-    ibc::MsgAcknowledgement => ibc::acknowledge,
-    ibc::MsgTimeout => ibc::time_out,
+    ibc::MsgRecvPacket => |ctx: &mut _, msg: &_| ibc::recv_packet(ctx, router, msg),
+    ibc::MsgAcknowledgement => |ctx: &mut _, msg: &_| ibc::acknowledge(ctx, router, msg),
+    ibc::MsgTimeout => |ctx: &mut _, msg: &_| ibc::time_out(ctx, router, msg),
     transfer::MsgTransfer => transfer::transfer,
     tokenfactory::MsgMint => tokenfactory::handle_mint,
     tokenfactory::MsgBurn => tokenfactory::handle_burn,

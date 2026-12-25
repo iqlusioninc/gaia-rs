@@ -11,6 +11,7 @@ mod grpc;
 pub(crate) mod light_client;
 mod manage;
 pub(crate) mod messages;
+pub(crate) mod packets;
 mod query;
 mod staking;
 mod vm;
@@ -25,6 +26,7 @@ use sdk::coins::Coins;
 use sdk::error::sdk as errors;
 use sdk::{Context, SdkError};
 use serde::Serialize;
+use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 pub(crate) use self::authz::exec;
@@ -188,6 +190,7 @@ fn wasm_error(code: u32, log: &str) -> SdkError {
         13 => "exceeds limit",
         14 => "invalid",
         15 => "duplicate",
+        17 => "unsupported for this contract",
         21 => "invalid event",
         22 => "no such contract",
         27 => "max query stack size exceeded",
@@ -484,7 +487,7 @@ impl Router<'_> {
         })?;
         let address = x_auth::bech32(&contract)?;
         ctx.events.emit(contract_event("execute", &address, &[])?);
-        let data = self.handle_response(ctx, &contract, response)?;
+        let data = self.handle_response(ctx, &contract, &info.ibc_port_id, response)?;
         Ok(Any::pack(&MsgExecuteContractResponse {
             data: data.unwrap_or_default().to_vec(),
         }))
@@ -497,7 +500,7 @@ impl Router<'_> {
         contract: &[u8],
         reply: &messages::Reply,
     ) -> Result<Option<Binary>> {
-        let (_, code) = instance(ctx, contract)?;
+        let (info, code) = instance(ctx, contract)?;
         charge(ctx, reply.cost(), "Loading CosmWasm module: reply")?;
         let env = self.env(ctx, contract)?;
         let reply = go_json(reply)?;
@@ -506,13 +509,14 @@ impl Router<'_> {
         })?;
         let address = x_auth::bech32(contract)?;
         ctx.events.emit(contract_event("reply", &address, &[])?);
-        self.handle_response(ctx, contract, response).map_err(|e| {
-            if is_unwinding(ctx, &e) {
-                e
-            } else {
-                e.wrap("dispatch")
-            }
-        })
+        self.handle_response(ctx, contract, &info.ibc_port_id, response)
+            .map_err(|e| {
+                if is_unwinding(ctx, &e) {
+                    e
+                } else {
+                    e.wrap("dispatch")
+                }
+            })
     }
 
     /// `NewEnv`.
@@ -521,17 +525,17 @@ impl Router<'_> {
     }
 
     /// Runs a contract, and charges its gas and that of reading its result.
+    /// The inner error is wasmvm's.
     fn run(
         self,
         ctx: &mut Context<'_>,
         contract: &[u8],
         code: &CodeInfo,
         entry: impl FnOnce(&mut ContractInstance) -> cosmwasm_vm::VmResult<Vec<u8>> + Send,
-    ) -> Result<Vec<u8>> {
+    ) -> Result<core::result::Result<Vec<u8>, String>> {
         let gas_limit = vm_gas_left(ctx);
         let host = Host::new(ctx, Owner::Wasmd(self), storage_prefix(contract));
-        let result = host.run(&code.code_hash, gas_limit, entry)?;
-        result.map_err(|e| wasm_error(29, &e).into())
+        Ok(host.run(&code.code_hash, gas_limit, entry)?)
     }
 
     /// [`Self::run`], for an entry point that returns a response. `failed` is
@@ -544,29 +548,25 @@ impl Router<'_> {
         failed: u32,
         entry: impl FnOnce(&mut ContractInstance) -> cosmwasm_vm::VmResult<Vec<u8>> + Send,
     ) -> Result<Response<Value>> {
-        let result = self.run(ctx, contract, code, entry)?;
-        // Go is more lenient, for instance with messages that it does not
-        // know.
-        let result: ContractResult<Response<Value>> = serde_json::from_slice(&result)
-            .map_err(|e| unsupported(&format!("a contract's response ({e})")))?;
-        let response = match result {
+        let result = self
+            .run(ctx, contract, code, entry)?
+            .map_err(|e| wasm_error(29, &e))?;
+        let response = match read_result::<Response<Value>>(&result)? {
             ContractResult::Ok(response) => response,
             ContractResult::Err(error) => {
                 return Err(Failure::deterministic(wasm_error(failed, &error)));
             }
         };
-        let too_long = |m: &cosmwasm_std::SubMsg<Value>| m.payload.len() > MAX_PAYLOAD;
-        if response.messages.iter().any(too_long) {
-            return Err(wasm_error(29, "reply contains submessage with a large payload").into());
-        }
+        check_payloads(&response).map_err(|e| wasm_error(29, e))?;
         Ok(response)
     }
 
-    /// `handleContractResponse`.
+    /// `handleContractResponse`. `port` is the contract's, if it has one.
     fn handle_response(
         self,
         ctx: &mut Context<'_>,
         contract: &[u8],
+        port: &str,
         response: Response<Value>,
     ) -> Result<Option<Binary>> {
         let address = x_auth::bech32(contract)?;
@@ -595,9 +595,24 @@ impl Router<'_> {
             call_depth: self.call_depth + 1,
             ..self
         };
-        let data = router.dispatch_submessages(ctx, contract, response.messages)?;
+        let data = router.dispatch_submessages(ctx, contract, port, response.messages)?;
         Ok(data.or(response.data))
     }
+}
+
+fn read_result<R: DeserializeOwned>(result: &[u8]) -> Result<ContractResult<R>> {
+    // Go is more lenient, for instance with messages that it does not know.
+    serde_json::from_slice(result)
+        .map_err(|e| unsupported(&format!("a contract's response ({e})")).into())
+}
+
+/// Part of wasmvm's `DeserializeResponse`.
+fn check_payloads(response: &Response<Value>) -> core::result::Result<(), &'static str> {
+    let too_long = |m: &cosmwasm_std::SubMsg<Value>| m.payload.len() > MAX_PAYLOAD;
+    if response.messages.iter().any(too_long) {
+        return Err("reply contains submessage with a large payload");
+    }
+    Ok(())
 }
 
 /// `contractInstance`.

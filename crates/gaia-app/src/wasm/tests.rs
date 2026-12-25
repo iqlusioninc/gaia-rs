@@ -3,10 +3,12 @@
 #![allow(clippy::unwrap_used, reason = "tests fail by panicking")]
 
 use celestia_proto::cosmos::bank::v1beta1::Params;
+use celestia_proto::ibc::core::channel::v1::Packet;
 use kvstore::unwind::{self, Unwind};
 use sdk::coins::Coin as SdkCoin;
 use sdk::store::{Kind, MultiStore};
 use sdk::{ExecMode, Header};
+use x_ibc::router::Acknowledgement;
 
 use super::manage::{
     MsgClearAdmin, MsgInstantiateContract, MsgInstantiateContract2, MsgInstantiateContractResponse,
@@ -52,7 +54,10 @@ pub(super) fn code(response: &str) -> Vec<u8> {
             (func (export "execute") (param i32 i32 i32) (result i32) (i32.const 16))
             (func (export "migrate") (param i32 i32) (result i32) (i32.const 16))
             (func (export "query") (param i32 i32) (result i32) (i32.const 16))
-            (func (export "sudo") (param i32 i32) (result i32) (i32.const 16)))"#
+            (func (export "sudo") (param i32 i32) (result i32) (i32.const 16))
+            (func (export "ibc_packet_receive") (param i32 i32) (result i32) (i32.const 16))
+            (func (export "ibc_packet_ack") (param i32 i32) (result i32) (i32.const 16))
+            (func (export "ibc_packet_timeout") (param i32 i32) (result i32) (i32.const 16)))"#
     );
     wat::parse_str(text).unwrap()
 }
@@ -63,6 +68,21 @@ fn execute<T>(
     gas: u64,
     check: impl FnOnce(&mut Context<'_>, Result<Any>, Option<Unwind>) -> T,
 ) -> T {
+    with_contract(response, |ctx, router| {
+        let message = MsgExecuteContract {
+            sender: bech32(&SENDER),
+            contract: bech32(&CONTRACT),
+            msg: b"{}".to_vec(),
+            funds: funds(),
+        };
+        ctx.gas = GasMeter::new(gas);
+        let (result, unwound) = unwind::scope(|| router.execute_contract(ctx, &message));
+        check(ctx, result, unwound)
+    })
+}
+
+/// A chain with a contract that always returns `response`.
+fn with_contract<T>(response: &str, run: impl FnOnce(&mut Context<'_>, Router<'_>) -> T) -> T {
     with_chain(|ctx, contracts| {
         let hash = contracts.store(&code(response)).unwrap().unwrap();
         for address in [&CONTRACT[..], &RECIPIENT] {
@@ -83,16 +103,7 @@ fn execute<T>(
         };
         ctx.set(STORE, [&[2][..], &CONTRACT].concat(), info.encode_to_vec())
             .unwrap();
-        let message = MsgExecuteContract {
-            sender: bech32(&SENDER),
-            contract: bech32(&CONTRACT),
-            msg: b"{}".to_vec(),
-            funds: funds(),
-        };
-        ctx.gas = GasMeter::new(gas);
-        let router = Router::new(contracts, Some(0), 0);
-        let (result, unwound) = unwind::scope(|| router.execute_contract(ctx, &message));
-        check(ctx, result, unwound)
+        run(ctx, Router::new(contracts, Some(0), 0))
     })
 }
 
@@ -435,5 +446,98 @@ fn does_not_take_a_used_account() {
         x_auth::set_account(ctx, &account).unwrap();
         let error = send(ctx, contracts, &new_contract(id)).unwrap_err().error;
         assert_eq!((error.codespace, error.code), ("wasm", 3));
+    });
+}
+
+fn packet() -> Packet {
+    let port = format!("wasm.{}", bech32(&CONTRACT));
+    Packet {
+        sequence: 3,
+        source_port: port.clone(),
+        source_channel: "channel-1".into(),
+        destination_port: port,
+        destination_channel: "channel-2".into(),
+        data: b"{}".to_vec(),
+        timeout_height: None,
+        timeout_timestamp: 9,
+    }
+}
+
+/// The acknowledgement by a contract that returns `response`, and the
+/// attributes of the last event.
+fn receive(response: &str) -> (sdk::Result<Acknowledgement>, Vec<(String, String)>) {
+    with_contract(response, |ctx, router| {
+        let ack = router.receive_packet(ctx, &packet(), &bech32(&SENDER));
+        let event = ctx.events.take().pop();
+        let attributes = event.map(|event| event.attributes).unwrap_or_default();
+        let attributes = attributes.into_iter().map(|a| (a.key, a.value));
+        (ack, attributes.collect())
+    })
+}
+
+#[test]
+fn contracts_acknowledge_packets() {
+    let response = r#"{"ok":{"acknowledgement":"MQ==","messages":[],"attributes":[],"events":[]}}"#;
+    let (ack, attributes) = receive(response);
+    let ack = ack.unwrap();
+    assert!(ack.success);
+    assert_eq!(ack.bytes, b"1");
+    let expected = [
+        ("module".to_owned(), "wasm".to_owned()),
+        ("_contract_address".to_owned(), bech32(&CONTRACT)),
+        ("success".to_owned(), "true".to_owned()),
+    ];
+    assert_eq!(attributes, expected);
+}
+
+#[test]
+fn reports_a_contract_s_error_to_the_other_chain() {
+    let (ack, attributes) = receive(r#"{"error":"no <thanks>"}"#);
+    let ack = ack.unwrap();
+    assert!(!ack.success);
+    let expected = br#"{"error":"no \u003cthanks\u003e"}"#;
+    assert_eq!(ack.bytes, expected);
+    assert_eq!(attributes.len(), 3);
+
+    // What a message that the contract sends fails with is redacted.
+    let (ack, attributes) = receive(
+        r#"{"ok":{"acknowledgement":"MQ==","attributes":[],"events":[],"messages":[{"id":0,"msg":
+        {"ibc":{"send_packet":{"channel_id":"","data":"","timeout":{"timestamp":"5"}}}},
+        "gas_limit":null,"reply_on":"never"}]}}"#,
+    );
+    let expected =
+        br#"{"error":"ABCI error: wasm/17: error handling packet: see events for details"}"#;
+    assert_eq!(ack.unwrap().bytes, expected);
+    let expected = "ibc not supported: unsupported for this contract";
+    assert_eq!(attributes[3], ("error".to_owned(), expected.to_owned()));
+}
+
+#[test]
+fn does_not_receive_a_packet_when_the_contract_crashes() {
+    // The response cannot be read as one that wasmvm accepts.
+    let payload = "A".repeat(4 * (MAX_PAYLOAD / 3 + 1));
+    let (ack, _) = receive(&format!(
+        r#"{{"ok":{{"acknowledgement":"MQ==","attributes":[],"events":[],"messages":[{{"id":0,
+        "payload":"{payload}","msg":{{"bank":{{"send":{{"to_address":"","amount":[]}}}}}},
+        "gas_limit":null,"reply_on":"never"}}]}}}}"#
+    ));
+    assert!(ack.unwrap_err().is_panic());
+}
+
+#[test]
+fn tells_contracts_what_became_of_a_packet() {
+    let done = r#"{"ok":{"messages":[],"attributes":[],"events":[]}}"#;
+    with_contract(done, |ctx, router| {
+        let relayer = &bech32(&SENDER);
+        router
+            .acknowledge_packet(ctx, &packet(), b"1", relayer)
+            .unwrap();
+        router.time_out_packet(ctx, &packet(), relayer).unwrap();
+    });
+    with_contract(r#"{"error":"no"}"#, |ctx, router| {
+        let relayer = &bech32(&SENDER);
+        let error = router.time_out_packet(ctx, &packet(), relayer).unwrap_err();
+        assert_eq!((error.codespace, error.code), ("wasm", 5));
+        assert_eq!(error.log, "on timeout: no: execute wasm contract failed");
     });
 }

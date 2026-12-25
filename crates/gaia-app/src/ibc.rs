@@ -26,8 +26,10 @@ use x_ibc::errors::{
 use x_ibc::lightclients::tendermint as tm;
 use x_ibc::{channel, client, commitment, connection, height, host};
 
+use crate::router::Router;
 use crate::wasm::Contracts;
 use crate::wasm::light_client::{self, WasmClient};
+use crate::wasm::packets;
 use crate::{ratelimit, transfer, unsupported};
 
 const STORE: &str = x_ibc::STORE_KEY;
@@ -387,12 +389,14 @@ fn settle(ctx: &mut Context<'_>, packet: &Packet, msg: &MsgAcknowledgement) -> R
 
 pub(crate) fn acknowledge(
     ctx: &mut Context<'_>,
+    router: &Router<'_>,
     msg: &MsgAcknowledgement,
 ) -> Result<MsgAcknowledgementResponse> {
-    x_transfer::relay::acc_address(&msg.signer)
+    let relayer = x_transfer::relay::acc_address(&msg.signer)
         .map_err(|e| e.wrap("Invalid address for msg Signer"))?;
     let packet = msg.packet.clone().unwrap_or_default();
-    if packet.source_port != transfer::PORT {
+    let is_contract_s = packets::has_port(&packet.source_port);
+    if packet.source_port != transfer::PORT && !is_contract_s {
         let port = &packet.source_port;
         return Err(unsupported(&format!("a packet from the port {port}")));
     }
@@ -406,8 +410,13 @@ pub(crate) fn acknowledge(
         });
     }
     ctx.write(branch);
-    transfer::send::acknowledge_packet(ctx, &packet, &msg.acknowledgement)
-        .map_err(|e| e.wrap("acknowledge packet callback failed"))?;
+    let ack = &msg.acknowledgement;
+    if is_contract_s {
+        router.acknowledge_packet(ctx, &packet, ack, &x_auth::bech32(&relayer)?)
+    } else {
+        transfer::send::acknowledge_packet(ctx, &packet, ack)
+    }
+    .map_err(|e| e.wrap("acknowledge packet callback failed"))?;
     Ok(MsgAcknowledgementResponse {
         result: ResponseResultType::Success.into(),
     })
@@ -506,11 +515,16 @@ fn expire(ctx: &mut Context<'_>, packet: &Packet, msg: &MsgTimeout) -> Result<bo
 }
 
 /// The message server's `Timeout`: a packet that can no longer be received.
-pub(crate) fn time_out(ctx: &mut Context<'_>, msg: &MsgTimeout) -> Result<MsgTimeoutResponse> {
-    x_transfer::relay::acc_address(&msg.signer)
+pub(crate) fn time_out(
+    ctx: &mut Context<'_>,
+    router: &Router<'_>,
+    msg: &MsgTimeout,
+) -> Result<MsgTimeoutResponse> {
+    let relayer = x_transfer::relay::acc_address(&msg.signer)
         .map_err(|e| e.wrap("Invalid address for msg Signer"))?;
     let packet = msg.packet.clone().unwrap_or_default();
-    if packet.source_port != transfer::PORT {
+    let is_contract_s = packets::has_port(&packet.source_port);
+    if packet.source_port != transfer::PORT && !is_contract_s {
         let port = &packet.source_port;
         return Err(unsupported(&format!("a packet from the port {port}")));
     }
@@ -524,8 +538,12 @@ pub(crate) fn time_out(ctx: &mut Context<'_>, msg: &MsgTimeout) -> Result<MsgTim
         });
     }
     ctx.write(branch);
-    transfer::send::time_out_packet(ctx, &packet)
-        .map_err(|e| e.wrap("timeout packet callback failed"))?;
+    if is_contract_s {
+        router.time_out_packet(ctx, &packet, &x_auth::bech32(&relayer)?)
+    } else {
+        transfer::send::time_out_packet(ctx, &packet)
+    }
+    .map_err(|e| e.wrap("timeout packet callback failed"))?;
     Ok(MsgTimeoutResponse {
         result: ResponseResultType::Success.into(),
     })
@@ -590,12 +608,14 @@ fn receive(ctx: &mut Context<'_>, packet: &Packet, msg: &MsgRecvPacket) -> Resul
 
 pub(crate) fn recv_packet(
     ctx: &mut Context<'_>,
+    router: &Router<'_>,
     msg: &MsgRecvPacket,
 ) -> Result<MsgRecvPacketResponse> {
-    x_transfer::relay::acc_address(&msg.signer)
+    let relayer = x_transfer::relay::acc_address(&msg.signer)
         .map_err(|e| e.wrap("Invalid address for msg Signer"))?;
     let packet = msg.packet.clone().unwrap_or_default();
-    if packet.destination_port != transfer::PORT {
+    let is_contract_s = packets::has_port(&packet.destination_port);
+    if packet.destination_port != transfer::PORT && !is_contract_s {
         let port = &packet.destination_port;
         return Err(unsupported(&format!("a packet for the port {port}")));
     }
@@ -610,11 +630,17 @@ pub(crate) fn recv_packet(
         });
     };
     ctx.write(branch);
-    check_version(&channel)?;
+    if !is_contract_s {
+        check_version(&channel)?;
+    }
 
     let branch = ctx.branch();
     let before = ctx.events.len();
-    let ack = ratelimit::receive_packet(ctx, &packet)?;
+    let ack = if is_contract_s {
+        Some(router.receive_packet(ctx, &packet, &x_auth::bech32(&relayer)?)?)
+    } else {
+        ratelimit::receive_packet(ctx, &packet)?
+    };
     if ack.as_ref().is_none_or(|ack| ack.success) {
         ctx.write(branch);
     } else {
@@ -654,6 +680,11 @@ pub(crate) fn write_acknowledgement(
     check_start_sequence(ctx, packet)?;
     if channel::has_packet_acknowledgement(ctx, port, id, packet.sequence)? {
         return Err(channel_errors::acknowledgement_exists(""));
+    }
+    if ack.is_empty() {
+        return Err(channel_errors::invalid_acknowledgement(
+            "acknowledgement cannot be empty",
+        ));
     }
     let commitment = channel::commit_acknowledgement(ack);
     channel::set_packet_acknowledgement(ctx, port, id, packet.sequence, &commitment)?;
