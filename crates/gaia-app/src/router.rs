@@ -47,7 +47,7 @@ routes! {
     staking::v1beta1::MsgUndelegate => x_staking::handle_undelegate,
     staking::v1beta1::MsgCancelUnbondingDelegation =>
         x_staking::handle_cancel_unbonding_delegation,
-    distribution::v1beta1::MsgSetWithdrawAddress => x_distribution::handle_set_withdraw_address,
+    distribution::v1beta1::MsgSetWithdrawAddress => rewards::set_withdraw_address,
     distribution::v1beta1::MsgWithdrawDelegatorReward =>
         rewards::withdraw_delegator_reward,
     distribution::v1beta1::MsgWithdrawValidatorCommission =>
