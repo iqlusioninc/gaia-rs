@@ -105,17 +105,20 @@ impl MsgRouter for Router<'_> {
     }
 
     fn validate_basic(&self, msg: &Any) -> Result<()> {
+        if msg.type_url == MsgExecuteContract::type_url() {
+            return decode::<MsgExecuteContract>(msg)?.validate();
+        }
         x_ibc::msgs::validate_basic(msg).unwrap_or(Ok(()))
     }
 
     fn handle(&self, ctx: &mut Context<'_>, msg: &Any) -> Result<Any> {
+        let compatible = txdecode::prost_compatible(msg);
+        let msg = compatible.as_ref().unwrap_or(msg);
         if msg.type_url == MsgExecuteContract::type_url() {
             return self
                 .execute_contract(ctx, &decode(msg)?)
                 .map_err(|failure| failure.error);
         }
-        let compatible = txdecode::prost_compatible(msg);
-        let msg = compatible.as_ref().unwrap_or(msg);
         self.validate_basic(msg)?;
         route(self, ctx, msg)
     }

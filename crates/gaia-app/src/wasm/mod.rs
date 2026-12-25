@@ -25,7 +25,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 pub(crate) use self::authz::exec;
-pub(crate) use self::messages::check_json;
+use self::messages::check_json;
 pub(crate) use self::vm::Contracts;
 use self::vm::{ContractInstance, Host, Outcome};
 use crate::router::Router;
@@ -60,7 +60,7 @@ pub(crate) struct MsgExecuteContract {
 
 impl MsgExecuteContract {
     /// `ValidateBasic`.
-    fn validate(&self) -> sdk::Result<()> {
+    pub(crate) fn validate(&self) -> sdk::Result<()> {
         parse_address(&self.sender, "sender")?;
         parse_address(&self.contract, "contract")?;
         sdk::coins::raw_coins_validate(&self.funds)?
@@ -198,7 +198,7 @@ fn go_json(value: &impl Serialize) -> Result<Vec<u8>> {
     Ok(escape_html(&json).into_bytes())
 }
 
-pub(crate) fn escape_html(json: &str) -> String {
+fn escape_html(json: &str) -> String {
     let mut escaped = String::with_capacity(json.len());
     for c in json.chars() {
         match c {

@@ -56,7 +56,7 @@ fn execute<T>(
     gas: u64,
     check: impl FnOnce(&mut Context<'_>, Result<Any>, Option<Unwind>) -> T,
 ) -> T {
-    crate::use_cosmos_addresses().unwrap();
+    crate::configure_shared_crates().unwrap();
     sdk::version::set_app_version(12);
     let dir = tempfile::tempdir().unwrap();
     let code = code(response);

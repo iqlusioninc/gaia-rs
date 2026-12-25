@@ -285,7 +285,7 @@ mod tests {
     }
 
     fn accept(grants: Vec<ContractGrant>, message: &MsgExecuteContract) -> Result<Answer> {
-        crate::use_cosmos_addresses().unwrap();
+        crate::configure_shared_crates().unwrap();
         let mut stores = MultiStore::new();
         let ctx = &mut Context::new(&mut stores, Header::default(), ExecMode::Finalize);
         ContractExecutionAuthorization { grants }.accept(ctx, message)

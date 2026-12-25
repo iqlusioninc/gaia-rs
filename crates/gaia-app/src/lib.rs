@@ -17,7 +17,6 @@ mod ratelimit;
 mod router;
 mod transfer;
 mod tx;
-mod txdoc;
 mod wasm;
 
 use std::cell::RefCell;
@@ -86,7 +85,7 @@ impl App {
     /// Opens the state in `dir` (see [`gaia_state::restore`]) with its
     /// IAVL `stores` and the contracts' code.
     pub fn open(dir: &Path, stores: &[&str]) -> Result<Self> {
-        use_cosmos_addresses()?;
+        configure_shared_crates()?;
         install_staking_hooks();
         let db = gaia_state::open_database(dir).map_err(|e| errors::io(format!("{e:#}")))?;
         let mut ms = MultiStore::open(db, gaia_state::store_options());
@@ -236,8 +235,13 @@ fn with_mode(mut events: Vec<Event>, mode: &str) -> Vec<Event> {
     events
 }
 
-/// The shared modules use Celestia's prefixes unless told otherwise.
-fn use_cosmos_addresses() -> Result<()> {
+/// The messages that Celestia does not have.
+static MESSAGES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/messages.bin"));
+
+/// The shared crates use Celestia's messages and address prefixes unless told
+/// otherwise.
+fn configure_shared_crates() -> Result<()> {
+    celestia_proto::extension::register(MESSAGES).map_err(errors::logic)?;
     sdk::address::set_prefixes(sdk::address::Prefixes {
         acc: "cosmos",
         valoper: "cosmosvaloper",

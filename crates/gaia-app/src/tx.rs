@@ -5,15 +5,15 @@ use celestia_proto::Any;
 use celestia_proto::cosmos::base::abci::v1beta1::TxMsgData;
 use kvstore::GasMeter;
 use kvstore::unwind::{self, Unwind};
-use prost::{Message, Name};
+use prost::Message;
 use sdk::error::sdk as errors;
 use sdk::router::MsgRouter;
+use sdk::tx::Tx;
 use sdk::{Context, Result, SdkError};
 use x_ante::{Fail, StoreDeps, basic, setup, sigverify, txview};
 
-use crate::router::{Router, decode};
-use crate::txdoc::{self, Decoded};
-use crate::wasm::{self, Contracts, MsgExecuteContract};
+use crate::router::Router;
+use crate::wasm::{self, Contracts};
 use crate::{feemarket, unsupported};
 
 /// Module accounts that Gaia and the shared modules disagree about: only one
@@ -175,12 +175,12 @@ fn run_phases(
     let depth = ctx.multistore().depth();
     let branch = ctx.branch();
     let (messages, returned) = catch(ctx, |ctx| {
-        run_messages(ctx, Router::new(contracts, Some(index)), &tx.messages)
+        run_messages(ctx, Router::new(contracts, Some(index)), tx.gogo_msgs())
     });
     ctx.events.take();
     let result = if returned {
         // The post handler also runs after a message that failed.
-        let (paid, _) = catch(ctx, |ctx| feemarket::pay_fee(ctx, &tx.tx));
+        let (paid, _) = catch(ctx, |ctx| feemarket::pay_fee(ctx, &tx));
         match (messages, paid) {
             (Ok((data, mut events)), Ok(())) => {
                 events.append(&mut ctx.events.take());
@@ -216,12 +216,19 @@ fn run_phases(
 /// `ErrOutOfGas` in the codespace `sdk`.
 const OUT_OF_GAS: u32 = 11;
 
+/// `DefaultTxDecoder`.
+fn decode(tx: &[u8]) -> Result<Tx> {
+    // The transaction may have a message that is not registered, so the error
+    // may not be the transaction's.
+    txdecode::default_tx_decode(tx).map_err(|e| unsupported(&format!("a transaction ({})", e.log)))
+}
+
 /// Decodes a transaction and checks its messages.
 fn prepare(
     ctx: &mut Context<'_>,
     contracts: &Contracts,
     tx: &[u8],
-) -> core::result::Result<Decoded, (SdkError, u64)> {
+) -> core::result::Result<Tx, (SdkError, u64)> {
     let no_gas = |error| (error, 0);
     // getContextForTx, with the infinite meter that a failure below reports.
     x_consensus::get_params(ctx).map_err(no_gas)?;
@@ -230,17 +237,17 @@ fn prepare(
             "a transaction that names {name}"
         ))));
     }
-    let tx = txdoc::decode(tx).map_err(no_gas)?;
-    if tx.messages.is_empty() {
+    let tx = decode(tx).map_err(no_gas)?;
+    if tx.gogo_msgs().is_empty() {
         return Err(no_gas(errors::invalid_request(
             "must contain at least one message",
         )));
     }
     let router = Router::new(contracts, None);
-    for msg in &tx.messages {
+    for msg in tx.gogo_msgs() {
         router.validate_basic(msg).map_err(no_gas)?;
     }
-    for msg in &tx.messages {
+    for msg in tx.gogo_msgs() {
         if !router.has_handler(&msg.type_url) {
             return Err(no_gas(errors::unknown_request("no message handler found")));
         }
@@ -252,7 +259,7 @@ fn prepare(
 /// transaction's index. After an error, `ctx.gas` is the meter that Go reports.
 fn run_ante(
     ctx: &mut Context<'_>,
-    tx: &Decoded,
+    tx: &Tx,
     events: &mut Vec<Event>,
 ) -> core::result::Result<(u64, u32), (SdkError, u64)> {
     let outer_gas = ctx.gas.clone();
@@ -294,8 +301,7 @@ fn run_ante(
 
 /// `NewAnteHandler`, in order. Decorators that only act on simulations or in
 /// the mempool are not here. Returns the transaction's index.
-fn ante(ctx: &mut Context<'_>, decoded: &Decoded) -> x_ante::R<u32> {
-    let tx = &decoded.tx;
+fn ante(ctx: &mut Context<'_>, tx: &Tx) -> x_ante::R<u32> {
     let deps = &StoreDeps::new(None);
     setup::set_up_context(ctx, tx, false)?;
     let index = count_tx(ctx)?;
@@ -321,7 +327,7 @@ fn ante(ctx: &mut Context<'_>, decoded: &Decoded) -> x_ante::R<u32> {
         return Err(unsupported("an ed25519 signature").into());
     }
     sigverify::sig_gas_consume(ctx, tx, false)?;
-    txdoc::verify_signatures(ctx, decoded, deps)?;
+    sigverify::sig_verification(ctx, tx, false, deps)?;
     sigverify::increment_sequence(ctx, tx)?;
     feemarket::escrow_fee(ctx, tx)?;
     Ok(index)
@@ -375,19 +381,10 @@ fn run_messages(
     Ok((data.encode_to_vec(), events))
 }
 
-/// The accounts that have to sign a message.
-pub(crate) fn signers(msg: &Any) -> Result<Vec<Vec<u8>>> {
-    if msg.type_url == MsgExecuteContract::type_url() {
-        let msg: MsgExecuteContract = decode(msg)?;
-        return Ok(vec![sdk::address::acc_from_bech32(&msg.sender)?]);
-    }
-    txview::msg_signers(msg)
-}
-
 /// `createEvents`.
 fn message_event(msg: &Any, from_handler: &[Event]) -> Result<Event> {
     let mut attributes = vec![attribute("action", &msg.type_url)];
-    if let Some(sender) = signers(msg)?.first() {
+    if let Some(sender) = txview::msg_signers(msg)?.first() {
         attributes.push(attribute("sender", &x_auth::bech32(sender)?));
     }
     let names_module = from_handler
@@ -408,5 +405,128 @@ fn attribute(key: &str, value: &str) -> EventAttribute {
         key: key.into(),
         value: value.into(),
         index: true,
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "tests fail by panicking")]
+mod tests {
+    use celestia_proto::cosmos::auth::v1beta1::BaseAccount;
+    use celestia_proto::cosmos::authz::v1beta1::MsgExec;
+    use celestia_proto::cosmos::tx::v1beta1::{AuthInfo, TxBody, TxRaw};
+    use sdk::store::{Kind, MultiStore};
+    use sdk::{ExecMode, Header};
+
+    use super::*;
+    use crate::wasm::MsgExecuteContract;
+
+    /// A mainnet transaction (height 34394737) with a contract message and an
+    /// amino JSON signature.
+    const AMINO_TX: &str = "0a83020a80020a242f636f736d7761736d2e7761736d2e76312e4d736745786563757465436f6e747261637412d7010a2d636f736d6f73316a357336337a753478726a30386564786564377577343963676a76336839637472746b7966651241636f736d6f7331746c307074646d6c7a3432327a35706a32307a756a7a797433633936717032673976703833756a3970796a3871393934747a68736c37376164721a637b2272656d6f76655f636f6c6c656374696f6e5f626964223a7b226964223a2235316532636165616432626465653634353464653636373964663066383762396464383335316534393132393732646631383739643836663836623362363366227d7d12680a510a460a1f2f636f736d6f732e63727970746f2e736563703235366b312e5075624b657912230a2102a6f9490c3a564fa2aaddb6ec4e163c39d1c0dcd133d25f79779590b7d9d7673912040a02087f18e00c12130a0d0a057561746f6d120431333434109bd50d1a402a31d2ac27fff38335bebe2dbb223cd1a160c8459440b83feff82a28ba9db30b326de2455369f5cc65f3327c36c8020ae018ced294d36d53cb5bbb22d3226819";
+    const SEQUENCE: u64 = 1632;
+    const ACCOUNT: u64 = 3_694_653;
+
+    fn configure() {
+        crate::configure_shared_crates().unwrap();
+        sdk::version::set_app_version(12);
+    }
+
+    fn verify(tx: &[u8], sequence: u64) -> x_ante::R<()> {
+        configure();
+        let tx = &decode(tx).unwrap();
+        let mut stores = MultiStore::new();
+        stores.mount(x_auth::STORE_KEY, Kind::Iavl).unwrap();
+        let header = Header {
+            height: 34_394_737,
+            chain_id: "cosmoshub-4".into(),
+            ..Header::default()
+        };
+        let ctx = &mut Context::new(&mut stores, header, ExecMode::Finalize);
+        let raw = TxRaw::decode(tx.tx_bytes.as_slice()).unwrap();
+        let auth_info = AuthInfo::decode(raw.auth_info_bytes.as_slice()).unwrap();
+        let signer = txview::signers(tx).unwrap().remove(0);
+        let account = x_auth::Account::Base(BaseAccount {
+            address: x_auth::bech32(&signer).unwrap(),
+            pub_key: Some(auth_info.signer_infos[0].public_key.clone().unwrap()),
+            account_number: ACCOUNT,
+            sequence,
+        });
+        x_auth::set_account(ctx, &account).unwrap();
+        sigverify::sig_verification(ctx, tx, false, &StoreDeps::new(None))
+    }
+
+    #[test]
+    fn checks_amino_signatures_of_contract_messages() {
+        let tx = hex::decode(AMINO_TX).unwrap();
+        verify(&tx, SEQUENCE).unwrap();
+        assert!(verify(&tx, SEQUENCE + 1).is_err());
+
+        // The signature covers the message to the contract.
+        let id = tx.windows(4).position(|part| part == b"51e2").unwrap();
+        let mut changed = tx;
+        changed[id] = b'6';
+        assert!(verify(&changed, SEQUENCE).is_err());
+    }
+
+    fn contract_message(json: &str) -> Any {
+        Any::pack(&MsgExecuteContract {
+            sender: "cosmos1j5s63zu4xrj08edxed7uw49cgjv3h9ctrtkyfe".into(),
+            contract: "cosmos1tl0ptdmlz422z5pj20zujzyt3c96qp2g9vp83uj9pyj8q994tzhsl77adr".into(),
+            msg: json.into(),
+            funds: vec![],
+        })
+    }
+
+    fn with_messages(messages: Vec<Any>) -> Vec<u8> {
+        let tx = hex::decode(AMINO_TX).unwrap();
+        let mut raw = TxRaw::decode(tx.as_slice()).unwrap();
+        let body = TxBody {
+            messages,
+            ..TxBody::default()
+        };
+        raw.body_bytes = body.encode_to_vec();
+        raw.encode_to_vec()
+    }
+
+    #[test]
+    fn decodes_contract_messages_inside_others() {
+        configure();
+        let exec = Any::pack(&MsgExec {
+            grantee: "cosmos1j5s63zu4xrj08edxed7uw49cgjv3h9ctrtkyfe".into(),
+            msgs: vec![contract_message("{}")],
+        });
+        let messages = vec![contract_message("{}"), exec];
+        let tx = decode(&with_messages(messages.clone())).unwrap();
+        assert_eq!(tx.gogo_msgs(), messages);
+        assert_eq!(txview::signers(&tx).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn refuses_what_it_does_not_know() {
+        configure();
+        let mut unknown_field = contract_message("{}");
+        unknown_field.value.extend_from_slice(&[0x38, 1]);
+        let mut unknown_message = contract_message("{}");
+        unknown_message.type_url = "/cosmwasm.wasm.v1.MsgOther".into();
+        for message in [unknown_field, unknown_message] {
+            assert!(decode(&with_messages(vec![message])).is_err());
+            assert!(crate::UNSUPPORTED.take().is_some());
+        }
+    }
+
+    /// Go does this before the ante handler, so that it costs nothing.
+    #[test]
+    fn validates_contract_messages_first() {
+        configure();
+        let mut stores = MultiStore::new();
+        stores.mount(x_consensus::STORE_KEY, Kind::Iavl).unwrap();
+        let ctx = &mut Context::new(&mut stores, Header::default(), ExecMode::Finalize);
+        let contracts = Contracts::new(std::path::PathBuf::new());
+        let good = with_messages(vec![contract_message("{}")]);
+        prepare(ctx, &contracts, &good).unwrap();
+        let bad = with_messages(vec![contract_message("{")]);
+        let (error, gas) = prepare(ctx, &contracts, &bad).unwrap_err();
+        assert!(error.log.starts_with("payload msg: "), "{}", error.log);
+        assert_eq!(gas, 0);
     }
 }
