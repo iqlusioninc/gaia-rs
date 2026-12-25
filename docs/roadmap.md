@@ -26,18 +26,21 @@ long range of blocks. This decides whether the later stages are worth doing.
    occurs in them, so those paths are not checked against mainnet yet.
 3. Execute transactions, one module at a time. **Started** (`gaia-app`): the
    ante and post handlers, and the messages listed in `router.rs`. Blocks
-   34394008 to 34396387 give mainnet's app hashes, gas, results and events.
+   34394008 to 34403035 give mainnet's app hashes, gas, results and events.
    Among their transactions are sends, delegations, reward withdrawals, authz,
-   a fee grant, IBC client updates (two of them of a client in CosmWasm), transfers received, sent, forwarded and acknowledged,
-   contract calls, tokenfactory mints and burns by contracts, governance votes, a
+   a fee grant, IBC client updates (two of them of a client in CosmWasm),
+   transfers received, sent, forwarded and acknowledged, contracts instantiated
+   and called, tokenfactory mints and burns by contracts, governance votes, a
    delegation that becomes tokenized shares and shares that become one again, and
    a withdrawal and transfers of such shares' rewards.
-   The other listed messages are not checked against mainnet's app hashes yet,
+   The other listed messages, such as storing contract code and migrating
+   contracts, are not checked against mainnet's app hashes yet,
    nor are transfers that are refunded or return a token to its chain.
    Anything else stops the block:
-   - CosmWasm beyond executing contracts: storing, instantiating and migrating
-     them, and the messages and queries that `wasm/messages.rs` and
-     `wasm/query.rs` do not have.
+   - CosmWasm beyond storing, instantiating, executing and migrating contracts
+     and changing their admins: x/wasm's other messages, and the messages and
+     queries of contracts that `wasm/messages.rs` and `wasm/query.rs` do not
+     have.
    - `MsgUpdateParams` of `liquid`.
    - Light clients in CosmWasm beyond updating them: storing their code, creating
      clients, and verifying packets with them.
