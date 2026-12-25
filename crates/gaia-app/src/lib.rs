@@ -15,6 +15,8 @@ mod liquid;
 mod mint;
 mod ratelimit;
 mod router;
+mod slashing;
+mod tokenfactory;
 mod transfer;
 mod tx;
 mod wasm;
@@ -37,7 +39,7 @@ const SHARED_MODULE_RULES: u64 = 12;
 const BEGIN_BLOCKERS: [(&str, BeginBlocker); 7] = [
     ("mint", mint::begin_block),
     ("distribution", x_distribution::begin_block),
-    ("slashing", x_slashing::begin_block),
+    ("slashing", slashing::begin_block),
     ("staking", x_staking::begin_block),
     ("ratelimit", ratelimit::begin_block),
     ("authz", x_authz::begin_block),

@@ -17,7 +17,7 @@ const OWNER: [u8; 20] = [1; 20];
 const OTHER: [u8; 20] = [2; 20];
 const OPERATOR: [u8; 20] = [3; 20];
 
-fn stores() -> MultiStore {
+pub(crate) fn stores() -> MultiStore {
     crate::configure_shared_crates().unwrap();
     sdk::version::set_app_version(12);
     crate::install_staking_hooks();
@@ -35,7 +35,7 @@ fn stores() -> MultiStore {
     stores
 }
 
-fn context(stores: &mut MultiStore) -> Context<'_> {
+pub(crate) fn context(stores: &mut MultiStore) -> Context<'_> {
     let header = Header {
         height: 10,
         time: time(100),
@@ -132,7 +132,7 @@ fn delegated(ctx: &mut Context<'_>, delegator: &[u8]) -> Option<LegacyDec> {
 }
 
 /// A validator, to which `OWNER` delegated 1000uatom.
-fn delegate(ctx: &mut Context<'_>) -> String {
+pub(crate) fn delegate(ctx: &mut Context<'_>) -> String {
     let params = BankParams {
         default_send_enabled: true,
         ..BankParams::default()

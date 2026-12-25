@@ -28,7 +28,7 @@ use super::{
     wasm_error,
 };
 use crate::router::{Router, decode};
-use crate::{tx, unsupported};
+use crate::{tokenfactory, tx, unsupported};
 
 /// `MaxAnyMsgValueSize`.
 const MAX_ANY_SIZE: usize = 512 * 1024;
@@ -264,6 +264,10 @@ impl Router<'_> {
                     value: value.to_vec(),
                 }
             }
+            CosmosMsg::Custom(message) => {
+                tokenfactory::dispatch(ctx, contract, message)?;
+                return Ok(vec![]);
+            }
             message => {
                 let message = serde_json::to_value(message).unwrap_or_default();
                 return Err(unsupported(&format!(
@@ -317,7 +321,7 @@ fn any_cost(ctx: &mut Context<'_>, value: &[u8]) -> Result<()> {
 }
 
 /// Like `{"bank":{"burn":..}}` to `bank.burn`.
-pub(super) fn kind(message: &Value) -> String {
+pub(crate) fn kind(message: &Value) -> String {
     let mut names = vec![];
     let mut value = message;
     while names.len() < 2
