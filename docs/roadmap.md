@@ -17,7 +17,8 @@ Runs behind Go CometBFT over the ABCI socket, and replays mainnet blocks from
 a v29 snapshot. **Done when** app hashes and transaction results match over a
 long range of blocks. This decides whether the later stages are worth doing.
 
-1. Restore a Gaia state-sync snapshot and match the app hash.
+1. Restore a Gaia state-sync snapshot and match the app hash. **Done**
+   (`gaia-state`).
 2. Execute empty blocks: `BeginBlock` and `EndBlock` of mint, distribution,
    slashing, staking, gov, feemarket and liquid.
 3. Execute transactions, one module at a time.

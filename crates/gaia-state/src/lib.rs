@@ -1,0 +1,215 @@
+//! Cosmos Hub application state.
+//!
+//! [`restore`] imports a cosmos-sdk state-sync snapshot and [`open`] opens
+//! the result. A state directory holds:
+//!
+//! - `application.rocksdb/`: the IAVL stores;
+//! - `wasm/<sha256>`: the CosmWasm contracts' code;
+//! - `08-wasm/<sha256>`: the IBC light clients' code.
+
+mod stream;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::io::Read;
+use std::path::Path;
+
+use anyhow::{Context as _, Result, anyhow, bail, ensure};
+use flate2::read::GzDecoder;
+use kvdb::DbOptions;
+use multistore::{CommitId, PruningOptions, Store, StoreKind, StoreOptions};
+use sha2::{Digest as _, Sha256};
+use snapshots::proto::snapshot_item::Item;
+
+pub use stream::DESCRIPTOR_FILE;
+
+/// Snapshot extensions that carry code, by the name of their module's store.
+const CODE_EXTENSIONS: [&str; 2] = ["08-wasm", "wasm"];
+/// The only format of both (gzipped code, one contract per payload).
+const CODE_FORMAT: u32 = 1;
+/// Largest accepted code, uncompressed.
+const CODE_BYTES_MAX: u64 = 64 << 20;
+/// Name of the state database.
+const DATABASE: &str = "application";
+
+/// What [`restore`] imported.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Restored {
+    /// Height and app hash of the state.
+    pub commit: CommitId,
+    /// IAVL nodes imported into each store.
+    pub nodes: BTreeMap<String, u64>,
+    /// Code hashes imported for each extension.
+    pub codes: BTreeMap<String, BTreeSet<[u8; 32]>>,
+}
+
+/// Restores the snapshot in `snapshot` into the new directory `state`.
+///
+/// `snapshot` holds the unpacked archive of `gaiad snapshots dump`: the
+/// chunks `0`, `1`, ... and their descriptor. It is not trusted: `state` is
+/// created only if the snapshot has exactly `stores`, its app hash is
+/// `app_hash` (from a verified header `height + 1`), and it has all the code
+/// the state refers to.
+pub fn restore(
+    snapshot: &Path,
+    height: i64,
+    app_hash: &[u8],
+    stores: &[&str],
+    state: &Path,
+) -> Result<Restored> {
+    ensure!(!state.exists(), "{} already exists", state.display());
+    let mut partial = state.as_os_str().to_owned();
+    partial.push(".partial");
+    let partial = Path::new(&partial);
+    // Create it, rather than reuse it: what is in there is not ours.
+    fs::create_dir(partial).with_context(|| format!("create {}", partial.display()))?;
+    let restored = restore_into(snapshot, height, app_hash, stores, partial);
+    match restored {
+        Ok(restored) => {
+            fs::rename(partial, state)?;
+            Ok(restored)
+        }
+        Err(e) => {
+            fs::remove_dir_all(partial).with_context(|| format!("clean up after: {e:#}"))?;
+            Err(e)
+        }
+    }
+}
+
+fn restore_into(
+    snapshot: &Path,
+    height: i64,
+    app_hash: &[u8],
+    stores: &[&str],
+    dir: &Path,
+) -> Result<Restored> {
+    let mut items = stream::Items::open(snapshot, height)?;
+    let mut store = mount(dir, stores)?;
+    let mut restorer = store.restore(height)?;
+    let mut nodes: BTreeMap<String, u64> = BTreeMap::new();
+    let mut codes: BTreeMap<String, BTreeSet<[u8; 32]>> = BTreeMap::new();
+    // The store or extension that the next items belong to.
+    let mut current: Option<String> = None;
+
+    while let Some(item) = items.next()? {
+        match item {
+            Item::Store(s) => {
+                ensure!(codes.is_empty(), "store {} after an extension", s.name);
+                restorer.start_store(&s.name)?;
+                nodes.insert(s.name.clone(), 0);
+                current = Some(s.name);
+            }
+            Item::Iavl(node) => {
+                ensure!(codes.is_empty(), "store node in an extension");
+                restorer.add_node(iavl::ExportNode {
+                    key: node.key,
+                    value: node.value,
+                    version: node.version,
+                    height: i8::try_from(node.height).context("node height")?,
+                })?;
+                let count = current.as_ref().and_then(|name| nodes.get_mut(name));
+                *count.context("node before a store")? += 1;
+            }
+            Item::Extension(e) => {
+                ensure!(
+                    CODE_EXTENSIONS.contains(&e.name.as_str()) && e.format == CODE_FORMAT,
+                    "unknown extension {} format {}",
+                    e.name,
+                    e.format
+                );
+                ensure!(!codes.contains_key(&e.name), "extension {} twice", e.name);
+                fs::create_dir(dir.join(&e.name))?;
+                codes.insert(e.name.clone(), BTreeSet::new());
+                current = Some(e.name);
+            }
+            Item::ExtensionPayload(p) => {
+                let name = current.as_ref().context("payload before an extension")?;
+                let codes = codes.get_mut(name).context("payload in a store")?;
+                let code = gunzip(&p.payload)?;
+                let hash: [u8; 32] = Sha256::digest(&code).into();
+                fs::write(dir.join(name).join(hex::encode(hash)), &code)?;
+                codes.insert(hash);
+            }
+        }
+    }
+    let commit = restorer.finish()?;
+    ensure!(
+        commit.hash == app_hash,
+        "the snapshot's app hash is {}, not {}",
+        hex::encode_upper(commit.hash),
+        hex::encode_upper(app_hash)
+    );
+    for name in CODE_EXTENSIONS {
+        if store.has_store(name) {
+            let found = codes.entry(name.to_owned()).or_default();
+            ensure!(
+                *found == code_hashes(&store, name)?,
+                "the snapshot's {name} code is not the code its state refers to"
+            );
+        }
+    }
+    // The caller renames the directory: close the database first.
+    drop(store);
+    Ok(Restored {
+        commit,
+        nodes,
+        codes,
+    })
+}
+
+fn gunzip(payload: &[u8]) -> Result<Vec<u8>> {
+    let mut code = Vec::new();
+    GzDecoder::new(payload)
+        .take(CODE_BYTES_MAX + 1)
+        .read_to_end(&mut code)?;
+    ensure!(code.len() as u64 <= CODE_BYTES_MAX, "code is too large");
+    Ok(code)
+}
+
+/// The hashes of the code that the state of `name` refers to.
+fn code_hashes(store: &Store, name: &str) -> Result<BTreeSet<[u8; 32]>> {
+    /// wasmd's `CodeInfo`, without the fields that are not needed.
+    #[derive(Clone, PartialEq, prost::Message)]
+    struct CodeInfo {
+        #[prost(bytes = "vec", tag = "1")]
+        code_hash: Vec<u8>,
+    }
+    // wasmd: 0x01 | code ID -> CodeInfo. 08-wasm: 0x00 | hash -> nothing.
+    let prefix = if name == "wasm" { 1u8 } else { 0 };
+    let tree = store.get_store(name)?.tree();
+    tree.iter(Some(&[prefix]), Some(&[prefix + 1]))
+        .map(|entry| {
+            let entry = entry?;
+            let hash = if name == "wasm" {
+                <CodeInfo as prost::Message>::decode(entry.value.as_slice())?.code_hash
+            } else {
+                entry.key[1..].to_vec()
+            };
+            <[u8; 32]>::try_from(hash).map_err(|_| anyhow!("{name}: malformed code hash"))
+        })
+        .collect()
+}
+
+fn mount(dir: &Path, stores: &[&str]) -> Result<Store> {
+    let db = kvdb::open_backend(dir, DATABASE, &DbOptions::default())
+        .map_err(|e| anyhow!("open database in {}: {e}", dir.display()))?;
+    let options = StoreOptions {
+        pruning: PruningOptions::sdk_default(),
+        ..StoreOptions::default()
+    };
+    let mut store = Store::open(db, options);
+    for name in stores {
+        store.mount_store(*name, StoreKind::Iavl)?;
+    }
+    Ok(store)
+}
+
+/// Opens the state that [`restore`] wrote, at its latest version.
+pub fn open(state: &Path, stores: &[&str]) -> Result<Store> {
+    if !state.is_dir() {
+        bail!("no state in {}", state.display());
+    }
+    let mut store = mount(state, stores)?;
+    store.load_latest_version()?;
+    Ok(store)
+}
