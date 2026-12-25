@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/gaia-rs", "crates/gaia-state", "crates/gaia-verify"]
+members = ["crates/gaia-app", "crates/gaia-rs", "crates/gaia-state", "crates/gaia-verify"]
 
 [workspace.package]
 version = "0.1.0"
@@ -20,15 +20,32 @@ unwrap_used = "warn"
 expect_used = "warn"
 panic = "warn"
 
-# One pinned celestia-rs revision for every shared crate.
+# One pinned celestia-rs revision for every shared crate: upstream 21c945d7 plus
+# the `cosmos-addresses` feature (see docs/roadmap.md).
 [workspace.dependencies]
-ctypes = { git = "https://github.com/celestiaorg/celestia-rs", rev = "21c945d7e4299c321490eeac7faf418d7c305dee" }
-iavl = { git = "https://github.com/celestiaorg/celestia-rs", rev = "21c945d7e4299c321490eeac7faf418d7c305dee" }
-ics23-proofs = { git = "https://github.com/celestiaorg/celestia-rs", rev = "21c945d7e4299c321490eeac7faf418d7c305dee" }
-kvdb = { git = "https://github.com/celestiaorg/celestia-rs", rev = "21c945d7e4299c321490eeac7faf418d7c305dee", features = ["rocksdb"] }
-light = { git = "https://github.com/celestiaorg/celestia-rs", rev = "21c945d7e4299c321490eeac7faf418d7c305dee" }
-multistore = { git = "https://github.com/celestiaorg/celestia-rs", rev = "21c945d7e4299c321490eeac7faf418d7c305dee" }
-snapshots = { git = "https://github.com/celestiaorg/celestia-rs", rev = "21c945d7e4299c321490eeac7faf418d7c305dee" }
+celestia-core-proto = { git = "https://github.com/zmanian/celestia-rs", rev = "cfe02ca9d55cdbd70cd281decda1c78ac170d6cb" }
+celestia-proto = { git = "https://github.com/zmanian/celestia-rs", rev = "cfe02ca9d55cdbd70cd281decda1c78ac170d6cb" }
+math = { git = "https://github.com/zmanian/celestia-rs", rev = "cfe02ca9d55cdbd70cd281decda1c78ac170d6cb" }
+protobuf-wkt = { git = "https://github.com/zmanian/celestia-rs", rev = "cfe02ca9d55cdbd70cd281decda1c78ac170d6cb" }
+ctypes = { git = "https://github.com/zmanian/celestia-rs", rev = "cfe02ca9d55cdbd70cd281decda1c78ac170d6cb" }
+iavl = { git = "https://github.com/zmanian/celestia-rs", rev = "cfe02ca9d55cdbd70cd281decda1c78ac170d6cb" }
+ics23-proofs = { git = "https://github.com/zmanian/celestia-rs", rev = "cfe02ca9d55cdbd70cd281decda1c78ac170d6cb" }
+kvdb = { git = "https://github.com/zmanian/celestia-rs", rev = "cfe02ca9d55cdbd70cd281decda1c78ac170d6cb", features = ["rocksdb"] }
+light = { git = "https://github.com/zmanian/celestia-rs", rev = "cfe02ca9d55cdbd70cd281decda1c78ac170d6cb" }
+multistore = { git = "https://github.com/zmanian/celestia-rs", rev = "cfe02ca9d55cdbd70cd281decda1c78ac170d6cb" }
+sdk = { git = "https://github.com/zmanian/celestia-rs", rev = "cfe02ca9d55cdbd70cd281decda1c78ac170d6cb", features = ["cosmos-addresses"] }
+snapshots = { git = "https://github.com/zmanian/celestia-rs", rev = "cfe02ca9d55cdbd70cd281decda1c78ac170d6cb" }
+x-auth = { git = "https://github.com/zmanian/celestia-rs", rev = "cfe02ca9d55cdbd70cd281decda1c78ac170d6cb" }
+x-authz = { git = "https://github.com/zmanian/celestia-rs", rev = "cfe02ca9d55cdbd70cd281decda1c78ac170d6cb" }
+x-bank = { git = "https://github.com/zmanian/celestia-rs", rev = "cfe02ca9d55cdbd70cd281decda1c78ac170d6cb" }
+x-consensus = { git = "https://github.com/zmanian/celestia-rs", rev = "cfe02ca9d55cdbd70cd281decda1c78ac170d6cb" }
+x-distribution = { git = "https://github.com/zmanian/celestia-rs", rev = "cfe02ca9d55cdbd70cd281decda1c78ac170d6cb" }
+x-feegrant = { git = "https://github.com/zmanian/celestia-rs", rev = "cfe02ca9d55cdbd70cd281decda1c78ac170d6cb" }
+x-gov = { git = "https://github.com/zmanian/celestia-rs", rev = "cfe02ca9d55cdbd70cd281decda1c78ac170d6cb" }
+x-slashing = { git = "https://github.com/zmanian/celestia-rs", rev = "cfe02ca9d55cdbd70cd281decda1c78ac170d6cb" }
+x-staking = { git = "https://github.com/zmanian/celestia-rs", rev = "cfe02ca9d55cdbd70cd281decda1c78ac170d6cb" }
+x-upgrade = { git = "https://github.com/zmanian/celestia-rs", rev = "cfe02ca9d55cdbd70cd281decda1c78ac170d6cb" }
+gaia-app = { path = "crates/gaia-app" }
 gaia-state = { path = "crates/gaia-state" }
 gaia-verify = { path = "crates/gaia-verify" }
 anyhow = "1"
@@ -37,6 +54,7 @@ clap = { version = "4", features = ["derive"] }
 flate2 = "1"
 hex = "0.4"
 prost = "0.13"
+prost-types = "0.13"
 serde_json = "1"
 sha2 = "0.10"
 tempfile = "3"

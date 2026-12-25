@@ -13,7 +13,11 @@ workspace = true
 
 [dependencies]
 anyhow.workspace = true
+celestia-core-proto.workspace = true
 clap.workspace = true
+gaia-app.workspace = true
 gaia-state.workspace = true
 gaia-verify.workspace = true
 hex.workspace = true
+protobuf-wkt.workspace = true
+sdk.workspace = true

@@ -20,7 +20,10 @@ long range of blocks. This decides whether the later stages are worth doing.
 1. Restore a Gaia state-sync snapshot and match the app hash. **Done**
    (`gaia-state`).
 2. Execute empty blocks: `BeginBlock` and `EndBlock` of mint, distribution,
-   slashing, staking, gov, feemarket and liquid.
+   slashing, staking, ratelimit, authz, liquid, gov, feegrant and feemarket.
+   **Done** (`gaia-app`): blocks 34394001 to 34394007 give mainnet's app hashes
+   and events. No quota reset, slash, passed proposal or validator set change
+   occurs in them, so those paths are not checked against mainnet yet.
 3. Execute transactions, one module at a time.
 
 | Modules | Starting point |
@@ -49,3 +52,6 @@ networks.
 
 Shared crates are pinned to one revision in `Cargo.toml`. Changes that make
 them chain-neutral should go upstream rather than into a fork.
+
+The pinned revision is on a fork branch for now. It has one commit that is not
+upstream yet: a feature of `sdk` that selects the `cosmos` address prefixes.
