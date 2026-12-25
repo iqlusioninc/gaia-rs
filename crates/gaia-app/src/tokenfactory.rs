@@ -1,4 +1,4 @@
-//! `x/tokenfactory`: tokens that contracts mint.
+//! `x/tokenfactory`: tokens that contracts mint and burn.
 
 use celestia_proto::cosmos::base::v1beta1::Coin as ProtoCoin;
 use math::Int;
@@ -24,6 +24,7 @@ const BANK_METADATA_KEY: u8 = 1;
 #[serde(rename_all = "snake_case")]
 enum ContractMessage {
     MintTokens(MintTokens),
+    BurnTokens(BurnTokens),
 }
 
 #[derive(Deserialize)]
@@ -32,6 +33,15 @@ struct MintTokens {
     denom: String,
     amount: String,
     mint_to_address: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BurnTokens {
+    denom: String,
+    amount: String,
+    #[serde(default)]
+    burn_from_address: String,
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -54,6 +64,20 @@ pub(crate) struct MsgMint {
 #[derive(Clone, PartialEq, Message)]
 pub(crate) struct MsgMintResponse {}
 
+/// Burns the sender's tokens.
+#[derive(Clone, PartialEq, Message)]
+pub(crate) struct MsgBurn {
+    #[prost(string, tag = "1")]
+    sender: String,
+    #[prost(message, optional, tag = "2")]
+    amount: Option<ProtoCoin>,
+    #[prost(string, tag = "3")]
+    burn_from_address: String,
+}
+
+#[derive(Clone, PartialEq, Message)]
+pub(crate) struct MsgBurnResponse {}
+
 macro_rules! names {
     ($($name:ident)*) => {
         $(impl Name for $name {
@@ -67,7 +91,7 @@ macro_rules! names {
     };
 }
 
-names!(MsgMint MsgMintResponse);
+names!(MsgMint MsgMintResponse MsgBurn MsgBurnResponse);
 
 fn error(code: u32, log: &str) -> SdkError {
     SdkError::new(STORE, code, log)
@@ -82,6 +106,9 @@ pub(crate) fn dispatch(ctx: &mut Context<'_>, contract: &[u8], message: Value) -
         ContractMessage::MintTokens(message) => {
             mint_tokens(ctx, contract, &message).map_err(|e| e.wrap("perform mint"))
         }
+        ContractMessage::BurnTokens(message) => {
+            burn_tokens(ctx, contract, message).map_err(|e| e.wrap("perform burn"))
+        }
     }
 }
 
@@ -92,9 +119,7 @@ fn mint_tokens(ctx: &mut Context<'_>, contract: &[u8], message: &MintTokens) -> 
     if tx::is_disputed(&recipient) {
         return Err(unsupported("tokens minted to a module account"));
     }
-    let amount = Int::parse(&message.amount)
-        .map_err(|e| unsupported(&format!("the amount {} ({e})", message.amount)))?;
-    let coins = mintable(Coin::with_amount(message.denom.clone(), amount))?;
+    let coins = positive(json_coin(&message.denom, &message.amount)?)?;
     mint(ctx, &x_auth::bech32(contract)?, &coins, "")
         .map_err(|e| e.wrap("minting coins from message"))?;
     if x_bank::is_blocked(&recipient) {
@@ -106,8 +131,25 @@ fn mint_tokens(ctx: &mut Context<'_>, contract: &[u8], message: &MintTokens) -> 
         .map_err(|e| e.wrap("sending newly minted coins from message"))
 }
 
-/// The coin as `Coins`, if tokens may be minted in that amount.
-fn mintable(coin: Coin) -> Result<Coins> {
+/// `PerformBurn`.
+fn burn_tokens(ctx: &mut Context<'_>, contract: &[u8], message: BurnTokens) -> Result<()> {
+    let message = MsgBurn {
+        sender: x_auth::bech32(contract)?,
+        amount: Some(json_coin(&message.denom, &message.amount)?.to_proto()),
+        burn_from_address: message.burn_from_address,
+    };
+    let coins = validate_burn(&message)?;
+    burn(ctx, &message, &coins).map_err(|e| e.wrap("burning coins from message"))
+}
+
+fn json_coin(denom: &str, amount: &str) -> Result<Coin> {
+    let amount =
+        Int::parse(amount).map_err(|e| unsupported(&format!("the amount {amount} ({e})")))?;
+    Ok(Coin::with_amount(denom.to_owned(), amount))
+}
+
+/// The coin as `Coins`, if that amount of tokens may be minted or burned.
+fn positive(coin: Coin) -> Result<Coins> {
     if !coin.is_valid() || coin.is_zero() {
         return Err(errors::invalid_coins(coin.to_string()));
     }
@@ -122,13 +164,76 @@ pub(crate) fn validate_mint(msg: &MsgMint) -> Result<Coins> {
         acc_address(&msg.mint_to_address)
             .map_err(|e| errors::invalid_address(format!("Invalid mint to address ({})", e.log)))?;
     }
-    mintable(Coin::from_proto(&msg.amount.clone().unwrap_or_default())?)
+    positive(Coin::from_proto(&msg.amount.clone().unwrap_or_default())?)
 }
 
 pub(crate) fn handle_mint(ctx: &mut Context<'_>, msg: &MsgMint) -> Result<MsgMintResponse> {
     let coins = validate_mint(msg)?;
     mint(ctx, &msg.sender, &coins, &msg.mint_to_address)?;
     Ok(MsgMintResponse {})
+}
+
+/// `MsgBurn.ValidateBasic`. Returns the coins to burn.
+pub(crate) fn validate_burn(msg: &MsgBurn) -> Result<Coins> {
+    acc_address(&msg.sender)
+        .map_err(|e| errors::invalid_address(format!("Invalid sender address ({})", e.log)))?;
+    let coins = positive(Coin::from_proto(&msg.amount.clone().unwrap_or_default())?)?;
+    if !msg.burn_from_address.is_empty() {
+        acc_address(&msg.burn_from_address).map_err(|e| {
+            errors::invalid_address(format!("Invalid burn from address ({})", e.log))
+        })?;
+    }
+    Ok(coins)
+}
+
+pub(crate) fn handle_burn(ctx: &mut Context<'_>, msg: &MsgBurn) -> Result<MsgBurnResponse> {
+    let coins = validate_burn(msg)?;
+    burn(ctx, msg, &coins)?;
+    Ok(MsgBurnResponse {})
+}
+
+/// The message server's `Burn` of one coin.
+fn burn(ctx: &mut Context<'_>, msg: &MsgBurn, coins: &Coins) -> Result<()> {
+    let denom = coins.iter().next().map_or("", |coin| &coin.denom);
+    check_admin(ctx, denom, &msg.sender)?;
+    if !msg.burn_from_address.is_empty() {
+        // Gaia does not let admins name an address, not even their own.
+        return Err(error(11, "this capability is not enabled on chain"));
+    }
+    check_denom(denom)?;
+    let address = acc_address(&msg.sender)?;
+    if tx::is_disputed(&address) {
+        return Err(unsupported("tokens burned from a module account"));
+    }
+    if x_bank::is_blocked(&address) {
+        return Err(sdk::error::internal(format!(
+            "failed to burn from blocked address: {}",
+            msg.sender
+        )));
+    }
+    let module = module_account(ctx, x_auth::BURNER)?;
+    x_bank::send_coins(ctx, &address, &module, coins)?;
+    burn_from_module(ctx, coins)?;
+    ctx.events.emit(event(
+        "tf_burn",
+        [
+            ("burn_from_address", msg.sender.clone()),
+            ("amount", coins.to_string()),
+        ],
+    ));
+    Ok(())
+}
+
+fn check_admin(ctx: &mut Context<'_>, denom: &str, sender: &str) -> Result<()> {
+    let key = format!("denoms|{denom}|authoritymetadata");
+    let authority = ctx.get(STORE, key.as_bytes())?.unwrap_or_default();
+    let authority = DenomAuthorityMetadata::decode(authority.as_slice())
+        .map_err(|e| errors::logic(e.to_string()))?;
+    if authority.admin == sender {
+        Ok(())
+    } else {
+        Err(error(3, "unauthorized account"))
+    }
 }
 
 /// The message server's `Mint` of one coin. An empty `recipient` is the sender.
@@ -138,13 +243,7 @@ fn mint(ctx: &mut Context<'_>, sender: &str, coins: &Coins, recipient: &str) -> 
     if ctx.get(x_bank::STORE_KEY, &metadata)?.is_none() {
         return Err(error(10, "denom does not exist").wrap(format!("denom: {denom}")));
     }
-    let authority = format!("denoms|{denom}|authoritymetadata");
-    let authority = ctx.get(STORE, authority.as_bytes())?.unwrap_or_default();
-    let authority = DenomAuthorityMetadata::decode(authority.as_slice())
-        .map_err(|e| errors::logic(e.to_string()))?;
-    if authority.admin != sender {
-        return Err(error(3, "unauthorized account"));
-    }
+    check_admin(ctx, denom, sender)?;
     check_denom(denom)?;
 
     let recipient = if recipient.is_empty() {
@@ -183,17 +282,49 @@ fn check_denom(denom: &str) -> Result<()> {
     }
 }
 
-/// `MintCoins`. The shared one does not know this module's account.
-fn mint_to_module(ctx: &mut Context<'_>, coins: &Coins) -> Result<Vec<u8>> {
+/// The address of this module's account, which the shared crates do not know.
+fn module_account(ctx: &mut Context<'_>, permission: &str) -> Result<Vec<u8>> {
     let address = x_auth::module_address(STORE);
     let account = x_auth::get_account(ctx, &address)?;
-    let may_mint = matches!(
+    let is_permitted = matches!(
         account,
-        Some(Account::Module(account)) if account.permissions.iter().any(|p| p == x_auth::MINTER)
+        Some(Account::Module(account)) if account.permissions.iter().any(|p| p == permission)
     );
-    if !may_mint {
+    if !is_permitted {
         return Err(unsupported("the first use of tokenfactory's account"));
     }
+    Ok(address.to_vec())
+}
+
+/// `BurnCoins`.
+fn burn_from_module(ctx: &mut Context<'_>, coins: &Coins) -> Result<()> {
+    let address = module_account(ctx, x_auth::BURNER)?;
+    x_bank::sub_unlocked_coins(ctx, &address, coins)?;
+    for coin in coins {
+        let supply = x_bank::get_supply(ctx, &coin.denom)?.amount;
+        let supply = supply
+            .checked_sub(&coin.amount)
+            .map_err(sdk::coins::math_err)?;
+        if supply.is_negative() {
+            return Err(sdk::error::go_panic(format!(
+                "negative coin amount: {supply}"
+            )));
+        }
+        x_bank::set_supply(ctx, &Coin::with_amount(coin.denom.clone(), supply))?;
+    }
+    ctx.events.emit(event(
+        "burn",
+        [
+            ("burner", x_auth::bech32(&address)?),
+            ("amount", coins.to_string()),
+        ],
+    ));
+    Ok(())
+}
+
+/// `MintCoins`.
+fn mint_to_module(ctx: &mut Context<'_>, coins: &Coins) -> Result<Vec<u8>> {
+    let address = module_account(ctx, x_auth::MINTER)?;
     x_bank::add_coins(ctx, &address, coins)?;
     for coin in coins {
         let supply = x_bank::get_supply(ctx, &coin.denom)?.amount;
@@ -209,7 +340,7 @@ fn mint_to_module(ctx: &mut Context<'_>, coins: &Coins) -> Result<Vec<u8>> {
             ("amount", coins.to_string()),
         ],
     ));
-    Ok(address.to_vec())
+    Ok(address)
 }
 
 #[cfg(test)]
@@ -325,9 +456,66 @@ mod tests {
     #[test]
     fn stops_at_other_messages() {
         with_denom(|ctx, denom| {
-            let burn = serde_json::json!({ "burn_tokens": { "denom": denom } });
-            assert!(dispatch(ctx, &CONTRACT, burn).is_err());
-            assert!(crate::UNSUPPORTED.take().is_some());
+            let incomplete = serde_json::json!({ "burn_tokens": { "denom": denom } });
+            let other = serde_json::json!({ "force_transfer": { "denom": denom } });
+            for message in [incomplete, other] {
+                assert!(dispatch(ctx, &CONTRACT, message).is_err());
+                assert!(crate::UNSUPPORTED.take().is_some());
+            }
+        });
+    }
+
+    #[test]
+    fn burns_the_tokens_of_the_admin() {
+        with_denom(|ctx, denom| {
+            dispatch(ctx, &CONTRACT, message(denom, "5", &CONTRACT)).unwrap();
+            let burn = |amount: &str, from: &str| {
+                serde_json::json!({ "burn_tokens": {
+                    "denom": denom, "amount": amount, "burn_from_address": from,
+                }})
+            };
+            ctx.events.take();
+            dispatch(ctx, &CONTRACT, burn("2", "")).unwrap();
+            let kinds: Vec<_> = ctx.events.take().into_iter().map(|e| e.r#type).collect();
+            // As in mainnet block 34395139, but for `message`, which is not
+            // kept of a contract's messages.
+            let expected = [
+                "coin_spent",
+                "coin_received",
+                "transfer",
+                "message",
+                "coin_spent",
+                "burn",
+                "tf_burn",
+            ];
+            assert_eq!(kinds, expected);
+
+            let mut msg = MsgBurn {
+                sender: x_auth::bech32(&CONTRACT).unwrap(),
+                amount: Some(Coin::new(denom, 1).to_proto()),
+                burn_from_address: String::new(),
+            };
+            handle_burn(ctx, &msg).unwrap();
+            assert_eq!(balance(ctx, &CONTRACT, denom), Int::from_u64(2));
+            assert_eq!(
+                balance(ctx, &x_auth::module_address(STORE), denom),
+                Int::zero()
+            );
+            let supply = x_bank::get_supply(ctx, denom).unwrap();
+            assert_eq!(supply.amount, Int::from_u64(2));
+
+            let own = x_auth::bech32(&CONTRACT).unwrap();
+            let mut code = |contract: &[u8], message| {
+                let error = dispatch(ctx, contract, message).unwrap_err();
+                (error.codespace, error.code)
+            };
+            assert_eq!(code(&CONTRACT, burn("1", &own)), (STORE, 11));
+            assert_eq!(code(&RECIPIENT, burn("1", "")), (STORE, 3));
+            assert_eq!(code(&CONTRACT, burn("0", "")), ("sdk", 10));
+            assert_eq!(code(&CONTRACT, burn("3", "")), ("sdk", 5));
+            assert!(crate::UNSUPPORTED.take().is_none());
+            msg.burn_from_address = "cosmos1".into();
+            assert_eq!(validate_burn(&msg).unwrap_err().code, 7);
         });
     }
 }

@@ -86,6 +86,7 @@ routes! {
     ibc::MsgAcknowledgement => ibc::acknowledge,
     transfer::MsgTransfer => transfer::transfer,
     tokenfactory::MsgMint => tokenfactory::handle_mint,
+    tokenfactory::MsgBurn => tokenfactory::handle_burn,
 }
 
 /// Runs a transaction's or a proposal's messages, and those inside them.
@@ -129,6 +130,9 @@ impl MsgRouter for Router<'_> {
         }
         if msg.type_url == tokenfactory::MsgMint::type_url() {
             return tokenfactory::validate_mint(&decode(msg)?).map(|_| ());
+        }
+        if msg.type_url == tokenfactory::MsgBurn::type_url() {
+            return tokenfactory::validate_burn(&decode(msg)?).map(|_| ());
         }
         x_ibc::msgs::validate_basic(msg).unwrap_or(Ok(()))
     }
