@@ -7,8 +7,6 @@ use x_ibc::channel::AckResponse;
 use super::*;
 use crate::ibc;
 
-/// The packet-forward middleware's store, with the packets it forwarded.
-const FORWARDED: &str = "packetfowardmiddleware";
 const CALLBACK: &str = "src_callback";
 /// Stands for all that the sender has: 2^256 - 1.
 const ENTIRE_BALANCE: &str =
@@ -49,6 +47,26 @@ pub(crate) fn validate_message(msg: &MsgTransfer) -> Result<()> {
 
 /// The message server's `Transfer`.
 pub(crate) fn transfer(ctx: &mut Context<'_>, msg: &MsgTransfer) -> Result<MsgTransferResponse> {
+    transfer_with(ctx, msg, send_packet)
+}
+
+/// `Transfer` of the packet-forward middleware's keeper. Gaia copies the
+/// keeper before it sets the middlewares for sent packets, so this one sends
+/// without them.
+pub(super) fn transfer_forwarded(
+    ctx: &mut Context<'_>,
+    msg: &MsgTransfer,
+) -> Result<MsgTransferResponse> {
+    transfer_with(ctx, msg, |ctx, packet, _| {
+        Ok(ibc::send_packet(ctx, packet)?.sequence)
+    })
+}
+
+fn transfer_with(
+    ctx: &mut Context<'_>,
+    msg: &MsgTransfer,
+    send: fn(&mut Context<'_>, Packet, &PacketData) -> Result<u64>,
+) -> Result<MsgTransferResponse> {
     if !x_transfer::get_params(ctx)?.send_enabled {
         return Err(transfer_errors::send_disabled(""));
     }
@@ -86,7 +104,7 @@ pub(crate) fn transfer(ctx: &mut Context<'_>, msg: &MsgTransfer) -> Result<MsgTr
         timeout_timestamp: msg.timeout_timestamp,
         ..Packet::default()
     };
-    let sequence = send_packet(ctx, packet, &data)?;
+    let sequence = send(ctx, packet, &data)?;
     ctx.events.emit_all([
         event(
             "ibc_transfer",
@@ -199,7 +217,7 @@ pub(crate) fn acknowledge_packet(
             "cannot unmarshal ICS-20 transfer packet acknowledgement: {e}"
         ))
     })?;
-    let data = packet_data(packet, &[CALLBACK])?;
+    let data = packet_data(packet, &[])?;
     let error = match &ack {
         AckResponse::Result(result) if !result.is_empty() => None,
         AckResponse::Error(error) => Some(error),
@@ -210,7 +228,9 @@ pub(crate) fn acknowledge_packet(
         }
     };
     crate::ratelimit::settle_sent_packet(ctx, packet, &data, error.is_none())?;
-    check_not_forwarded(ctx, packet)?;
+    if forward::acknowledge_packet(ctx, packet, &data, &ack)? {
+        return Ok(());
+    }
 
     let amount = validate(&data).map_err(|e| e.wrap("invalid packet data"))?;
     if error.is_some() {
@@ -241,17 +261,6 @@ pub(crate) fn acknowledge_packet(
         event("fungible_token_packet", [outcome]),
     ]);
     find_callback(ctx, packet)
-}
-
-/// Fails for a packet that this chain forwarded, whose acknowledgement goes to
-/// the chain it came from.
-fn check_not_forwarded(ctx: &mut Context<'_>, packet: &Packet) -> Result<()> {
-    let (port, channel) = (&packet.source_port, &packet.source_channel);
-    let key = format!("{channel}/{port}/{}", packet.sequence);
-    if ctx.has(FORWARDED, key.as_bytes())? {
-        return Err(unsupported("an acknowledgement of a forwarded packet"));
-    }
-    Ok(())
 }
 
 /// `refundPacketTokens`.

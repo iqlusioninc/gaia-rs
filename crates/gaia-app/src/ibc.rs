@@ -426,7 +426,7 @@ pub(crate) fn recv_packet(
     let branch = ctx.branch();
     let before = ctx.events.len();
     let ack = ratelimit::receive_packet(ctx, &packet)?;
-    if ack.success {
+    if ack.as_ref().is_none_or(|ack| ack.success) {
         ctx.write(branch);
     } else {
         // The state is as before, but the events are kept as errors.
@@ -445,14 +445,21 @@ pub(crate) fn recv_packet(
         }
         ctx.events.emit_all(events);
     }
-    write_acknowledgement(ctx, &packet, &ack.bytes)?;
+    // Otherwise it is written once the forwarded packet is acknowledged.
+    if let Some(ack) = ack {
+        write_acknowledgement(ctx, &packet, &ack.bytes)?;
+    }
     Ok(MsgRecvPacketResponse {
         result: ResponseResultType::Success.into(),
     })
 }
 
 /// `ChannelKeeper.WriteAcknowledgement`.
-fn write_acknowledgement(ctx: &mut Context<'_>, packet: &Packet, ack: &[u8]) -> Result<()> {
+pub(crate) fn write_acknowledgement(
+    ctx: &mut Context<'_>,
+    packet: &Packet,
+    ack: &[u8],
+) -> Result<()> {
     let (port, id) = (&packet.destination_port, &packet.destination_channel);
     let channel = open_channel(ctx, port, id)?;
     check_start_sequence(ctx, packet)?;

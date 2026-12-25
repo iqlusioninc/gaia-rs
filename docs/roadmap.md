@@ -26,9 +26,9 @@ long range of blocks. This decides whether the later stages are worth doing.
    occurs in them, so those paths are not checked against mainnet yet.
 3. Execute transactions, one module at a time. **Started** (`gaia-app`): the
    ante and post handlers, and the messages listed in `router.rs`. Blocks
-   34394008 to 34395024 give mainnet's app hashes, gas, results and events.
+   34394008 to 34395138 give mainnet's app hashes, gas, results and events.
    Among their transactions are sends, delegations, reward withdrawals, authz,
-   a fee grant, IBC client updates, transfers received, sent and acknowledged,
+   a fee grant, IBC client updates, transfers received, sent, forwarded and acknowledged,
    contract calls, tokenfactory mints by contracts, governance votes, a
    delegation that becomes tokenized shares and shares that become one again, and
    a withdrawal and transfers of such shares' rewards.
@@ -39,9 +39,10 @@ long range of blocks. This decides whether the later stages are worth doing.
      them, and the messages and queries that `wasm/messages.rs` and
      `wasm/query.rs` do not have.
    - `MsgUpdateParams` of `liquid`.
-   - IBC timeouts, handshakes, IBC v2, and memos that forward a packet or call a
-     contract. The next block, 34395025, has such a memo.
-   - The messages of `ratelimit`, and those of `tokenfactory` other than minting.
+   - IBC timeouts, handshakes, IBC v2, memos that call a contract, and invalid
+     memos to forward a packet.
+   - The messages of `ratelimit`, and those of `tokenfactory` other than minting. A
+     contract burns tokens in the next block, 34395139.
 
 | Modules | Starting point |
 |---|---|

@@ -117,83 +117,112 @@ fn pending_packets(channel: &str, denom: &str) -> Vec<u8> {
     [string_non_terminal(channel), string_non_terminal(denom)].concat()
 }
 
-/// The middleware's `OnRecvPacket`.
-pub(crate) fn receive_packet(ctx: &mut Context<'_>, packet: &Packet) -> Result<Acknowledgement> {
-    let data = transfer::packet_data(packet, transfer::INSTRUCTIONS)?;
-    let Ok(amount) = Int::parse(&data.amount) else {
-        return Ok(Acknowledgement::error(&errors::invalid_request(format!(
-            "Unable to cast packet amount '{}' to sdkmath.Int",
-            data.amount
-        ))));
-    };
-    let denom = Denom::received(packet, &data.denom)?.0.local_name();
-    let channel = &packet.destination_channel;
-    let pending = [
-        PENDING_RECEIVED,
-        &pending_packets(channel, &denom),
-        &packet.sequence.to_be_bytes(),
-    ]
-    .concat();
-
-    match add_flow(
-        ctx,
-        Direction::Receive,
-        &denom,
-        channel,
-        &amount,
-        [&data.sender, &data.receiver],
-    ) {
-        Ok(true) => ctx.set(STORE, pending.clone(), vec![])?,
-        Ok(false) => {}
-        Err(error) => return Ok(Acknowledgement::error(&error)),
-    }
-    let ack = transfer::receive_packet(ctx, packet)?;
-    ctx.delete(STORE, &pending)?;
-    Ok(ack)
-}
-
-/// The denom, amount and pending key of a sent packet.
-fn sent(packet: &Packet, data: &PacketData) -> Result<(String, Int, Vec<u8>)> {
+/// The denom, amount and pending key of a packet.
+fn packet_info(
+    direction: Direction,
+    packet: &Packet,
+    data: &PacketData,
+) -> Result<(String, Int, Vec<u8>)> {
     let amount = Int::parse(&data.amount).map_err(|_| {
         errors::invalid_request(format!(
             "Unable to cast packet amount '{}' to sdkmath.Int",
             data.amount
         ))
     })?;
-    let denom = Denom::parse(&data.denom)?.local_name();
+    let (prefix, denom) = match direction {
+        Direction::Send => (PENDING_SENT, Denom::parse(&data.denom)?),
+        Direction::Receive => (PENDING_RECEIVED, Denom::received(packet, &data.denom)?.0),
+    };
+    let denom = denom.local_name();
     let pending = [
-        PENDING_SENT,
-        &pending_packets(&packet.source_channel, &denom),
+        prefix,
+        &pending_packets(own_channel(direction, packet), &denom),
         &packet.sequence.to_be_bytes(),
     ]
     .concat();
     Ok((denom, amount, pending))
 }
 
+/// The packet's channel on this chain.
+fn own_channel(direction: Direction, packet: &Packet) -> &str {
+    match direction {
+        Direction::Send => &packet.source_channel,
+        Direction::Receive => &packet.destination_channel,
+    }
+}
+
+/// The middleware's `OnRecvPacket`. `None` if the acknowledgement comes later.
+pub(crate) fn receive_packet(
+    ctx: &mut Context<'_>,
+    packet: &Packet,
+) -> Result<Option<Acknowledgement>> {
+    let direction = Direction::Receive;
+    let data = transfer::packet_data(packet, &[])?;
+    if Int::parse(&data.amount).is_err() {
+        return Ok(Some(Acknowledgement::error(&errors::invalid_request(""))));
+    }
+    let (denom, amount, pending) = packet_info(direction, packet, &data)?;
+    let parties = [data.sender.as_str(), data.receiver.as_str()];
+    let channel = own_channel(direction, packet);
+    match add_flow(ctx, direction, &denom, channel, &amount, parties) {
+        Ok(true) => ctx.set(STORE, pending.clone(), vec![])?,
+        Ok(false) => {}
+        Err(error) => return Ok(Some(Acknowledgement::error(&error))),
+    }
+    let ack = transfer::forward::receive_packet(ctx, packet)?;
+    if ack.is_some() {
+        ctx.delete(STORE, &pending)?;
+    }
+    Ok(ack)
+}
+
 /// `SendRateLimitedPacket`, for a packet that was just sent.
 pub(crate) fn send_packet(ctx: &mut Context<'_>, packet: &Packet, data: &PacketData) -> Result<()> {
-    let (denom, amount, pending) = sent(packet, data)?;
+    let direction = Direction::Send;
+    let (denom, amount, pending) = packet_info(direction, packet, data)?;
     let parties = [data.sender.as_str(), data.receiver.as_str()];
-    let channel = &packet.source_channel;
-    if add_flow(ctx, Direction::Send, &denom, channel, &amount, parties)? {
+    let channel = own_channel(direction, packet);
+    if add_flow(ctx, direction, &denom, channel, &amount, parties)? {
         ctx.set(STORE, pending, vec![])?;
     }
     Ok(())
 }
 
-/// `AcknowledgeRateLimitedPacket`: a packet that was not received no longer
-/// counts, if it was sent in the current period.
+/// `AcknowledgeRateLimitedPacket`.
 pub(crate) fn settle_sent_packet(
     ctx: &mut Context<'_>,
     packet: &Packet,
     data: &PacketData,
     was_received: bool,
 ) -> Result<()> {
-    let (denom, amount, pending) = sent(packet, data)?;
+    settle(ctx, Direction::Send, packet, data, was_received)
+}
+
+/// The part of `WriteAcknowledgement` for a packet that `receive_packet` gave
+/// no acknowledgement for.
+pub(crate) fn settle_received_packet(
+    ctx: &mut Context<'_>,
+    packet: &Packet,
+    was_received: bool,
+) -> Result<()> {
+    let data = transfer::packet_data(packet, &[])?;
+    settle(ctx, Direction::Receive, packet, &data, was_received)
+}
+
+/// A packet that was not received no longer counts, if it is from the current
+/// period.
+fn settle(
+    ctx: &mut Context<'_>,
+    direction: Direction,
+    packet: &Packet,
+    data: &PacketData,
+    was_received: bool,
+) -> Result<()> {
+    let (denom, amount, pending) = packet_info(direction, packet, data)?;
     if was_received {
         return ctx.delete(STORE, &pending);
     }
-    let channel = packet.source_channel.as_bytes();
+    let channel = own_channel(direction, packet).as_bytes();
     let limit_key = key(&[RATE_LIMIT, denom.as_bytes(), channel]);
     let Some(limit) = ctx.get(STORE, &limit_key)?.filter(|v| !v.is_empty()) else {
         return ctx.delete(STORE, &pending);
@@ -204,15 +233,19 @@ pub(crate) fn settle_sent_packet(
     let mut limit =
         RateLimit::decode(limit.as_slice()).map_err(|e| sdk::error::go_panic(e.to_string()))?;
     let flow = limit.flow.get_or_insert_default();
-    let outflow = Int::unmarshal(&flow.outflow)
-        .and_then(|outflow| outflow.checked_sub(&amount))
+    let flow = match direction {
+        Direction::Send => &mut flow.outflow,
+        Direction::Receive => &mut flow.inflow,
+    };
+    let rest = Int::unmarshal(flow)
+        .and_then(|flow| flow.checked_sub(&amount))
         .map_err(math_err)?;
-    let outflow = if outflow.is_negative() {
+    let rest = if rest.is_negative() {
         Int::zero()
     } else {
-        outflow
+        rest
     };
-    flow.outflow = outflow.marshal();
+    *flow = rest.marshal();
     ctx.set(STORE, limit_key, limit.encode_to_vec())?;
     ctx.delete(STORE, &pending)
 }
@@ -409,6 +442,47 @@ mod tests {
         // Packets of an earlier period no longer count.
         settle_sent_packet(ctx, &packet(2), &data("45"), false).unwrap();
         assert_eq!(outflow(ctx), b"60");
+    }
+
+    #[test]
+    fn forgets_received_packets_that_were_forwarded_in_vain() {
+        let mut stores = MultiStore::new();
+        stores.mount(STORE, Kind::Iavl).unwrap();
+        let ctx = &mut Context::new(&mut stores, Header::default(), ExecMode::Finalize);
+        let data = PacketData {
+            denom: "uluna".into(),
+            amount: "3".into(),
+            ..PacketData::default()
+        };
+        let mut packet = Packet {
+            source_port: "transfer".into(),
+            source_channel: "channel-9".into(),
+            destination_port: "transfer".into(),
+            destination_channel: "channel-1".into(),
+            data: data.marshal_unsorted(),
+            ..Packet::default()
+        };
+        let (denom, _, _) = packet_info(Direction::Receive, &packet, &data).unwrap();
+        let (limit_key, limit) = limit(&denom, 24);
+        ctx.set(STORE, limit_key.clone(), limit.encode_to_vec())
+            .unwrap();
+        for sequence in [1, 2] {
+            packet.sequence = sequence;
+            let (_, _, pending) = packet_info(Direction::Receive, &packet, &data).unwrap();
+            ctx.set(STORE, pending, vec![]).unwrap();
+        }
+        // Only the second fails, and is settled only once.
+        for (sequence, was_received, inflow) in [
+            (1, true, b"7"),
+            (1, false, b"7"),
+            (2, false, b"4"),
+            (2, false, b"4"),
+        ] {
+            packet.sequence = sequence;
+            settle_received_packet(ctx, &packet, was_received).unwrap();
+            let limit: RateLimit = load(ctx, STORE, &limit_key).unwrap();
+            assert_eq!(limit.flow.unwrap().inflow, inflow);
+        }
     }
 
     #[test]
