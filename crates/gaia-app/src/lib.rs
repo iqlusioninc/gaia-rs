@@ -12,6 +12,7 @@ mod distribution;
 mod feemarket;
 mod gov;
 mod ibc;
+mod ibc_v2;
 mod liquid;
 mod mint;
 mod multisend;

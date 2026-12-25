@@ -270,12 +270,26 @@ pub(crate) fn time_out_packet(ctx: &mut Context<'_>, packet: &Packet) -> Result<
     forward::time_out_packet(ctx, packet, &data)
 }
 
+/// The same for a packet of IBC v2, which is not forwarded. The callbacks
+/// middleware finds nothing to call, without reading a channel.
+pub(crate) fn time_out_packet_v2(ctx: &mut Context<'_>, packet: &Packet) -> Result<()> {
+    let data = packet_data(packet, &[CALLBACK])?;
+    validate(&data).map_err(|e| e.wrap("invalid packet data"))?;
+    crate::ratelimit::settle_sent_packet(ctx, packet, &data, false)?;
+    refund_and_report(ctx, packet, &data)
+}
+
 /// `OnTimeoutPacket` of the transfer module and the callbacks middleware.
 pub(super) fn refund_timed_out(
     ctx: &mut Context<'_>,
     packet: &Packet,
     data: &PacketData,
 ) -> Result<()> {
+    refund_and_report(ctx, packet, data)?;
+    find_callback(ctx, packet)
+}
+
+fn refund_and_report(ctx: &mut Context<'_>, packet: &Packet, data: &PacketData) -> Result<()> {
     let amount = validate(data).map_err(|e| e.wrap("invalid packet data"))?;
     refund(ctx, packet, data, amount)?;
     let token = format!(
@@ -294,7 +308,7 @@ pub(super) fn refund_timed_out(
         ),
         event("message", [("module", "transfer")]),
     ]);
-    find_callback(ctx, packet)
+    Ok(())
 }
 
 /// `refundPacketTokens`.

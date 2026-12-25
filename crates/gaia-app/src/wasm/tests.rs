@@ -27,20 +27,18 @@ fn bech32(address: &[u8]) -> String {
 
 /// A contract that always returns `response`.
 pub(super) fn code(response: &str) -> Vec<u8> {
-    let len = response.len();
-    let bytes: String = response.bytes().map(|b| format!("\\{b:02x}")).collect();
-    // A region is the offset, capacity and length of some memory.
-    let region: String = [64, len, len]
-        .iter()
-        .flat_map(|n| u32::try_from(*n).unwrap().to_le_bytes())
-        .map(|b| format!("\\{b:02x}"))
-        .collect();
+    code_with_queries(response, response)
+}
+
+/// A contract that returns `answer` to queries, and otherwise `response`.
+pub(crate) fn code_with_queries(response: &str, answer: &str) -> Vec<u8> {
+    let (response, answer) = (data(64, response), data(32_768, answer));
     let text = format!(
         r#"(module
             (memory (export "memory") 2)
             (global $free (mut i32) (i32.const 65536))
-            (data (i32.const 16) "{region}")
-            (data (i32.const 64) "{bytes}")
+            {response}
+            {answer}
             (func (export "interface_version_8"))
             (func (export "deallocate") (param i32))
             (func (export "allocate") (param $size i32) (result i32)
@@ -54,13 +52,26 @@ pub(super) fn code(response: &str) -> Vec<u8> {
             (func (export "instantiate") (param i32 i32 i32) (result i32) (i32.const 16))
             (func (export "execute") (param i32 i32 i32) (result i32) (i32.const 16))
             (func (export "migrate") (param i32 i32) (result i32) (i32.const 16))
-            (func (export "query") (param i32 i32) (result i32) (i32.const 16))
+            (func (export "query") (param i32 i32) (result i32) (i32.const 32720))
             (func (export "sudo") (param i32 i32) (result i32) (i32.const 16))
             (func (export "ibc_packet_receive") (param i32 i32) (result i32) (i32.const 16))
             (func (export "ibc_packet_ack") (param i32 i32) (result i32) (i32.const 16))
             (func (export "ibc_packet_timeout") (param i32 i32) (result i32) (i32.const 16)))"#
     );
     wat::parse_str(text).unwrap()
+}
+
+/// Some text in a contract's memory, with its region 48 bytes before.
+fn data(offset: usize, text: &str) -> String {
+    let escape = |bytes: &[u8]| -> String { bytes.iter().map(|b| format!("\\{b:02x}")).collect() };
+    // A region is the offset, capacity and length of some memory.
+    let region = [offset, text.len(), text.len()].map(|n| u32::try_from(n).unwrap().to_le_bytes());
+    format!(
+        r#"(data (i32.const {}) "{}") (data (i32.const {offset}) "{}")"#,
+        offset - 48,
+        escape(&region.concat()),
+        escape(text.as_bytes())
+    )
 }
 
 /// Calls a contract that returns `response`, with 100uatom and `gas`.

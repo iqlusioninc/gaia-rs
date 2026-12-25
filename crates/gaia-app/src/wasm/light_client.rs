@@ -1,8 +1,8 @@
 //! 08-wasm v10: light clients that are `CosmWasm` contracts.
 //!
 //! A contract keeps its client's state in the store of x/ibc. Clients can be
-//! updated; creating them, storing their code and verifying packets with them
-//! is not implemented.
+//! updated, and prove that a packet was not received; creating them, storing
+//! their code and verifying other packets with them is not implemented.
 
 use blst::BLST_ERROR;
 use blst::min_pk::{AggregatePublicKey, PublicKey, Signature};
@@ -16,11 +16,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use x_ibc::client::{self, Status};
 use x_ibc::errors::client as client_errors;
-use x_ibc::host;
+use x_ibc::{height, host};
 
 use super::vm::{Contracts, Host, Owner};
 use super::{Env, PINNED_INSTANCE_COST, charge, go_json, query, vm_gas_left};
-use crate::unsupported;
+use crate::{ibc, unsupported};
 
 pub(crate) const CLIENT_TYPE: &str = "08-wasm";
 /// Has the hashes of the codes that clients may use.
@@ -33,6 +33,7 @@ const BLS_MESSAGE_LEN: usize = 32;
 #[serde(rename_all = "snake_case")]
 enum QueryMsg<'a> {
     Status {},
+    TimestampAtHeight { height: JsonHeight },
     VerifyClientMessage(Update<'a>),
     CheckForMisbehaviour(Update<'a>),
 }
@@ -42,11 +43,32 @@ enum QueryMsg<'a> {
 enum SudoMsg<'a> {
     UpdateState(Update<'a>),
     UpdateStateOnMisbehaviour(Update<'a>),
+    VerifyNonMembership(Absence),
 }
 
 #[derive(Serialize)]
 struct Update<'a> {
     client_message: &'a Binary,
+}
+
+/// `VerifyNonMembershipMsg`.
+#[derive(Serialize)]
+struct Absence {
+    height: JsonHeight,
+    delay_time_period: u64,
+    delay_block_period: u64,
+    proof: Binary,
+    merkle_path: MerklePath,
+}
+
+#[derive(Serialize)]
+struct MerklePath {
+    key_path: Vec<Binary>,
+}
+
+#[derive(Deserialize)]
+struct TimestampResult {
+    timestamp: u64,
 }
 
 #[derive(Deserialize)]
@@ -64,12 +86,21 @@ struct UpdateResult {
     heights: Vec<JsonHeight>,
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 struct JsonHeight {
     #[serde(default)]
     revision_number: u64,
     #[serde(default)]
     revision_height: u64,
+}
+
+impl From<&Height> for JsonHeight {
+    fn from(height: &Height) -> Self {
+        Self {
+            revision_number: height.revision_number,
+            revision_height: height.revision_height,
+        }
+    }
 }
 
 fn error(code: u32, log: &str) -> SdkError {
@@ -216,6 +247,50 @@ impl WasmClient<'_> {
         })
     }
 
+    /// `GetClientTimestampAtHeight`, in nanoseconds.
+    pub(crate) fn timestamp_at_height(self, ctx: &mut Context<'_>, height: &Height) -> Result<u64> {
+        ibc::route_to(ctx, self.id, CLIENT_TYPE)?;
+        let state = self.state(ctx)?;
+        let message = QueryMsg::TimestampAtHeight {
+            height: height.into(),
+        };
+        let answer = self
+            .query(ctx, &state, &message)?
+            .map_err(|e| e.wrap(format!("height ({})", height::to_string(height))))?;
+        Ok(parse::<TimestampResult>(&answer)?.timestamp)
+    }
+
+    /// `ClientKeeper.VerifyNonMembership`: proves that the other chain has
+    /// nothing at `path`.
+    pub(crate) fn verify_non_membership(
+        self,
+        ctx: &mut Context<'_>,
+        height: &Height,
+        proof: &[u8],
+        path: Vec<Vec<u8>>,
+    ) -> Result<()> {
+        ibc::route_to(ctx, self.id, CLIENT_TYPE)?;
+        let status = self.status(ctx)?;
+        ibc::check_active(self.id, status)?;
+        let state = self.state(ctx)?;
+        let latest = state.latest_height.unwrap_or_default();
+        if height::lt(&latest, height) {
+            return Err(x_ibc::errors::ibc::invalid_height(
+                "client state height < proof height, please ensure the client has been updated",
+            ));
+        }
+        let message = SudoMsg::VerifyNonMembership(Absence {
+            height: height.into(),
+            delay_time_period: 0,
+            delay_block_period: 0,
+            proof: Binary::from(proof),
+            merkle_path: MerklePath {
+                key_path: path.into_iter().map(Binary::new).collect(),
+            },
+        });
+        self.sudo(ctx, &state, &message).map(drop)
+    }
+
     /// Verifies a client message and updates the client. Returns the new
     /// heights, or `None` if the message proves misbehaviour.
     pub(crate) fn update(
@@ -359,7 +434,7 @@ fn aggregate(keys: &[Binary]) -> Option<PublicKey> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     #![allow(clippy::unwrap_used, reason = "tests fail by panicking")]
 
     use blst::min_pk::{AggregateSignature, SecretKey};
@@ -372,7 +447,7 @@ mod tests {
     use super::super::FailureKind;
     use super::*;
 
-    const ID: &str = "08-wasm-7";
+    pub(crate) const ID: &str = "08-wasm-7";
 
     fn keys() -> Vec<SecretKey> {
         let key = |n| SecretKey::key_gen(&[n; 32], &[]).unwrap();
@@ -446,21 +521,41 @@ mod tests {
         response: &str,
         check: impl FnOnce(&mut Context<'_>, WasmClient<'_>, &ClientState) -> T,
     ) -> T {
+        with_code(&super::super::tests::code(response), check)
+    }
+
+    /// A chain with a client that has this code and the height 1-9.
+    pub(crate) fn with_code<T>(
+        code: &[u8],
+        check: impl FnOnce(&mut Context<'_>, WasmClient<'_>, &ClientState) -> T,
+    ) -> T {
         crate::configure_shared_crates().unwrap();
-        let code = super::super::tests::code(response);
-        let checksum = Sha256::digest(&code).to_vec();
+        sdk::version::set_app_version(12);
+        let checksum = Sha256::digest(code).to_vec();
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join(STORE)).unwrap();
         let file = dir.path().join(STORE).join(hex::encode(&checksum));
-        std::fs::write(file, &code).unwrap();
+        std::fs::write(file, code).unwrap();
 
         let mut stores = MultiStore::new();
-        for store in [STORE, x_ibc::STORE_KEY] {
+        let stores_used = [
+            STORE,
+            x_ibc::STORE_KEY,
+            x_auth::STORE_KEY,
+            x_bank::STORE_KEY,
+            x_transfer::STORE_KEY,
+            "ratelimit",
+        ];
+        for store in stores_used {
             stores.mount(store, Kind::Iavl).unwrap();
         }
         let ctx = &mut Context::new(&mut stores, Header::default(), ExecMode::Finalize);
         let state = ClientState {
             checksum: checksum.clone(),
+            latest_height: Some(Height {
+                revision_number: 1,
+                revision_height: 9,
+            }),
             ..ClientState::default()
         };
         let stored = celestia_proto::Any::pack(&state).encode_to_vec();

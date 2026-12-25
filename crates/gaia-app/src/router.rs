@@ -13,7 +13,8 @@ use crate::liquid::messages as liquid;
 use crate::transfer::send as transfer;
 use crate::wasm::{self, Contracts};
 use crate::{
-    distribution as rewards, gov as votes, ibc, multisend, tokenfactory, unsupported, validators,
+    distribution as rewards, gov as votes, ibc, ibc_v2, multisend, tokenfactory, unsupported,
+    validators,
 };
 
 pub(crate) fn decode<M: Message + Default>(msg: &Any) -> Result<M> {
@@ -90,6 +91,9 @@ routes! {
     ibc::MsgRecvPacket => |ctx: &mut _, msg: &_| ibc::recv_packet(ctx, router, msg),
     ibc::MsgAcknowledgement => |ctx: &mut _, msg: &_| ibc::acknowledge(ctx, router, msg),
     ibc::MsgTimeout => |ctx: &mut _, msg: &_| ibc::time_out(ctx, router, msg),
+    ibc_v2::MsgTimeout => |ctx: &mut _, msg: &_| {
+        ibc_v2::time_out(ctx, router.contracts, msg)
+    },
     transfer::MsgTransfer => transfer::transfer,
     tokenfactory::MsgMint => tokenfactory::handle_mint,
     tokenfactory::MsgBurn => tokenfactory::handle_burn,
@@ -162,6 +166,9 @@ impl MsgRouter for Router<'_> {
         }
         if msg.type_url == tokenfactory::MsgSetDenomMetadata::type_url() {
             return tokenfactory::validate_set_denom_metadata(&decode(msg)?);
+        }
+        if msg.type_url == ibc_v2::MsgTimeout::type_url() {
+            return ibc_v2::validate_timeout(&decode(msg)?);
         }
         if msg.type_url == ibc::MsgUpdateClient::type_url()
             && let Some(checked) = ibc::validate_wasm_update(&decode(msg)?)
