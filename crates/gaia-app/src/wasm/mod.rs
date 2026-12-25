@@ -1,14 +1,15 @@
 //! x/wasm (wasmd v0.60): runs `CosmWasm` contracts.
 //!
-//! Contracts can be executed, and their messages, replies and queries are
-//! handled. Storing, instantiating and migrating contracts is not
-//! implemented, nor are the messages and queries that [`messages`] and
-//! [`query`] do not know.
+//! Contracts can be stored, instantiated, executed and migrated, and their
+//! messages, replies and queries are handled. Not implemented are x/wasm's
+//! other messages, those that [`manage`] does not route, and the messages and
+//! queries of contracts that [`messages`] and [`query`] do not know.
 
 mod authz;
 mod distribution;
 mod grpc;
 pub(crate) mod light_client;
+mod manage;
 pub(crate) mod messages;
 mod query;
 mod staking;
@@ -19,7 +20,7 @@ use celestia_proto::Any;
 use celestia_proto::cosmos::base::v1beta1::Coin;
 use cosmwasm_std::{Attribute, Binary, ContractResult, Response};
 use kvstore::GasMeter;
-use prost::{Message, Name};
+use prost::Message;
 use sdk::coins::Coins;
 use sdk::error::sdk as errors;
 use sdk::{Context, SdkError};
@@ -27,6 +28,8 @@ use serde::Serialize;
 use serde_json::Value;
 
 pub(crate) use self::authz::exec;
+use self::manage::{AccessConfig, Position};
+pub(crate) use self::manage::{is_wasm_message, validate};
 use self::messages::check_json;
 pub(crate) use self::vm::Contracts;
 use self::vm::{ContractInstance, Host, Owner};
@@ -46,6 +49,17 @@ const MAX_CALL_DEPTH: u32 = 100;
 const MAX_PAYLOAD: usize = 128 * 1024;
 /// Where Go reports that a contract used all gas and no more.
 const AT_THE_LIMIT: &str = "Wasm engine function execution";
+
+/// Names x/wasm's types.
+macro_rules! name {
+    ($($message:ident),* $(,)?) => {
+        $(impl prost::Name for $message {
+            const PACKAGE: &'static str = "cosmwasm.wasm.v1";
+            const NAME: &'static str = stringify!($message);
+        })*
+    };
+}
+use name;
 
 /// Executes a contract.
 #[derive(Clone, PartialEq, Message)]
@@ -71,31 +85,14 @@ impl MsgExecuteContract {
     }
 }
 
-impl Name for MsgExecuteContract {
-    const NAME: &'static str = "MsgExecuteContract";
-    const PACKAGE: &'static str = "cosmwasm.wasm.v1";
-
-    fn type_url() -> String {
-        format!("/{}", Self::full_name())
-    }
-}
-
 #[derive(Clone, PartialEq, Message)]
 struct MsgExecuteContractResponse {
     #[prost(bytes = "vec", tag = "1")]
     data: Vec<u8>,
 }
 
-impl Name for MsgExecuteContractResponse {
-    const NAME: &'static str = "MsgExecuteContractResponse";
-    const PACKAGE: &'static str = "cosmwasm.wasm.v1";
+name!(MsgExecuteContract, MsgExecuteContractResponse);
 
-    fn type_url() -> String {
-        format!("/{}", Self::full_name())
-    }
-}
-
-/// The fields of a stored `ContractInfo` that matter here.
 #[derive(Clone, PartialEq, Message)]
 struct ContractInfo {
     #[prost(uint64, tag = "1")]
@@ -104,8 +101,14 @@ struct ContractInfo {
     creator: String,
     #[prost(string, tag = "3")]
     admin: String,
+    #[prost(string, tag = "4")]
+    label: String,
+    #[prost(message, optional, tag = "5")]
+    created: Option<Position>,
     #[prost(string, tag = "6")]
     ibc_port_id: String,
+    #[prost(message, optional, tag = "7")]
+    extension: Option<Any>,
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -114,6 +117,8 @@ struct CodeInfo {
     code_hash: Vec<u8>,
     #[prost(string, tag = "2")]
     creator: String,
+    #[prost(message, optional, tag = "5")]
+    instantiate_config: Option<AccessConfig>,
 }
 
 /// An error, with how much of it Go tells a calling contract.
@@ -172,12 +177,17 @@ impl Failure {
 /// An error of x/wasm's own.
 fn wasm_error(code: u32, log: &str) -> SdkError {
     let description = match code {
+        2 => "create wasm contract failed",
+        3 => "contract account already exists",
+        4 => "instantiate wasm contract failed",
         5 => "execute wasm contract failed",
         9 => "query wasm contract failed",
         10 => "invalid CosmosMsg from the contract",
+        11 => "migrate wasm contract failed",
         12 => "empty",
         13 => "exceeds limit",
         14 => "invalid",
+        15 => "duplicate",
         21 => "invalid event",
         22 => "no such contract",
         27 => "max query stack size exceeded",
@@ -276,6 +286,14 @@ impl From<&sdk::coins::Coin> for JsonCoin {
     }
 }
 
+/// `NewInfo`, as JSON.
+fn message_info(sender: &str, funds: &Coins) -> Result<Vec<u8>> {
+    go_json(&MessageInfo {
+        sender,
+        funds: funds.iter().map(JsonCoin::from).collect(),
+    })
+}
+
 fn charge(ctx: &mut Context<'_>, gas: u64, reason: &'static str) -> sdk::Result<()> {
     ctx.gas
         .consume(gas, reason)
@@ -340,15 +358,20 @@ fn storage_prefix(contract: &[u8]) -> Vec<u8> {
     [&[3], contract].concat()
 }
 
+fn find_contract(ctx: &mut Context<'_>, contract: &[u8]) -> Result<Option<ContractInfo>> {
+    let info = ctx.get(STORE, &[&[2], contract].concat())?;
+    info.as_deref().map(decode_stored).transpose()
+}
+
 fn get_contract(ctx: &mut Context<'_>, contract: &[u8]) -> Result<ContractInfo> {
-    let Some(info) = ctx.get(STORE, &[&[2], contract].concat())? else {
+    let Some(info) = find_contract(ctx, contract)? else {
         let addr = x_auth::bech32(contract)?;
         return Err(Failure {
             error: wasm_error(22, &format!("address {addr}")),
             kind: FailureKind::System(cosmwasm_std::SystemError::NoSuchContract { addr }),
         });
     };
-    decode_stored(&info)
+    Ok(info)
 }
 
 fn get_code(ctx: &mut Context<'_>, code_id: u64) -> Result<CodeInfo> {
@@ -455,21 +478,16 @@ impl Router<'_> {
             transfer_coins(ctx, &sender, &contract, &funds)?;
         }
         let env = self.env(ctx, &contract)?;
-        let message_info = go_json(&MessageInfo {
-            sender: &x_auth::bech32(&sender)?,
-            funds: funds.iter().map(JsonCoin::from).collect(),
-        })?;
-        let response = self.call(ctx, &contract, &code, |vm| {
+        let message_info = message_info(&x_auth::bech32(&sender)?, &funds)?;
+        let response = self.call(ctx, &contract, &code, 5, |vm| {
             cosmwasm_vm::call_execute_raw(vm, &env, &message_info, &msg.msg)
         })?;
-        let data = self.handle_response(ctx, &contract, "execute", response)?;
-        let response = MsgExecuteContractResponse {
+        let address = x_auth::bech32(&contract)?;
+        ctx.events.emit(contract_event("execute", &address, &[])?);
+        let data = self.handle_response(ctx, &contract, response)?;
+        Ok(Any::pack(&MsgExecuteContractResponse {
             data: data.unwrap_or_default().to_vec(),
-        };
-        Ok(Any {
-            type_url: MsgExecuteContractResponse::type_url(),
-            value: response.encode_to_vec(),
-        })
+        }))
     }
 
     /// `Keeper.reply`.
@@ -483,17 +501,18 @@ impl Router<'_> {
         charge(ctx, reply.cost(), "Loading CosmWasm module: reply")?;
         let env = self.env(ctx, contract)?;
         let reply = go_json(reply)?;
-        let response = self.call(ctx, contract, &code, |vm| {
+        let response = self.call(ctx, contract, &code, 5, |vm| {
             cosmwasm_vm::call_reply_raw(vm, &env, &reply)
         })?;
-        self.handle_response(ctx, contract, "reply", response)
-            .map_err(|e| {
-                if is_unwinding(ctx, &e) {
-                    e
-                } else {
-                    e.wrap("dispatch")
-                }
-            })
+        let address = x_auth::bech32(contract)?;
+        ctx.events.emit(contract_event("reply", &address, &[])?);
+        self.handle_response(ctx, contract, response).map_err(|e| {
+            if is_unwinding(ctx, &e) {
+                e
+            } else {
+                e.wrap("dispatch")
+            }
+        })
     }
 
     /// `NewEnv`.
@@ -515,12 +534,14 @@ impl Router<'_> {
         result.map_err(|e| wasm_error(29, &e).into())
     }
 
-    /// [`Self::run`], for an entry point that returns a response.
+    /// [`Self::run`], for an entry point that returns a response. `failed` is
+    /// the code of the contract's own errors.
     fn call(
         self,
         ctx: &mut Context<'_>,
         contract: &[u8],
         code: &CodeInfo,
+        failed: u32,
         entry: impl FnOnce(&mut ContractInstance) -> cosmwasm_vm::VmResult<Vec<u8>> + Send,
     ) -> Result<Response<Value>> {
         let result = self.run(ctx, contract, code, entry)?;
@@ -531,7 +552,7 @@ impl Router<'_> {
         let response = match result {
             ContractResult::Ok(response) => response,
             ContractResult::Err(error) => {
-                return Err(Failure::deterministic(wasm_error(5, &error)));
+                return Err(Failure::deterministic(wasm_error(failed, &error)));
             }
         };
         let too_long = |m: &cosmwasm_std::SubMsg<Value>| m.payload.len() > MAX_PAYLOAD;
@@ -541,17 +562,14 @@ impl Router<'_> {
         Ok(response)
     }
 
-    /// `handleContractResponse`, after the event of the entry point.
+    /// `handleContractResponse`.
     fn handle_response(
         self,
         ctx: &mut Context<'_>,
         contract: &[u8],
-        entry_point: &str,
         response: Response<Value>,
     ) -> Result<Option<Binary>> {
         let address = x_auth::bech32(contract)?;
-        ctx.events.emit(contract_event(entry_point, &address, &[])?);
-
         let cost = event_costs(&response.attributes, &response.events);
         charge(ctx, cost, "Custom contract event attributes")?;
         if !response.attributes.is_empty() {

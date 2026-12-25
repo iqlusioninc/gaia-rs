@@ -26,11 +26,15 @@ use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde::{Serialize, Serializer};
 use serde_json::Value;
 
+use super::manage::{
+    MsgClearAdmin, MsgInstantiateContract, MsgInstantiateContract2, MsgMigrateContract,
+    MsgUpdateAdmin,
+};
 use super::{
     MsgExecuteContract, PINNED_INSTANCE_COST, Result, attribute_costs, charge, is_unwinding,
     wasm_error,
 };
-use crate::router::{Router, decode};
+use crate::router::Router;
 use crate::{gov, tokenfactory, tx, unsupported};
 
 /// `MaxAnyMsgValueSize`.
@@ -239,19 +243,7 @@ impl Router<'_> {
                     amount: coins(&amount)?.to_proto(),
                 })
             }
-            CosmosMsg::Wasm(WasmMsg::Execute {
-                contract_addr,
-                msg,
-                funds,
-            }) => {
-                let message = MsgExecuteContract {
-                    sender,
-                    contract: contract_addr,
-                    msg: msg.to_vec(),
-                    funds: coins(&funds)?.to_proto(),
-                };
-                return Ok(vec![self.execute_contract(ctx, &message)?]);
-            }
+            CosmosMsg::Wasm(message) => wasm_message(sender, message)?,
             CosmosMsg::Gov(message) => {
                 gov::check_stake(ctx, contract)?;
                 vote(sender, message)?
@@ -307,10 +299,9 @@ impl Router<'_> {
         if signers.iter().any(|signer| signer != contract) {
             return Err(errors::unauthorized("contract doesn't have permission").into());
         }
-        let response = if message.type_url == MsgExecuteContract::type_url() {
-            self.execute_contract(ctx, &decode(message)?)?
-        } else {
-            self.handle(ctx, message)?
+        let response = match self.handle_wasm(ctx, message) {
+            Some(response) => response?,
+            None => self.handle(ctx, message)?,
         };
         Ok(vec![response])
     }
@@ -318,6 +309,80 @@ impl Router<'_> {
 
 fn pack<M: Message + Name>(message: &M) -> Any {
     Any::pack(message)
+}
+
+/// `EncodeWasmMsg`.
+fn wasm_message(sender: String, message: WasmMsg) -> Result<Any> {
+    Ok(match message {
+        WasmMsg::Execute {
+            contract_addr,
+            msg,
+            funds,
+        } => pack(&MsgExecuteContract {
+            sender,
+            contract: contract_addr,
+            msg: msg.into(),
+            funds: coins(&funds)?.to_proto(),
+        }),
+        WasmMsg::Instantiate {
+            admin,
+            code_id,
+            msg,
+            funds,
+            label,
+        } => pack(&MsgInstantiateContract {
+            sender,
+            admin: admin.unwrap_or_default(),
+            code_id,
+            label,
+            msg: msg.into(),
+            funds: coins(&funds)?.to_proto(),
+        }),
+        WasmMsg::Instantiate2 {
+            admin,
+            code_id,
+            label,
+            msg,
+            funds,
+            salt,
+        } => pack(&MsgInstantiateContract2 {
+            sender,
+            admin: admin.unwrap_or_default(),
+            code_id,
+            label,
+            msg: msg.into(),
+            funds: coins(&funds)?.to_proto(),
+            salt: salt.into(),
+            fix_msg: false,
+        }),
+        WasmMsg::Migrate {
+            contract_addr,
+            new_code_id,
+            msg,
+        } => pack(&MsgMigrateContract {
+            sender,
+            contract: contract_addr,
+            code_id: new_code_id,
+            msg: msg.into(),
+        }),
+        WasmMsg::UpdateAdmin {
+            contract_addr,
+            admin,
+        } => pack(&MsgUpdateAdmin {
+            sender,
+            new_admin: admin,
+            contract: contract_addr,
+        }),
+        WasmMsg::ClearAdmin { contract_addr } => pack(&MsgClearAdmin {
+            sender,
+            contract: contract_addr,
+        }),
+        message => {
+            let message = serde_json::to_value(message).unwrap_or_default();
+            let what = format!("a contract's message of the kind wasm.{}", kind(&message));
+            return Err(unsupported(&what).into());
+        }
+    })
 }
 
 /// `EncodeGovMsg`.

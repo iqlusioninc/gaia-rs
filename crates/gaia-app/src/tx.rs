@@ -53,7 +53,7 @@ pub(crate) fn is_disputed(address: &[u8]) -> bool {
 #[derive(Debug)]
 pub(crate) struct BlockGas {
     limit: Option<u64>,
-    consumed: u64,
+    pub(crate) consumed: u64,
 }
 
 impl BlockGas {
@@ -174,9 +174,8 @@ fn run_phases(
 
     let depth = ctx.multistore().depth();
     let branch = ctx.branch();
-    let (messages, returned) = catch(ctx, |ctx| {
-        run_messages(ctx, Router::new(contracts, Some(index)), tx.gogo_msgs())
-    });
+    let router = Router::new(contracts, Some(index), block_gas.consumed);
+    let (messages, returned) = catch(ctx, |ctx| run_messages(ctx, router, tx.gogo_msgs()));
     ctx.events.take();
     let result = if returned {
         // The post handler also runs after a message that failed.
@@ -243,7 +242,7 @@ fn prepare(
             "must contain at least one message",
         )));
     }
-    let router = Router::new(contracts, None);
+    let router = Router::new(contracts, None, 0);
     for msg in tx.gogo_msgs() {
         router.validate_basic(msg).map_err(no_gas)?;
     }
