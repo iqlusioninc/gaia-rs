@@ -32,7 +32,7 @@ use super::manage::{
 };
 use super::{
     MsgExecuteContract, PINNED_INSTANCE_COST, Result, attribute_costs, charge, is_unwinding,
-    wasm_error,
+    packets, wasm_error,
 };
 use crate::router::Router;
 use crate::{gov, tokenfactory, tx, unsupported};
@@ -121,6 +121,7 @@ impl Router<'_> {
         self,
         ctx: &mut Context<'_>,
         contract: &[u8],
+        port: &str,
         messages: Vec<SubMsg<Value>>,
     ) -> Result<Option<Binary>> {
         let mut data = None;
@@ -134,10 +135,10 @@ impl Router<'_> {
             let before = ctx.events.take();
             let branch = ctx.branch();
             let result = match gas_limit {
-                Some(limit) => {
-                    with_gas_limit(ctx, limit, |ctx| self.dispatch(ctx, contract, message.msg))
-                }
-                None => self.dispatch(ctx, contract, message.msg),
+                Some(limit) => with_gas_limit(ctx, limit, |ctx| {
+                    self.dispatch(ctx, contract, port, message.msg)
+                }),
+                None => self.dispatch(ctx, contract, port, message.msg),
             };
             let mut events = ctx.events.take();
             ctx.events.emit_all(before);
@@ -191,6 +192,7 @@ impl Router<'_> {
         self,
         ctx: &mut Context<'_>,
         contract: &[u8],
+        port: &str,
         message: CosmosMsg<Value>,
     ) -> Result<Vec<Any>> {
         let sender = x_auth::bech32(contract)?;
@@ -269,6 +271,7 @@ impl Router<'_> {
                 tokenfactory::dispatch(ctx, contract, message)?;
                 return Ok(vec![]);
             }
+            CosmosMsg::Ibc(message) => return packets::dispatch(ctx, port, message),
             message => {
                 let message = serde_json::to_value(message).unwrap_or_default();
                 return Err(unsupported(&format!(

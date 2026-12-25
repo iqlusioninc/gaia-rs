@@ -775,7 +775,7 @@ impl Router<'_> {
             ..self
         };
         let data = router
-            .handle_response(ctx, &contract, response)
+            .handle_response(ctx, &contract, &info.ibc_port_id, response)
             .map_err(|e| dispatch_error(ctx, e))?;
         Ok((address, data.unwrap_or_default().to_vec()))
     }
@@ -855,7 +855,7 @@ impl Router<'_> {
                 ..self
             };
             data = router
-                .handle_response(ctx, &contract, response)
+                .handle_response(ctx, &contract, &info.ibc_port_id, response)
                 .map_err(|e| dispatch_error(ctx, e))?;
         }
         Ok(Any::pack(&MsgMigrateContractResponse {

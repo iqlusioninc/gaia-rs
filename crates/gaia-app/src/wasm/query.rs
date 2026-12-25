@@ -182,6 +182,7 @@ impl Router<'_> {
         let answer = router.run(ctx, contract, &code, |vm| {
             cosmwasm_vm::call_query_raw(vm, &env, msg)
         })?;
+        let answer = answer.map_err(|e| wasm_error(29, &e))?;
         let answer: ContractResult<Binary> = serde_json::from_slice(&answer)
             .map_err(|e| unsupported(&format!("a contract's answer ({e})")))?;
         match answer {
