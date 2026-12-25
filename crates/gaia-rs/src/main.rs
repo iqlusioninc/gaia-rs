@@ -1,10 +1,11 @@
 //! `gaia-rs`: follows the Cosmos Hub over RPC and verifies what it reads.
 
+use std::iter::zip;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail, ensure};
-use celestia_core_proto::abci::{Validator, VoteInfo};
+use celestia_core_proto::abci::{Event, ExecTxResult, Validator, VoteInfo};
 use clap::{Args, Parser, Subcommand};
 use gaia_app::App;
 use gaia_verify::chain::{Config, Follower, Verified, now};
@@ -198,7 +199,7 @@ fn to_execute(verified: &Verified) -> Result<gaia_app::Block> {
         commit.signatures.len() == validators.len(),
         "the last commit is not from the last validators"
     );
-    let last_commit = std::iter::zip(&commit.signatures, validators)
+    let last_commit = zip(&commit.signatures, validators)
         .map(|(signature, validator)| VoteInfo {
             validator: Some(Validator {
                 address: validator.address.clone(),
@@ -221,9 +222,20 @@ fn to_execute(verified: &Verified) -> Result<gaia_app::Block> {
             next_validators_hash: header.next_validators_hash.clone(),
         },
         last_commit,
-        txs: block.data.txs.len(),
+        txs: block.data.txs.iter().map(|tx| tx.0.clone()).collect(),
         evidence: block.evidence.evidence.len(),
     })
+}
+
+/// Prints the first event that differs from the server's, if any does.
+fn report_events(ours: &[Event], expected: &[Event]) -> bool {
+    let longest = ours.len().max(expected.len());
+    let Some(i) = (0..longest).find(|i| ours.get(*i) != expected.get(*i)) else {
+        return true;
+    };
+    eprintln!("event {i}: {:?}", ours.get(i));
+    eprintln!("the server's: {:?}", expected.get(i));
+    false
 }
 
 fn replay(trust: &Trust, state: &Path, blocks: u64) -> Result<()> {
@@ -237,12 +249,29 @@ fn replay(trust: &Trust, state: &Path, blocks: u64) -> Result<()> {
     );
     let mut next = follower.advance(&rpc, now())?;
     let mut done = 0;
-    while done < blocks && next.block.data.txs.is_empty() {
+    while done < blocks {
         let started = Instant::now();
-        let executed = app.execute(&to_execute(&next)?)?;
+        let executed = app.execute(&to_execute(&next)?).with_context(|| {
+            format!(
+                "executed {done} blocks, but not {}; the state is unchanged by it",
+                next.height
+            )
+        })?;
         let took = started.elapsed();
         let height = next.height;
         next = follower.advance(&rpc, now())?;
+        let results = source::tx_results(&rpc, height)?;
+        if ctypes::results_hash(&executed.tx_results) != next.block.header.last_results_hash {
+            for (i, (ours, expected)) in zip(&executed.tx_results, &results).enumerate() {
+                let result = |r: &ExecTxResult| (r.code, r.gas_wanted, r.gas_used, r.data.clone());
+                if result(ours) != result(expected) {
+                    eprintln!("transaction {i}: {:?} {}", result(ours), ours.log);
+                    eprintln!("not: {:?}", result(expected));
+                    report_events(&ours.events, &expected.events);
+                }
+            }
+            bail!("the transactions of block {height} have other results");
+        }
         if next.app_hash != executed.app_hash {
             for (name, root) in app.store_roots()? {
                 eprintln!("{name:<24} {}", hex::encode_upper(root));
@@ -255,20 +284,16 @@ fn replay(trust: &Trust, state: &Path, blocks: u64) -> Result<()> {
         }
         // No header commits to these, so a difference is not an error.
         let expected = source::block_events(&rpc, height)?;
-        let same = executed.events == expected;
-        if !same {
-            let longest = executed.events.len().max(expected.len());
-            let differ = (0..longest).find(|i| executed.events.get(*i) != expected.get(*i));
-            if let Some(i) = differ {
-                eprintln!("event {i}: {:?}", executed.events.get(i));
-                eprintln!("the server's: {:?}", expected.get(i));
-            }
+        let mut same = report_events(&executed.events, &expected);
+        for (ours, expected) in zip(&executed.tx_results, &results) {
+            same &= report_events(&ours.events, &expected.events);
         }
         app.commit()?;
         done += 1;
         println!(
-            "executed {height} app_hash={} events={}{} in {took:.1?}",
+            "executed {height} app_hash={} txs={} events={}{} in {took:.1?}",
             hex::encode_upper(executed.app_hash),
+            executed.tx_results.len(),
             executed.events.len(),
             if same {
                 ""
@@ -278,9 +303,6 @@ fn replay(trust: &Trust, state: &Path, blocks: u64) -> Result<()> {
         );
     }
     println!("executed {done} blocks; the state is at {}", app.height());
-    if done < blocks {
-        println!("block {} has transactions", next.height);
-    }
     Ok(())
 }
 

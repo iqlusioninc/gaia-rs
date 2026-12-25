@@ -121,7 +121,8 @@ pub fn block(source: &dyn Source, height: i64) -> Result<(BlockId, Block)> {
     Ok((id, block))
 }
 
-/// The consensus-relevant fields of each transaction result at `height`.
+/// The consensus-relevant fields of each transaction result at `height`, and
+/// its events. No header commits to the events.
 pub fn tx_results(source: &dyn Source, height: i64) -> Result<Vec<ExecTxResult>> {
     let answer = source.get(&format!("/block_results?height={height}"))?;
     let Some(list) = answer["txs_results"].as_array() else {
@@ -134,6 +135,7 @@ pub fn tx_results(source: &dyn Source, height: i64) -> Result<Vec<ExecTxResult>>
                 data: bytes(&r["data"])?,
                 gas_wanted: int(&r["gas_wanted"])?,
                 gas_used: int(&r["gas_used"])?,
+                events: events(&r["events"]),
                 ..ExecTxResult::default()
             })
         })
@@ -144,17 +146,19 @@ pub fn tx_results(source: &dyn Source, height: i64) -> Result<Vec<ExecTxResult>>
 /// header commits to them.
 pub fn block_events(source: &dyn Source, height: i64) -> Result<Vec<Event>> {
     let answer = source.get(&format!("/block_results?height={height}"))?;
-    let Some(list) = answer["finalize_block_events"].as_array() else {
-        return Ok(Vec::new());
-    };
+    Ok(events(&answer["finalize_block_events"]))
+}
+
+fn events(list: &Value) -> Vec<Event> {
     let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
     let attribute = |a: &Value| EventAttribute {
         key: text(&a["key"]),
         value: text(&a["value"]),
         index: a["index"].as_bool().unwrap_or_default(),
     };
-    Ok(list
-        .iter()
+    list.as_array()
+        .into_iter()
+        .flatten()
         .map(|event| Event {
             r#type: text(&event["type"]),
             attributes: event["attributes"]
@@ -162,7 +166,7 @@ pub fn block_events(source: &dyn Source, height: i64) -> Result<Vec<Event>> {
                 .map(|list| list.iter().map(attribute).collect())
                 .unwrap_or_default(),
         })
-        .collect())
+        .collect()
 }
 
 /// The consensus params in force at `height`.

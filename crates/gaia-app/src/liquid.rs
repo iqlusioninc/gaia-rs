@@ -118,6 +118,7 @@ mod tests {
 
     #[test]
     fn removes_locks_that_expire_by_the_block_time() {
+        crate::use_cosmos_addresses().unwrap();
         let mut stores = MultiStore::new();
         stores.mount(STORE, Kind::Iavl).unwrap();
         let time = |seconds| Timestamp { seconds, nanos: 0 };

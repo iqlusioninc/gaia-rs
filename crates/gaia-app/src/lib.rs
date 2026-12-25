@@ -1,28 +1,31 @@
 //! The Cosmos Hub state machine (Gaia v29).
 //!
-//! Executes blocks without transactions. Transactions, evidence and scheduled
-//! upgrades are errors. A governance proposal that passes is recorded as
-//! failed, because its messages cannot be executed yet: always compare the app
-//! hash with the next header's before [`App::commit`].
+//! Executes blocks, except those that need something that is not implemented
+//! yet: evidence, scheduled upgrades and many messages are errors. Always
+//! compare the app hash with the next header's before [`App::commit`].
 //!
 //! The cosmos-sdk modules come from celestia-rs, which ports Celestia's SDK
 //! fork. They run with the rules of celestia-app v12, the first version on
 //! upstream cosmos-sdk v0.53, which Gaia v29 uses as well.
 
+mod distribution;
 mod feemarket;
+mod ibc;
 mod liquid;
 mod mint;
 mod ratelimit;
+mod router;
+mod transfer;
+mod tx;
 
+use std::cell::RefCell;
 use std::path::Path;
 use std::sync::{Arc, Once};
 
-use celestia_core_proto::abci::{Event, EventAttribute, ValidatorUpdate, VoteInfo};
-use celestia_proto::Any;
+use celestia_core_proto::abci::{Event, EventAttribute, ExecTxResult, ValidatorUpdate, VoteInfo};
 use multistore::CommitId;
 use protobuf_wkt::Timestamp;
 use sdk::error::sdk as errors;
-use sdk::router::MsgRouter;
 use sdk::store::{Kind, MultiStore};
 use sdk::{Context, ExecMode, Header, Result};
 
@@ -49,8 +52,8 @@ pub struct Block {
     pub header: Header,
     /// Who signed the previous block, in validator set order.
     pub last_commit: Vec<VoteInfo>,
-    /// Number of transactions.
-    pub txs: usize,
+    /// Its transactions.
+    pub txs: Vec<Vec<u8>>,
     /// Number of pieces of evidence.
     pub evidence: usize,
 }
@@ -60,8 +63,10 @@ pub struct Block {
 pub struct Executed {
     /// The app hash after the block.
     pub app_hash: [u8; 32],
-    /// `FinalizeBlock` events.
+    /// `FinalizeBlock` events, without those of transactions.
     pub events: Vec<Event>,
+    /// The result of each transaction.
+    pub tx_results: Vec<ExecTxResult>,
     /// Changes to the validator set.
     pub validator_updates: Vec<ValidatorUpdate>,
 }
@@ -78,6 +83,7 @@ impl App {
     /// Opens the state in `dir` (see [`gaia_state::restore`]) with its
     /// IAVL `stores`.
     pub fn open(dir: &Path, stores: &[&str]) -> Result<Self> {
+        use_cosmos_addresses()?;
         install_staking_hooks();
         let db = gaia_state::open_database(dir).map_err(|e| errors::io(format!("{e:#}")))?;
         let mut ms = MultiStore::open(db, gaia_state::store_options());
@@ -124,13 +130,11 @@ impl App {
                 self.height()
             )));
         }
-        if block.txs > 0 {
-            return Err(unsupported("transactions"));
-        }
         if block.evidence > 0 {
             return Err(unsupported("evidence"));
         }
 
+        UNSUPPORTED.take();
         sdk::version::set_app_version(SHARED_MODULE_RULES);
         let ctx = &mut Context::new(&mut self.stores, block.header.clone(), ExecMode::Finalize);
         ctx.consensus_params = x_consensus::get_params(ctx)?
@@ -147,18 +151,28 @@ impl App {
         }
         let mut events = with_mode(ctx.events.take(), "BeginBlock");
 
+        let max_gas = ctx.consensus_params.block.as_ref().map_or(0, |b| b.max_gas);
+        let mut block_gas = tx::BlockGas::new(max_gas);
+        let mut tx_results = vec![];
+        for tx in &block.txs {
+            tx_results.push(tx::run(ctx, tx, &mut block_gas));
+            check_supported()?;
+        }
+
         // `orderEndBlockers`, without the modules that have no end blocker.
-        x_gov::end_block(ctx, &NoMessages).map_err(|e| in_module("gov", e))?;
+        x_gov::end_block(ctx, &router::Router).map_err(|e| in_module("gov", e))?;
         let validator_updates = x_staking::end_block(ctx).map_err(|e| in_module("staking", e))?;
         x_feegrant::end_block(ctx).map_err(|e| in_module("feegrant", e))?;
         feemarket::end_block(ctx).map_err(|e| in_module("feemarket", e))?;
         events.extend(with_mode(ctx.events.take(), "EndBlock"));
+        check_supported()?;
 
         self.stores.flush()?;
         self.uncommitted = Some(block.header.time);
         Ok(Executed {
             app_hash: self.stores.working_hash()?,
             events,
+            tx_results,
             validator_updates,
         })
     }
@@ -178,8 +192,25 @@ impl App {
     }
 }
 
+thread_local! {
+    /// What the block being executed needs but is not implemented. Modules
+    /// turn errors into failed transactions, proposals and acknowledgements,
+    /// so returning an error would not stop the block.
+    static UNSUPPORTED: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// An error that stops the block, whatever the caller does with it.
 fn unsupported(what: &str) -> sdk::SdkError {
+    UNSUPPORTED.with_borrow_mut(|first| {
+        first.get_or_insert_with(|| what.to_owned());
+    });
     errors::logic(format!("not implemented: {what}"))
+}
+
+fn check_supported() -> Result<()> {
+    UNSUPPORTED
+        .take()
+        .map_or(Ok(()), |what| Err(unsupported(&what)))
 }
 
 fn in_module(module: &str, mut error: sdk::SdkError) -> sdk::SdkError {
@@ -200,32 +231,24 @@ fn with_mode(mut events: Vec<Event>, mode: &str) -> Vec<Event> {
     events
 }
 
+/// The shared modules use Celestia's prefixes unless told otherwise.
+fn use_cosmos_addresses() -> Result<()> {
+    sdk::address::set_prefixes(sdk::address::Prefixes {
+        acc: "cosmos",
+        valoper: "cosmosvaloper",
+        valcons: "cosmosvalcons",
+    })
+    .map_err(|_| errors::logic("other address prefixes are in use"))
+}
+
 /// `StakingKeeper.SetHooks` in Gaia's order.
 fn install_staking_hooks() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
         x_staking::set_hooks(Arc::new(x_staking::MultiStakingHooks(vec![
-            Box::new(x_distribution::Hooks),
+            Box::new(distribution::Hooks),
             Box::new(x_slashing::Hooks),
             Box::new(liquid::Hooks),
         ])));
     });
-}
-
-/// The message router for passed governance proposals. No message can be
-/// executed yet: such a proposal fails, and the app hash then differs.
-struct NoMessages;
-
-impl MsgRouter for NoMessages {
-    fn has_handler(&self, _: &str) -> bool {
-        false
-    }
-
-    fn validate_basic(&self, _: &Any) -> Result<()> {
-        Ok(())
-    }
-
-    fn handle(&self, _: &mut Context<'_>, msg: &Any) -> Result<Any> {
-        Err(unsupported(&msg.type_url))
-    }
 }
