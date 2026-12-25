@@ -14,5 +14,6 @@ workspace = true
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
+gaia-state.workspace = true
 gaia-verify.workspace = true
 hex.workspace = true

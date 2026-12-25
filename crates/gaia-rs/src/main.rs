@@ -1,5 +1,6 @@
 //! `gaia-rs`: follows the Cosmos Hub over RPC and verifies what it reads.
 
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, ensure};
@@ -51,6 +52,19 @@ enum Command {
     Stores {
         #[command(flatten)]
         trust: Trust,
+    },
+    /// Restore the state at the trusted height from a cosmos-sdk snapshot
+    /// (Gaia v29).
+    Restore {
+        #[command(flatten)]
+        trust: Trust,
+        /// Directory of an unpacked `gaiad snapshots dump` archive. It is not
+        /// trusted.
+        #[arg(long)]
+        snapshot: PathBuf,
+        /// Directory to create for the state.
+        #[arg(long)]
+        state: PathBuf,
     },
 }
 
@@ -123,9 +137,48 @@ fn stores(trust: &Trust) -> Result<()> {
     Ok(())
 }
 
+fn restore(trust: &Trust, snapshot: &Path, state: &Path) -> Result<()> {
+    let (rpc, mut follower) = trust.start()?;
+    // The next header commits to the state at the trusted height.
+    let next = follower.advance(&rpc, now())?;
+    let started = Instant::now();
+    let restored = gaia_state::restore(
+        snapshot,
+        trust.trust_height,
+        &next.app_hash,
+        &state::STORES_V29,
+        state,
+    )?;
+    println!("restored in {:.1?}", started.elapsed());
+
+    let started = Instant::now();
+    let store = gaia_state::open(state, &state::STORES_V29)?;
+    let commit = store.last_commit_id()?;
+    ensure!(commit == restored.commit, "the state reopens as {commit:?}");
+    println!("reopened in {:.1?}", started.elapsed());
+
+    for (name, nodes) in &restored.nodes {
+        println!("{name:<24} {nodes:>12} nodes");
+    }
+    for (name, codes) in &restored.codes {
+        println!("{name:<24} {:>12} codes", codes.len());
+    }
+    println!(
+        "state {} app hash {}",
+        commit.version,
+        hex::encode_upper(commit.hash)
+    );
+    Ok(())
+}
+
 fn main() -> Result<()> {
     match Cli::parse().command {
         Command::Follow { trust, blocks } => follow(&trust, blocks),
         Command::Stores { trust } => stores(&trust),
+        Command::Restore {
+            trust,
+            snapshot,
+            state,
+        } => restore(&trust, &snapshot, &state),
     }
 }
