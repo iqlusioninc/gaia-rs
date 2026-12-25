@@ -34,14 +34,16 @@ long range of blocks. This decides whether the later stages are worth doing.
    delegation that becomes tokenized shares and shares that become one again, and
    a withdrawal and transfers of such shares' rewards.
    The other listed messages, such as storing contract code, migrating
-   contracts and IBC timeouts, are not checked against mainnet's app hashes yet,
-   nor are transfers that are refunded or return a token to its chain.
+   contracts, IBC timeouts and editing validators, are not checked against
+   mainnet's app hashes yet, nor are transfers that are refunded or return a
+   token to its chain.
    Anything else stops the block:
    - CosmWasm beyond storing, instantiating, executing and migrating contracts
      and changing their admins: x/wasm's other messages, and the messages and
      queries of contracts that `wasm/messages.rs` and `wasm/query.rs` do not
      have.
    - `MsgUpdateParams` of `liquid`.
+   - Validators with a commission over 60%, which the shared x/staking rejects.
    - Light clients in CosmWasm beyond updating them: storing their code, creating
      clients, and verifying packets with them.
    - IBC handshakes, IBC v2, `MsgTimeoutOnClose`, ordered channels, memos that
