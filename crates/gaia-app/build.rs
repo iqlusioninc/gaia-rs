@@ -1,0 +1,19 @@
+//! Compiles the protobuf definitions of the messages that Gaia has and Celestia
+//! does not, for `celestia_proto::extension`.
+
+use std::error::Error;
+use std::path::Path;
+
+const FILES: [&str; 2] = ["cosmwasm/wasm/v1/tx.proto", "gaia/liquid/v1beta1/tx.proto"];
+
+fn main() -> Result<(), Box<dyn Error>> {
+    println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=proto");
+    let mut compiler = protox::Compiler::new(["proto"])?;
+    compiler.include_imports(true).open_files(FILES)?;
+    let out = std::env::var("OUT_DIR")?;
+    // This way, unlike with `file_descriptor_set`, options are kept.
+    let descriptors = compiler.encode_file_descriptor_set();
+    std::fs::write(Path::new(&out).join("messages.bin"), descriptors)?;
+    Ok(())
+}

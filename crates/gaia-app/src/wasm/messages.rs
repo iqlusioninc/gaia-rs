@@ -290,7 +290,7 @@ impl Router<'_> {
             return Err(errors::unknown_request("can't route message").into());
         }
         self.validate_basic(message)?;
-        let signers = tx::signers(message)?;
+        let signers = x_ante::txview::msg_signers(message)?;
         if signers.iter().any(|signer| signer != contract) {
             return Err(errors::unauthorized("contract doesn't have permission").into());
         }
@@ -410,7 +410,7 @@ fn coins(amounts: &[cosmwasm_std::Coin]) -> Result<Coins> {
 
 /// `RawContractMessage.ValidateBasic`: valid JSON, in which no object has a
 /// key twice.
-pub(crate) fn check_json(json: &[u8]) -> sdk::Result<()> {
+pub(super) fn check_json(json: &[u8]) -> sdk::Result<()> {
     const TWICE: &str = "duplicate object key";
 
     struct NoKeyTwice;

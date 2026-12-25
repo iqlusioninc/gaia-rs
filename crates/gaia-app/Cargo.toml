@@ -44,6 +44,9 @@ x-staking.workspace = true
 x-transfer.workspace = true
 x-upgrade.workspace = true
 
+[build-dependencies]
+protox.workspace = true
+
 [dev-dependencies]
 tempfile.workspace = true
 wat.workspace = true
