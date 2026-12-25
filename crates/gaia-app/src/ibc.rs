@@ -37,7 +37,7 @@ const TENDERMINT: &str = "07-tendermint";
 const ACKNOWLEDGED: &str = "acknowledge_packet";
 
 /// `ClientKeeper.Route`, for a client of the type `expected`.
-fn route_to(ctx: &mut Context<'_>, client_id: &str, expected: &str) -> Result<()> {
+pub(crate) fn route_to(ctx: &mut Context<'_>, client_id: &str, expected: &str) -> Result<()> {
     let client_type = client_id.rsplit_once('-').map_or("", |(name, _)| name);
     let params = client::get_params(ctx)?;
     if client_type != expected || !client::is_allowed_client(&params, client_type) {
@@ -69,7 +69,7 @@ fn active_client(ctx: &mut Context<'_>, client_id: &str) -> Result<()> {
     check_active(client_id, status)
 }
 
-fn check_active(client_id: &str, status: Status) -> Result<()> {
+pub(crate) fn check_active(client_id: &str, status: Status) -> Result<()> {
     if status == Status::Active {
         return Ok(());
     }
@@ -138,7 +138,7 @@ struct Config {
 }
 
 /// `Config.IsAllowedRelayer`: a client can have a list of who may update it.
-fn check_relayer(ctx: &mut Context<'_>, id: &str, signer: &str) -> Result<()> {
+pub(crate) fn check_relayer(ctx: &mut Context<'_>, id: &str, signer: &str) -> Result<()> {
     let key = [host::client_store_prefix(id).as_bytes(), b"config"].concat();
     let config = ctx.get(STORE, &key)?.unwrap_or_default();
     let config = Config::decode(config.as_slice()).map_err(|e| go_panic(e.to_string()))?;

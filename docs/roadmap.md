@@ -35,8 +35,8 @@ long range of blocks. This decides whether the later stages are worth doing.
    gives to another admin, governance votes, a delegation that becomes tokenized
    shares and shares that become one again, and a withdrawal and transfers of
    such shares' rewards.
-   The other listed messages, such as migrating contracts, IBC timeouts and
-   editing validators, are not checked against mainnet's app hashes yet, nor are
+   The other listed messages, such as migrating contracts, IBC timeouts (of
+   both versions) and editing validators, are not checked against mainnet's app hashes yet, nor are
    transfers that are refunded or return a token to its chain, packets that
    contracts send or acknowledge later, coins that they burn, and tokenfactory's
    JSON messages other than minting and burning.
@@ -47,11 +47,12 @@ long range of blocks. This decides whether the later stages are worth doing.
      have.
    - `MsgUpdateParams` of `liquid`.
    - Validators with a commission over 60%, which the shared x/staking rejects.
-   - Light clients in CosmWasm beyond updating them: storing their code, creating
-     clients, and verifying packets with them.
-   - IBC handshakes (also of contracts), IBC v2, `MsgTimeoutOnClose`, ordered
-     channels, memos that call a contract, and invalid memos to forward a
-     packet.
+   - Light clients in CosmWasm beyond updating them and proving with them that a
+     packet was not received: storing their code, creating clients, and
+     verifying other packets.
+   - IBC v2 other than timeouts of transfers sent through such a light client.
+   - IBC handshakes (also of contracts), `MsgTimeoutOnClose`, ordered channels,
+     memos that call a contract, and invalid memos to forward a packet.
    - The messages of `ratelimit`, and `MsgUpdateParams` of `tokenfactory`.
 
 | Modules | Starting point |

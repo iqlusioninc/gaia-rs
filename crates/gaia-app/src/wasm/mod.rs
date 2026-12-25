@@ -624,4 +624,4 @@ fn instance(ctx: &mut Context<'_>, contract: &[u8]) -> Result<(ContractInfo, Cod
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
