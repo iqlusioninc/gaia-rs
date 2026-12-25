@@ -26,15 +26,20 @@ long range of blocks. This decides whether the later stages are worth doing.
    occurs in them, so those paths are not checked against mainnet yet.
 3. Execute transactions, one module at a time. **Started** (`gaia-app`): the
    ante and post handlers, and the messages listed in `router.rs`. Blocks
-   34394008 to 34394012 give mainnet's app hashes, gas, results and events.
-   Their six transactions send, delegate, withdraw rewards, use authz and a fee
-   grant, update IBC clients and receive a transfer. The other listed messages
-   are not checked against mainnet yet. Anything else stops the block:
-   - CosmWasm, which block 34394013 is the first to need.
+   34394008 to 34394039 give mainnet's app hashes, gas, results and events.
+   Among their transactions are sends, delegations, reward withdrawals, authz,
+   a fee grant, IBC client updates, a received transfer and three contract
+   calls. The other listed messages are not checked against mainnet yet.
+   Anything else stops the block:
+   - The messages of `liquid`, which block 34394040 is the first to need.
+   - CosmWasm beyond executing contracts: storing, instantiating and migrating
+     them, and the messages and queries that `wasm/messages.rs` and
+     `wasm/query.rs` do not have, such as minting tokenfactory tokens and gRPC
+     queries.
    - IBC transfers sent, acknowledgements, timeouts, handshakes, IBC v2, and
      memos that forward a packet or call a contract.
    - Governance votes, which Gaia allows only with a minimum stake.
-   - The messages of `liquid`, `tokenfactory` and `ratelimit`.
+   - The messages of `tokenfactory` and `ratelimit`.
 
 | Modules | Starting point |
 |---|---|
@@ -42,7 +47,7 @@ long range of blocks. This decides whether the later stages are worth doing.
 | ibc, transfer, icahost, packet forwarding | celestia-rs, which ports ibc-go v8. Needs v10 |
 | icacontroller, ratelimit, 08-wasm | New |
 | feemarket, liquid, tokenfactory, Gaia's own ante, gov and bank changes | New |
-| wasm | New. The CosmWasm VM is already Rust; wasmd's gas accounting and keeper must match Go exactly |
+| wasm | New, around the CosmWasm VM, which is already Rust. wasmd's gas accounting and keeper must match Go exactly |
 
 ## 3. Full node, then validator
 

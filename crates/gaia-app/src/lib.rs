@@ -17,6 +17,8 @@ mod ratelimit;
 mod router;
 mod transfer;
 mod tx;
+mod txdoc;
+mod wasm;
 
 use std::cell::RefCell;
 use std::path::Path;
@@ -75,13 +77,14 @@ pub struct Executed {
 #[derive(Debug)]
 pub struct App {
     stores: MultiStore,
+    contracts: wasm::Contracts,
     /// Time of the block that was executed but not committed.
     uncommitted: Option<Timestamp>,
 }
 
 impl App {
     /// Opens the state in `dir` (see [`gaia_state::restore`]) with its
-    /// IAVL `stores`.
+    /// IAVL `stores` and the contracts' code.
     pub fn open(dir: &Path, stores: &[&str]) -> Result<Self> {
         use_cosmos_addresses()?;
         install_staking_hooks();
@@ -93,6 +96,7 @@ impl App {
         ms.load_latest_version()?;
         Ok(Self {
             stores: ms,
+            contracts: wasm::Contracts::new(dir.join("wasm")),
             uncommitted: None,
         })
     }
@@ -155,12 +159,13 @@ impl App {
         let mut block_gas = tx::BlockGas::new(max_gas);
         let mut tx_results = vec![];
         for tx in &block.txs {
-            tx_results.push(tx::run(ctx, tx, &mut block_gas));
+            tx_results.push(tx::run(ctx, &self.contracts, tx, &mut block_gas));
             check_supported()?;
         }
 
         // `orderEndBlockers`, without the modules that have no end blocker.
-        x_gov::end_block(ctx, &router::Router).map_err(|e| in_module("gov", e))?;
+        let router = router::Router::new(&self.contracts, None);
+        x_gov::end_block(ctx, &router).map_err(|e| in_module("gov", e))?;
         let validator_updates = x_staking::end_block(ctx).map_err(|e| in_module("staking", e))?;
         x_feegrant::end_block(ctx).map_err(|e| in_module("feegrant", e))?;
         feemarket::end_block(ctx).map_err(|e| in_module("feemarket", e))?;

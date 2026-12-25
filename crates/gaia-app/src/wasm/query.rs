@@ -1,0 +1,194 @@
+//! The queries that contracts make.
+
+use cosmwasm_std::{
+    BankQuery, Binary, ContractResult, QueryRequest, SystemError, SystemResult, WasmQuery,
+};
+use cosmwasm_vm::BackendError;
+use kvstore::GasMeter;
+use kvstore::unwind::{self, Unwind};
+use sdk::Context;
+use sdk::error::sdk as errors;
+use serde::Serialize;
+use serde_json::Value;
+
+use super::{
+    Failure, FailureKind, GAS_MULTIPLIER, JsonCoin, Result, STORE, charge, check_json,
+    distribution, get_code, get_contract, go_json, instance, is_pinned, messages,
+    settle_out_of_gas, setup_cost, staking, storage_prefix, wasm_error,
+};
+use crate::router::Router;
+use crate::unsupported;
+
+const MAX_QUERY_DEPTH: u32 = 10;
+
+#[derive(Serialize)]
+struct Amount<T> {
+    amount: T,
+}
+
+#[derive(Serialize)]
+struct ContractInfoResponse {
+    code_id: u64,
+    creator: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    admin: String,
+    pinned: bool,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    ibc_port: String,
+}
+
+#[derive(Serialize)]
+struct CodeInfoResponse {
+    code_id: u64,
+    creator: String,
+    checksum: String,
+}
+
+impl Router<'_> {
+    /// `QueryHandler.Query`. An error is a panic in Go.
+    pub(super) fn query(
+        self,
+        ctx: &mut Context<'_>,
+        request: &[u8],
+        gas_limit: u64,
+    ) -> core::result::Result<SystemResult<ContractResult<Binary>>, BackendError> {
+        let request: QueryRequest<Value> = serde_json::from_slice(request).map_err(|e| {
+            BackendError::user_err(unsupported(&format!("a contract's query ({e})")).log)
+        })?;
+
+        let limit = GasMeter::new(gas_limit / GAS_MULTIPLIER);
+        let outer = std::mem::replace(&mut ctx.gas, limit);
+        let events = ctx.events.take();
+        let depth = ctx.multistore().depth();
+        ctx.branch();
+        let (result, unwound) = unwind::scope(|| self.answer(ctx, request));
+        while ctx.multistore().depth() > depth {
+            ctx.multistore().discard_branch();
+        }
+        ctx.events.take();
+        ctx.events.emit_all(events);
+        if unwound == Some(Unwind::OutOfGas) {
+            settle_out_of_gas(&mut ctx.gas);
+        }
+        let used = std::mem::replace(&mut ctx.gas, outer).consumed();
+        charge(ctx, used, "contract sub-query").map_err(|_| BackendError::out_of_gas())?;
+
+        match unwound {
+            Some(Unwind::OutOfGas) => Err(BackendError::out_of_gas()),
+            Some(Unwind::Panic(_)) => Err(BackendError::foreign_panic()),
+            None => Ok(match result {
+                Ok(answer) => SystemResult::Ok(ContractResult::Ok(answer.into())),
+                Err(Failure {
+                    kind: FailureKind::System(error),
+                    ..
+                }) => SystemResult::Err(error),
+                Err(failure) => SystemResult::Ok(ContractResult::Err(failure.into_text())),
+            }),
+        }
+    }
+
+    /// `QueryPlugins.HandleQuery`, with Gaia's plugins.
+    fn answer(self, ctx: &mut Context<'_>, request: QueryRequest<Value>) -> Result<Vec<u8>> {
+        match request {
+            QueryRequest::Bank(BankQuery::Balance { address, denom }) => {
+                let address = parse_address(&address)?;
+                let coin = x_bank::get_balance(ctx, &address, &denom)?;
+                go_json(&Amount {
+                    amount: JsonCoin::from(&coin),
+                })
+            }
+            #[expect(deprecated, reason = "older contracts use it")]
+            QueryRequest::Bank(BankQuery::AllBalances { address }) => {
+                let address = parse_address(&address)?;
+                let coins = x_bank::get_all_balances(ctx, &address)?;
+                go_json(&Amount {
+                    amount: coins.iter().map(JsonCoin::from).collect::<Vec<_>>(),
+                })
+            }
+            QueryRequest::Bank(BankQuery::Supply { denom }) => {
+                let coin = x_bank::get_supply(ctx, &denom)?;
+                go_json(&Amount {
+                    amount: JsonCoin::from(&coin),
+                })
+            }
+            QueryRequest::Distribution(query) => distribution::answer(ctx, query),
+            QueryRequest::Staking(query) => staking::answer(ctx, query),
+            QueryRequest::Wasm(WasmQuery::Smart { contract_addr, msg }) => {
+                let contract = parse_address(&contract_addr)?;
+                check_json(&msg).map_err(|e| e.wrap("json msg"))?;
+                self.query_smart(ctx, &contract, &msg)
+            }
+            QueryRequest::Wasm(WasmQuery::Raw { contract_addr, key }) => {
+                let contract = parse_address(&contract_addr)?;
+                let key = [&storage_prefix(&contract), key.as_slice()].concat();
+                Ok(ctx.get(STORE, &key)?.unwrap_or_default())
+            }
+            QueryRequest::Wasm(WasmQuery::ContractInfo { contract_addr }) => {
+                let contract = parse_address(&contract_addr)?;
+                let info = get_contract(ctx, &contract)?;
+                go_json(&ContractInfoResponse {
+                    code_id: info.code_id,
+                    creator: info.creator,
+                    admin: info.admin,
+                    pinned: is_pinned(ctx, info.code_id)?,
+                    ibc_port: info.ibc_port_id,
+                })
+            }
+            QueryRequest::Wasm(WasmQuery::CodeInfo { code_id: 0 }) => {
+                Err(wasm_error(12, "code id").into())
+            }
+            QueryRequest::Wasm(WasmQuery::CodeInfo { code_id }) => {
+                let info = get_code(ctx, code_id)?;
+                go_json(&CodeInfoResponse {
+                    code_id,
+                    creator: info.creator,
+                    checksum: hex::encode(info.code_hash),
+                })
+            }
+            #[expect(deprecated, reason = "older contracts use it")]
+            QueryRequest::Stargate { .. } => {
+                let kind = "Stargate queries are disabled on this chain".into();
+                Err(Failure {
+                    error: sdk::error::internal(format!("unsupported request: {kind}")),
+                    kind: FailureKind::System(SystemError::UnsupportedRequest { kind }),
+                })
+            }
+            request => {
+                let request = serde_json::to_value(request).unwrap_or_default();
+                Err(unsupported(&format!(
+                    "a contract's query of the kind {}",
+                    messages::kind(&request)
+                ))
+                .into())
+            }
+        }
+    }
+
+    /// `Keeper.QuerySmart`.
+    fn query_smart(self, ctx: &mut Context<'_>, contract: &[u8], msg: &[u8]) -> Result<Vec<u8>> {
+        if self.query_depth >= MAX_QUERY_DEPTH {
+            return Err(wasm_error(27, "").into());
+        }
+        let router = Router {
+            query_depth: self.query_depth + 1,
+            ..self
+        };
+        let (info, code) = instance(ctx, contract)?;
+        let cost = setup_cost(ctx, info.code_id)?;
+        charge(ctx, cost, "Loading CosmWasm module: query")?;
+        let env = router.env(ctx, contract)?;
+        let answer = router.run(ctx, contract, &code, |vm| {
+            cosmwasm_vm::call_query_raw(vm, &env, msg)
+        })?;
+        let answer: ContractResult<Binary> = serde_json::from_slice(&answer)
+            .map_err(|e| unsupported(&format!("a contract's answer ({e})")))?;
+        match answer {
+            ContractResult::Ok(answer) => Ok(answer.to_vec()),
+            ContractResult::Err(error) => Err(Failure::deterministic(wasm_error(9, &error))),
+        }
+    }
+}
+
+pub(super) fn parse_address(text: &str) -> Result<Vec<u8>> {
+    sdk::address::acc_from_bech32(text).map_err(|_| errors::invalid_address(text).into())
+}

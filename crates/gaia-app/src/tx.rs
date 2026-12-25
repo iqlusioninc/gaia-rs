@@ -5,14 +5,15 @@ use celestia_proto::Any;
 use celestia_proto::cosmos::base::abci::v1beta1::TxMsgData;
 use kvstore::GasMeter;
 use kvstore::unwind::{self, Unwind};
-use prost::Message;
+use prost::{Message, Name};
 use sdk::error::sdk as errors;
 use sdk::router::MsgRouter;
-use sdk::tx::Tx;
 use sdk::{Context, Result, SdkError};
 use x_ante::{Fail, StoreDeps, basic, setup, sigverify, txview};
 
-use crate::router::Router;
+use crate::router::{Router, decode};
+use crate::txdoc::{self, Decoded};
+use crate::wasm::{self, Contracts, MsgExecuteContract};
 use crate::{feemarket, unsupported};
 
 /// Module accounts that Gaia and the shared modules disagree about: only one
@@ -28,6 +29,20 @@ const DISPUTED_ACCOUNTS: [&str; 9] = [
     "forwarding",
     "fibre",
 ];
+
+/// The disputed account whose address is in `bytes`, if any.
+pub(crate) fn names_disputed_account(bytes: &[u8]) -> Result<Option<&'static str>> {
+    for name in DISPUTED_ACCOUNTS {
+        let address = x_auth::bech32(&x_auth::module_address(name))?;
+        if bytes
+            .windows(address.len())
+            .any(|part| part.eq_ignore_ascii_case(address.as_bytes()))
+        {
+            return Ok(Some(name));
+        }
+    }
+    Ok(None)
+}
 
 pub(crate) fn is_disputed(address: &[u8]) -> bool {
     let mut names = DISPUTED_ACCOUNTS.iter();
@@ -69,9 +84,8 @@ fn catch<T>(
 ) -> (Result<T>, bool) {
     match unwind::scope(|| f(ctx)) {
         (_, Some(Unwind::OutOfGas)) => {
-            let (location, used) = ctx.gas.first_out_of_gas().unwrap_or_default();
             let wanted = ctx.gas.limit().unwrap_or(0);
-            ctx.gas.rewind_to_first_out_of_gas();
+            let (location, used) = wasm::settle_out_of_gas(&mut ctx.gas);
             let error = errors::out_of_gas(format!(
                 "out of gas in location: {location}; gasWanted: {wanted}, gasUsed: {used}"
             ));
@@ -86,7 +100,12 @@ fn catch<T>(
 }
 
 /// `runTx` when executing a block.
-pub(crate) fn run(ctx: &mut Context<'_>, tx: &[u8], block_gas: &mut BlockGas) -> ExecTxResult {
+pub(crate) fn run(
+    ctx: &mut Context<'_>,
+    contracts: &Contracts,
+    tx: &[u8],
+    block_gas: &mut BlockGas,
+) -> ExecTxResult {
     if block_gas.is_out_of_gas() {
         return failure(
             &errors::out_of_gas("no block gas left to run tx"),
@@ -100,7 +119,7 @@ pub(crate) fn run(ctx: &mut Context<'_>, tx: &[u8], block_gas: &mut BlockGas) ->
     ctx.events.take();
     let mut wanted = 0;
     let mut ante_events = vec![];
-    let result = run_phases(ctx, tx, block_gas, &mut wanted, &mut ante_events);
+    let result = run_phases(ctx, contracts, tx, block_gas, &mut wanted, &mut ante_events);
     let used = ctx.gas.consumed();
     ctx.gas = GasMeter::infinite();
     ctx.tx_bytes.clear();
@@ -133,16 +152,18 @@ fn failure(error: &SdkError, wanted: u64, used: u64, events: Vec<Event>) -> Exec
 /// also by a transaction that fails.
 fn run_phases(
     ctx: &mut Context<'_>,
+    contracts: &Contracts,
     tx: &[u8],
     block_gas: &mut BlockGas,
     wanted: &mut u64,
     ante_events: &mut Vec<Event>,
 ) -> Result<(Vec<u8>, Vec<Event>)> {
-    let prepared = prepare(ctx, tx).and_then(|tx| {
-        *wanted = run_ante(ctx, &tx, ante_events)?;
-        Ok(tx)
+    let prepared = prepare(ctx, contracts, tx).and_then(|tx| {
+        let (limit, index) = run_ante(ctx, &tx, ante_events)?;
+        *wanted = limit;
+        Ok((tx, index))
     });
-    let tx = match prepared {
+    let (tx, index) = match prepared {
         Ok(tx) => tx,
         Err((error, limit)) => {
             *wanted = limit;
@@ -153,11 +174,13 @@ fn run_phases(
 
     let depth = ctx.multistore().depth();
     let branch = ctx.branch();
-    let (messages, returned) = catch(ctx, |ctx| run_messages(ctx, &tx));
+    let (messages, returned) = catch(ctx, |ctx| {
+        run_messages(ctx, Router::new(contracts, Some(index)), &tx.messages)
+    });
     ctx.events.take();
     let result = if returned {
         // The post handler also runs after a message that failed.
-        let (paid, _) = catch(ctx, |ctx| feemarket::pay_fee(ctx, &tx));
+        let (paid, _) = catch(ctx, |ctx| feemarket::pay_fee(ctx, &tx.tx));
         match (messages, paid) {
             (Ok((data, mut events)), Ok(())) => {
                 events.append(&mut ctx.events.take());
@@ -194,48 +217,44 @@ fn run_phases(
 const OUT_OF_GAS: u32 = 11;
 
 /// Decodes a transaction and checks its messages.
-fn prepare(ctx: &mut Context<'_>, tx: &[u8]) -> core::result::Result<Tx, (SdkError, u64)> {
+fn prepare(
+    ctx: &mut Context<'_>,
+    contracts: &Contracts,
+    tx: &[u8],
+) -> core::result::Result<Decoded, (SdkError, u64)> {
     let no_gas = |error| (error, 0);
     // getContextForTx, with the infinite meter that a failure below reports.
     x_consensus::get_params(ctx).map_err(no_gas)?;
-    for name in DISPUTED_ACCOUNTS {
-        let address = x_auth::bech32(&x_auth::module_address(name)).map_err(no_gas)?;
-        if tx
-            .windows(address.len())
-            .any(|part| part.eq_ignore_ascii_case(address.as_bytes()))
-        {
-            return Err(no_gas(unsupported(&format!(
-                "a transaction that names {name}"
-            ))));
-        }
+    if let Some(name) = names_disputed_account(tx).map_err(no_gas)? {
+        return Err(no_gas(unsupported(&format!(
+            "a transaction that names {name}"
+        ))));
     }
-    // The decoder knows Celestia's messages, not Gaia's, so an error may not
-    // be the transaction's.
-    let tx = txdecode::default_tx_decode(tx)
-        .map_err(|e| no_gas(unsupported(&format!("a transaction ({})", e.log))))?;
-    if tx.msgs().is_empty() {
+    let tx = txdoc::decode(tx).map_err(no_gas)?;
+    if tx.messages.is_empty() {
         return Err(no_gas(errors::invalid_request(
             "must contain at least one message",
         )));
     }
-    for msg in tx.msgs() {
-        Router.validate_basic(msg).map_err(no_gas)?;
+    let router = Router::new(contracts, None);
+    for msg in &tx.messages {
+        router.validate_basic(msg).map_err(no_gas)?;
     }
-    for msg in tx.msgs() {
-        if !Router.has_handler(&msg.type_url) {
+    for msg in &tx.messages {
+        if !router.has_handler(&msg.type_url) {
             return Err(no_gas(errors::unknown_request("no message handler found")));
         }
     }
     Ok(tx)
 }
 
-/// Runs the ante handler on a branch, and returns the gas limit. After an
-/// error, `ctx.gas` is the meter that Go reports.
+/// Runs the ante handler on a branch, and returns the gas limit and the
+/// transaction's index. After an error, `ctx.gas` is the meter that Go reports.
 fn run_ante(
     ctx: &mut Context<'_>,
-    tx: &Tx,
+    tx: &Decoded,
     events: &mut Vec<Event>,
-) -> core::result::Result<u64, (SdkError, u64)> {
+) -> core::result::Result<(u64, u32), (SdkError, u64)> {
     let outer_gas = ctx.gas.clone();
     let branch = ctx.branch();
     let mut failed = None;
@@ -250,10 +269,10 @@ fn run_ante(
         })
     });
     match result {
-        Ok(()) => {
+        Ok(index) => {
             ctx.write(branch);
             *events = ctx.events.take();
-            Ok(ctx.gas.limit().unwrap_or(u64::MAX))
+            Ok((ctx.gas.limit().unwrap_or(u64::MAX), index))
         }
         Err(error) => {
             ctx.discard(branch);
@@ -274,11 +293,12 @@ fn run_ante(
 }
 
 /// `NewAnteHandler`, in order. Decorators that only act on simulations or in
-/// the mempool are not here.
-fn ante(ctx: &mut Context<'_>, tx: &Tx) -> x_ante::R<()> {
+/// the mempool are not here. Returns the transaction's index.
+fn ante(ctx: &mut Context<'_>, decoded: &Decoded) -> x_ante::R<u32> {
+    let tx = &decoded.tx;
     let deps = &StoreDeps::new(None);
     setup::set_up_context(ctx, tx, false)?;
-    count_tx(ctx)?;
+    let index = count_tx(ctx)?;
     basic::extension_options(tx)?;
     basic::validate_basic(ctx, tx)?;
     basic::timeout_height(ctx, tx)?;
@@ -301,13 +321,14 @@ fn ante(ctx: &mut Context<'_>, tx: &Tx) -> x_ante::R<()> {
         return Err(unsupported("an ed25519 signature").into());
     }
     sigverify::sig_gas_consume(ctx, tx, false)?;
-    sigverify::sig_verification(ctx, tx, false, deps)?;
+    txdoc::verify_signatures(ctx, decoded, deps)?;
     sigverify::increment_sequence(ctx, tx)?;
-    Ok(feemarket::escrow_fee(ctx, tx)?)
+    feemarket::escrow_fee(ctx, tx)?;
+    Ok(index)
 }
 
 /// wasmd's `CountTXDecorator`: numbers the transactions of a block.
-fn count_tx(ctx: &mut Context<'_>) -> Result<()> {
+fn count_tx(ctx: &mut Context<'_>) -> Result<u32> {
     const STORE: &str = "wasm";
     const KEY: &[u8] = &[8];
     let height = ctx.height().to_be_bytes();
@@ -319,16 +340,21 @@ fn count_tx(ctx: &mut Context<'_>) -> Result<()> {
         })
         .unwrap_or(0);
     let next = count.wrapping_add(1).to_be_bytes();
-    ctx.set(STORE, KEY.to_vec(), [&height[..], &next].concat())
+    ctx.set(STORE, KEY.to_vec(), [&height[..], &next].concat())?;
+    Ok(count)
 }
 
 /// `runMsgs`: the response data and the events.
-fn run_messages(ctx: &mut Context<'_>, tx: &Tx) -> Result<(Vec<u8>, Vec<Event>)> {
+fn run_messages(
+    ctx: &mut Context<'_>,
+    router: Router<'_>,
+    messages: &[Any],
+) -> Result<(Vec<u8>, Vec<Event>)> {
     let mut events = vec![];
     let mut responses = vec![];
-    for (i, msg) in tx.gogo_msgs().iter().enumerate() {
+    for (i, msg) in messages.iter().enumerate() {
         ctx.events.take();
-        let response = Router
+        let response = router
             .handle(ctx, msg)
             .map_err(|e| e.wrap(format!("failed to execute message; message index: {i}")))?;
         let from_handler = ctx.events.take();
@@ -349,10 +375,19 @@ fn run_messages(ctx: &mut Context<'_>, tx: &Tx) -> Result<(Vec<u8>, Vec<Event>)>
     Ok((data.encode_to_vec(), events))
 }
 
+/// The accounts that have to sign a message.
+pub(crate) fn signers(msg: &Any) -> Result<Vec<Vec<u8>>> {
+    if msg.type_url == MsgExecuteContract::type_url() {
+        let msg: MsgExecuteContract = decode(msg)?;
+        return Ok(vec![sdk::address::acc_from_bech32(&msg.sender)?]);
+    }
+    txview::msg_signers(msg)
+}
+
 /// `createEvents`.
 fn message_event(msg: &Any, from_handler: &[Event]) -> Result<Event> {
     let mut attributes = vec![attribute("action", &msg.type_url)];
-    if let Some(sender) = txview::msg_signers(msg)?.first() {
+    if let Some(sender) = signers(msg)?.first() {
         attributes.push(attribute("sender", &x_auth::bech32(sender)?));
     }
     let names_module = from_handler

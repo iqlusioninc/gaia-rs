@@ -14,6 +14,8 @@ workspace = true
 [dependencies]
 celestia-core-proto.workspace = true
 celestia-proto.workspace = true
+cosmwasm-std.workspace = true
+cosmwasm-vm.workspace = true
 gaia-state.workspace = true
 hex.workspace = true
 kvstore.workspace = true
@@ -23,9 +25,11 @@ prost.workspace = true
 prost-types.workspace = true
 protobuf-wkt.workspace = true
 sdk.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 txdecode.workspace = true
+wasmer.workspace = true
 x-ante.workspace = true
 x-auth.workspace = true
 x-authz.workspace = true
@@ -39,3 +43,7 @@ x-slashing.workspace = true
 x-staking.workspace = true
 x-transfer.workspace = true
 x-upgrade.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+wat.workspace = true
