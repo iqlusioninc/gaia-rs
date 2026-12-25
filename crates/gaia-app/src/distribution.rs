@@ -1,10 +1,12 @@
-//! cosmos-sdk v0.53.9 `x/distribution`: withdrawing rewards.
+//! cosmos-sdk v0.53.9 `x/distribution`: withdrawing rewards, and to where.
 //!
 //! The shared module ports Celestia's fork, which holds back the rewards that
-//! a change of a delegation withdraws. The Cosmos SDK pays them at once.
+//! a change of a delegation withdraws. The Cosmos SDK pays them at once. The
+//! fork also refuses a withdraw address for vesting accounts.
 
 use celestia_proto::cosmos::distribution::v1beta1::{
-    MsgWithdrawDelegatorReward, MsgWithdrawDelegatorRewardResponse, MsgWithdrawValidatorCommission,
+    MsgSetWithdrawAddress, MsgSetWithdrawAddressResponse, MsgWithdrawDelegatorReward,
+    MsgWithdrawDelegatorRewardResponse, MsgWithdrawValidatorCommission,
     MsgWithdrawValidatorCommissionResponse,
 };
 use math::{Int, LegacyDec};
@@ -119,6 +121,18 @@ pub(crate) fn withdraw_delegation_rewards(
     Ok(paid)
 }
 
+pub(crate) fn set_withdraw_address(
+    ctx: &mut Context<'_>,
+    msg: &MsgSetWithdrawAddress,
+) -> Result<MsgSetWithdrawAddressResponse> {
+    let delegator = sdk::address::acc_codec_to_bytes(&msg.delegator_address)
+        .map_err(|e| invalid_address("delegator", &e))?;
+    let to = sdk::address::acc_codec_to_bytes(&msg.withdraw_address)
+        .map_err(|e| invalid_address("withdraw", &e))?;
+    keeper::set_withdraw_addr(ctx, &delegator, &to)?;
+    Ok(MsgSetWithdrawAddressResponse {})
+}
+
 pub(crate) fn withdraw_validator_commission(
     ctx: &mut Context<'_>,
     msg: &MsgWithdrawValidatorCommission,
@@ -214,5 +228,49 @@ impl StakingHooks for Hooks {
         fraction: &LegacyDec,
     ) -> Result<()> {
         x_distribution::Hooks.before_validator_slashed(ctx, validator, fraction)
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "tests fail by panicking")]
+mod tests {
+    use sdk::store::{Kind, MultiStore};
+    use sdk::{ExecMode, Header};
+    use x_auth::Account;
+
+    use super::*;
+
+    #[test]
+    fn vesting_accounts_can_set_a_withdraw_address() {
+        const OWNER: [u8; 20] = [1; 20];
+        crate::configure_shared_crates().unwrap();
+        sdk::version::set_app_version(12);
+        let mut stores = MultiStore::new();
+        for store in [x_auth::STORE_KEY, STORE_KEY] {
+            stores.mount(store, Kind::Iavl).unwrap();
+        }
+        let ctx = &mut Context::new(&mut stores, Header::default(), ExecMode::Finalize);
+        let params = store::Params {
+            community_tax: LegacyDec::zero(),
+            base_proposer_reward: None,
+            bonus_proposer_reward: None,
+            withdraw_addr_enabled: true,
+        };
+        store::set_params(ctx, &params).unwrap();
+        let mut account = Account::DelayedVesting(Default::default());
+        if let Account::DelayedVesting(vesting) = &mut account {
+            let base = vesting.base_vesting_account.get_or_insert_default();
+            base.base_account.get_or_insert_default().address = x_auth::bech32(&OWNER).unwrap();
+        }
+        x_auth::set_account(ctx, &account).unwrap();
+
+        let msg = MsgSetWithdrawAddress {
+            delegator_address: x_auth::bech32(&OWNER).unwrap(),
+            withdraw_address: x_auth::bech32(&[2; 20]).unwrap(),
+        };
+        // The shared handler does not allow it.
+        x_distribution::handle_set_withdraw_address(ctx, &msg).unwrap_err();
+        set_withdraw_address(ctx, &msg).unwrap();
+        assert_eq!(store::get_withdraw_addr(ctx, &OWNER).unwrap(), [2; 20]);
     }
 }
