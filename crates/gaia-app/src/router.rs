@@ -94,6 +94,7 @@ routes! {
     tokenfactory::MsgMint => tokenfactory::handle_mint,
     tokenfactory::MsgBurn => tokenfactory::handle_burn,
     tokenfactory::MsgCreateDenom => tokenfactory::handle_create_denom,
+    tokenfactory::MsgForceTransfer => tokenfactory::handle_force_transfer,
     tokenfactory::MsgChangeAdmin => tokenfactory::handle_change_admin,
     tokenfactory::MsgSetDenomMetadata => tokenfactory::handle_set_denom_metadata,
 }
@@ -152,6 +153,9 @@ impl MsgRouter for Router<'_> {
         }
         if msg.type_url == tokenfactory::MsgCreateDenom::type_url() {
             return tokenfactory::validate_create_denom(&decode(msg)?).map(|_| ());
+        }
+        if msg.type_url == tokenfactory::MsgForceTransfer::type_url() {
+            return tokenfactory::validate_force_transfer(&decode(msg)?);
         }
         if msg.type_url == tokenfactory::MsgChangeAdmin::type_url() {
             return tokenfactory::validate_change_admin(&decode(msg)?);

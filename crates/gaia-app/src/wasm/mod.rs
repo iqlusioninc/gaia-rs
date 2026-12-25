@@ -191,6 +191,7 @@ fn wasm_error(code: u32, log: &str) -> SdkError {
         14 => "invalid",
         15 => "duplicate",
         17 => "unsupported for this contract",
+        20 => "unknown message from the contract",
         21 => "invalid event",
         22 => "no such contract",
         27 => "max query stack size exceeded",

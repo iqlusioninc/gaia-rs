@@ -1,8 +1,7 @@
 //! wasmd's `IBCHandler`: the IBC packets of contracts, each of which has a
 //! port of its own.
 //!
-//! Channels cannot be opened or closed yet, and a contract has to acknowledge
-//! a packet when it receives it.
+//! Channels cannot be opened or closed yet.
 
 use celestia_proto::ibc::core::channel::v1::Packet;
 use cosmwasm_std::{
@@ -12,10 +11,13 @@ use sdk::error::go_panic;
 use sdk::event::event;
 use x_ibc::router::Acknowledgement;
 
+use super::messages::Answer;
 use super::*;
 use crate::ibc;
 
 const PORT_PREFIX: &str = "wasm.";
+/// `AsyncAckKeyPrefix`: the packets that contracts will acknowledge later.
+const PENDING_KEY: u8 = 0x11;
 
 /// Whether the port is one of a contract.
 pub(crate) fn has_port(port: &str) -> bool {
@@ -111,9 +113,23 @@ pub(super) struct MsgIBCSendResponse {
     sequence: u64,
 }
 
-impl prost::Name for MsgIBCSendResponse {
-    const PACKAGE: &'static str = "cosmwasm.wasm.v1";
-    const NAME: &'static str = "MsgIBCSendResponse";
+#[derive(Clone, PartialEq, Message)]
+pub(super) struct MsgIBCWriteAcknowledgementResponse {}
+
+name!(MsgIBCSendResponse, MsgIBCWriteAcknowledgementResponse);
+
+/// The port and `GetAsyncPacketKey`.
+fn pending_key(port: &str, channel: &str, sequence: u64) -> Vec<u8> {
+    [
+        &[PENDING_KEY],
+        port.as_bytes(),
+        &u32::try_from(channel.len())
+            .unwrap_or(u32::MAX)
+            .to_be_bytes(),
+        channel.as_bytes(),
+        &sequence.to_be_bytes(),
+    ]
+    .concat()
 }
 
 fn basic(answer: IbcBasicResponse<Value>) -> Response<Value> {
@@ -125,13 +141,13 @@ fn basic(answer: IbcBasicResponse<Value>) -> Response<Value> {
 }
 
 impl Router<'_> {
-    /// `OnRecvPacket` of the handler.
+    /// `OnRecvPacket` of the handler. `None` if the acknowledgement comes later.
     pub(crate) fn receive_packet(
         self,
         ctx: &mut Context<'_>,
         packet: &Packet,
         relayer: &str,
-    ) -> sdk::Result<Acknowledgement> {
+    ) -> sdk::Result<Option<Acknowledgement>> {
         let contract = contract_of(&packet.destination_port).map_err(|e| e.error)?;
         let before = ctx.events.take();
         let result = self.receive(ctx, &contract, packet, relayer);
@@ -147,16 +163,17 @@ impl Router<'_> {
             Err(Failure { error, .. }) => {
                 attributes.push(("success", "false".to_owned()));
                 attributes.push(("error", error.log.clone()));
-                Acknowledgement::error_string(&format!(
+                Some(Acknowledgement::error_string(&format!(
                     "ABCI error: {}/{}: error handling packet: see events for details",
                     error.codespace, error.code
-                ))
+                )))
             }
             Ok(ack) => {
-                if ack.success {
+                let success = ack.as_ref().is_none_or(|ack| ack.success);
+                if success {
                     ctx.events.emit_all(events);
                 }
-                attributes.push(("success", ack.success.to_string()));
+                attributes.push(("success", success.to_string()));
                 ack
             }
         };
@@ -171,7 +188,7 @@ impl Router<'_> {
         contract: &[u8],
         packet: &Packet,
         relayer: &str,
-    ) -> Result<Acknowledgement> {
+    ) -> Result<Option<Acknowledgement>> {
         let (info, code) = instance(ctx, contract)?;
         let cost = setup_cost(ctx, info.code_id)?;
         charge(ctx, cost, "Loading CosmWasm module: ibc-recv-packet")?;
@@ -187,7 +204,7 @@ impl Router<'_> {
         let result = result.map_err(go_panic)?;
         let answer = match read_result::<IbcReceiveResponse<Value>>(&result)? {
             ContractResult::Ok(answer) => answer,
-            ContractResult::Err(error) => return Ok(Acknowledgement::error_string(&error)),
+            ContractResult::Err(error) => return Ok(Some(Acknowledgement::error_string(&error))),
         };
         let mut response = Response::new();
         response.messages = answer.messages;
@@ -197,12 +214,20 @@ impl Router<'_> {
         check_payloads(&response).map_err(go_panic)?;
         let data = self.handle_response(ctx, contract, &info.ibc_port_id, response)?;
         let Some(data) = data else {
-            return Err(unsupported("a contract that acknowledges a packet later").into());
+            let (port, channel) = (&packet.destination_port, &packet.destination_channel);
+            // Go always writes the height.
+            let packet = Packet {
+                timeout_height: Some(packet.timeout_height.unwrap_or_default()),
+                ..packet.clone()
+            };
+            let key = pending_key(port, channel, packet.sequence);
+            ctx.set(STORE, key, packet.encode_to_vec())?;
+            return Ok(None);
         };
-        Ok(Acknowledgement {
+        Ok(Some(Acknowledgement {
             success: true,
             bytes: data.to_vec(),
-        })
+        }))
     }
 
     /// `OnAcknowledgementPacket`.
@@ -276,38 +301,68 @@ impl Router<'_> {
 }
 
 /// `IBCRawPacketHandler.DispatchMsg`, for the contract with the port `port`.
-pub(super) fn dispatch(ctx: &mut Context<'_>, port: &str, message: IbcMsg) -> Result<Vec<Any>> {
-    let IbcMsg::SendPacket {
-        channel_id,
-        data,
-        timeout,
-    } = message
-    else {
-        let message = serde_json::to_value(message).unwrap_or_default();
-        let kind = messages::kind(&message);
-        return Err(unsupported(&format!("a contract's IBC message of the kind {kind}")).into());
+pub(super) fn dispatch(ctx: &mut Context<'_>, port: &str, message: IbcMsg) -> Result<Answer> {
+    let check = |channel: &str| {
+        if port.is_empty() {
+            return Err(wasm_error(17, "ibc not supported"));
+        }
+        if channel.is_empty() {
+            return Err(wasm_error(12, "ibc channel"));
+        }
+        Ok(())
     };
-    if port.is_empty() {
-        return Err(wasm_error(17, "ibc not supported").into());
+    match message {
+        IbcMsg::SendPacket {
+            channel_id,
+            data,
+            timeout,
+        } => {
+            check(&channel_id)?;
+            let packet = Packet {
+                source_port: port.to_owned(),
+                source_channel: channel_id,
+                data: data.to_vec(),
+                timeout_height: Some(height(&timeout)),
+                timeout_timestamp: timeout.timestamp().map_or(0, |time| time.nanos()),
+                ..Packet::default()
+            };
+            let packet = ibc::send_packet(ctx, packet).map_err(|e| e.wrap("channel"))?;
+            Ok(Answer::new(Any::pack(&MsgIBCSendResponse {
+                sequence: packet.sequence,
+            })))
+        }
+        IbcMsg::WriteAcknowledgement {
+            channel_id,
+            packet_sequence,
+            ack,
+        } => {
+            check(&channel_id)?;
+            let key = pending_key(port, &channel_id, packet_sequence);
+            let packet = ctx.get(STORE, &key)?.unwrap_or_default();
+            if packet.is_empty() {
+                return Err(wasm_error(14, "packet").into());
+            }
+            let packet = decode_stored::<Packet>(&packet)?;
+            ibc::write_acknowledgement(ctx, &packet, &ack.data)
+                .map_err(|e| e.wrap("acknowledgement"))?;
+            ctx.delete(STORE, &key)?;
+            Ok(Answer::new(Any::pack(
+                &MsgIBCWriteAcknowledgementResponse {},
+            )))
+        }
+        #[expect(deprecated, reason = "older contracts can send them")]
+        IbcMsg::PayPacketFee { .. } | IbcMsg::PayPacketFeeAsync { .. } => {
+            Err(wasm_error(20, "no handler found").into())
+        }
+        message => {
+            let message = serde_json::to_value(message).unwrap_or_default();
+            let kind = messages::kind(&message);
+            Err(unsupported(&format!("a contract's IBC message of the kind {kind}")).into())
+        }
     }
-    if channel_id.is_empty() {
-        return Err(wasm_error(12, "ibc channel").into());
-    }
-    let packet = Packet {
-        source_port: port.to_owned(),
-        source_channel: channel_id,
-        data: data.to_vec(),
-        timeout_height: Some(height(&timeout)),
-        timeout_timestamp: timeout.timestamp().map_or(0, |time| time.nanos()),
-        ..Packet::default()
-    };
-    let packet = ibc::send_packet(ctx, packet).map_err(|e| e.wrap("channel"))?;
-    Ok(vec![Any::pack(&MsgIBCSendResponse {
-        sequence: packet.sequence,
-    })])
 }
 
-fn height(timeout: &IbcTimeout) -> celestia_proto::ibc::core::client::v1::Height {
+pub(super) fn height(timeout: &IbcTimeout) -> celestia_proto::ibc::core::client::v1::Height {
     timeout
         .block()
         .map(|block| celestia_proto::ibc::core::client::v1::Height {

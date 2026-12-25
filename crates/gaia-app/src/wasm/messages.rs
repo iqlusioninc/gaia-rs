@@ -10,9 +10,10 @@ use celestia_proto::cosmos::distribution::v1beta1::{
 };
 use celestia_proto::cosmos::gov::v1::{MsgVote, MsgVoteWeighted, VoteOption, WeightedVoteOption};
 use celestia_proto::cosmos::staking::v1beta1::{MsgBeginRedelegate, MsgDelegate, MsgUndelegate};
+use celestia_proto::ibc::applications::transfer::v1::MsgTransfer;
 use cosmwasm_std::{
-    Attribute, BankMsg, Binary, CosmosMsg, DistributionMsg, GovMsg, ReplyOn, StakingMsg, SubMsg,
-    WasmMsg,
+    Attribute, BankMsg, Binary, CosmosMsg, DistributionMsg, GovMsg, IbcMsg, ReplyOn, StakingMsg,
+    SubMsg, WasmMsg,
 };
 use kvstore::GasMeter;
 use kvstore::unwind::{self, Unwind};
@@ -163,9 +164,9 @@ impl Router<'_> {
                 (Err(failure), ReplyOn::Always | ReplyOn::Error) => {
                     SubMsgResult::Err(failure.into_text())
                 }
-                (Ok(responses), ReplyOn::Always | ReplyOn::Success) => {
+                (Ok(answer), ReplyOn::Always | ReplyOn::Success) => {
                     let events = if is_wasm { events } else { vec![] };
-                    SubMsgResult::Ok(response(events, responses))
+                    SubMsgResult::Ok(response(events, answer))
                 }
             };
             let reply = Reply {
@@ -186,19 +187,22 @@ impl Router<'_> {
         Ok(data)
     }
 
-    /// The message handlers' `DispatchMsg`: executes a message and returns
-    /// the responses, one at most.
+    /// The message handlers' `DispatchMsg`.
     fn dispatch(
         self,
         ctx: &mut Context<'_>,
         contract: &[u8],
         port: &str,
         message: CosmosMsg<Value>,
-    ) -> Result<Vec<Any>> {
+    ) -> Result<Answer> {
         let sender = x_auth::bech32(contract)?;
         let message = match message {
             CosmosMsg::Bank(BankMsg::Send { amount, .. }) if amount.is_empty() => {
-                return Ok(vec![]);
+                return Ok(Answer::default());
+            }
+            CosmosMsg::Bank(BankMsg::Burn { amount }) => {
+                tokenfactory::burn_coins(ctx, contract, &coins(&amount)?)?;
+                return Ok(Answer::default());
             }
             CosmosMsg::Bank(BankMsg::Send { to_address, amount }) => pack(&MsgSend {
                 from_address: sender,
@@ -268,9 +272,27 @@ impl Router<'_> {
                 }
             }
             CosmosMsg::Custom(message) => {
-                tokenfactory::dispatch(ctx, contract, message)?;
-                return Ok(vec![]);
+                return Ok(Answer {
+                    data: tokenfactory::dispatch(ctx, contract, message)?,
+                    responses: vec![],
+                });
             }
+            CosmosMsg::Ibc(IbcMsg::Transfer {
+                channel_id,
+                to_address,
+                amount,
+                timeout,
+                memo,
+            }) => pack(&MsgTransfer {
+                token: Some(coin(&amount).map_err(|e| e.wrap("amount"))?.to_proto()),
+                source_port: x_transfer::get_port(ctx)?,
+                source_channel: channel_id,
+                sender,
+                receiver: to_address,
+                timeout_height: Some(packets::height(&timeout)),
+                timeout_timestamp: timeout.timestamp().map_or(0, |time| time.nanos()),
+                memo: memo.unwrap_or_default(),
+            }),
             CosmosMsg::Ibc(message) => return packets::dispatch(ctx, port, message),
             message => {
                 let message = serde_json::to_value(message).unwrap_or_default();
@@ -290,7 +312,7 @@ impl Router<'_> {
         ctx: &mut Context<'_>,
         contract: &[u8],
         message: &Any,
-    ) -> Result<Vec<Any>> {
+    ) -> Result<Answer> {
         if tx::names_disputed_account(&message.value)?.is_some() {
             return Err(unsupported("a contract that names a module account").into());
         }
@@ -306,7 +328,7 @@ impl Router<'_> {
             Some(response) => response?,
             None => self.handle(ctx, message)?,
         };
-        Ok(vec![response])
+        Ok(Answer::new(response))
     }
 }
 
@@ -452,7 +474,23 @@ pub(crate) fn kind(message: &Value) -> String {
     names.join(".")
 }
 
-fn response(events: Vec<celestia_core_proto::abci::Event>, responses: Vec<Any>) -> SubMsgResponse {
+/// What a contract gets back for a message.
+#[derive(Debug, Default)]
+pub(super) struct Answer {
+    data: Vec<u8>,
+    responses: Vec<Any>,
+}
+
+impl Answer {
+    pub(super) fn new(response: Any) -> Self {
+        Self {
+            data: response.value.clone(),
+            responses: vec![response],
+        }
+    }
+}
+
+fn response(events: Vec<celestia_core_proto::abci::Event>, answer: Answer) -> SubMsgResponse {
     SubMsgResponse {
         events: events
             .into_iter()
@@ -465,11 +503,9 @@ fn response(events: Vec<celestia_core_proto::abci::Event>, responses: Vec<Any>) 
                     .collect(),
             })
             .collect(),
-        data: responses
-            .first()
-            .map(|response| response.value.clone().into())
-            .unwrap_or_default(),
-        msg_responses: responses
+        data: answer.data.into(),
+        msg_responses: answer
+            .responses
             .into_iter()
             .map(|response| MsgResponse {
                 type_url: response.type_url,

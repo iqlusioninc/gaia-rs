@@ -3,7 +3,8 @@
 #![allow(clippy::unwrap_used, reason = "tests fail by panicking")]
 
 use celestia_proto::cosmos::bank::v1beta1::Params;
-use celestia_proto::ibc::core::channel::v1::Packet;
+use celestia_proto::ibc::core::channel::v1::{Channel, Packet, State};
+use cosmwasm_std::{IbcAcknowledgement, IbcMsg};
 use kvstore::unwind::{self, Unwind};
 use sdk::coins::Coin as SdkCoin;
 use sdk::store::{Kind, MultiStore};
@@ -120,7 +121,7 @@ fn with_chain<T>(run: impl FnOnce(&mut Context<'_>, &Contracts) -> T) -> T {
     sdk::version::set_app_version(12);
     let dir = tempfile::tempdir().unwrap();
     let mut stores = MultiStore::new();
-    for store in [STORE, x_bank::STORE_KEY, x_auth::STORE_KEY] {
+    for store in [STORE, x_bank::STORE_KEY, x_auth::STORE_KEY, "ibc"] {
         stores.mount(store, Kind::Iavl).unwrap();
     }
     let ctx = &mut Context::new(&mut stores, Header::default(), ExecMode::Finalize);
@@ -465,7 +466,7 @@ fn packet() -> Packet {
 
 /// The acknowledgement by a contract that returns `response`, and the
 /// attributes of the last event.
-fn receive(response: &str) -> (sdk::Result<Acknowledgement>, Vec<(String, String)>) {
+fn receive(response: &str) -> (sdk::Result<Option<Acknowledgement>>, Vec<(String, String)>) {
     with_contract(response, |ctx, router| {
         let ack = router.receive_packet(ctx, &packet(), &bech32(&SENDER));
         let event = ctx.events.take().pop();
@@ -479,7 +480,7 @@ fn receive(response: &str) -> (sdk::Result<Acknowledgement>, Vec<(String, String
 fn contracts_acknowledge_packets() {
     let response = r#"{"ok":{"acknowledgement":"MQ==","messages":[],"attributes":[],"events":[]}}"#;
     let (ack, attributes) = receive(response);
-    let ack = ack.unwrap();
+    let ack = ack.unwrap().unwrap();
     assert!(ack.success);
     assert_eq!(ack.bytes, b"1");
     let expected = [
@@ -493,7 +494,7 @@ fn contracts_acknowledge_packets() {
 #[test]
 fn reports_a_contract_s_error_to_the_other_chain() {
     let (ack, attributes) = receive(r#"{"error":"no <thanks>"}"#);
-    let ack = ack.unwrap();
+    let ack = ack.unwrap().unwrap();
     assert!(!ack.success);
     let expected = br#"{"error":"no \u003cthanks\u003e"}"#;
     assert_eq!(ack.bytes, expected);
@@ -507,9 +508,48 @@ fn reports_a_contract_s_error_to_the_other_chain() {
     );
     let expected =
         br#"{"error":"ABCI error: wasm/17: error handling packet: see events for details"}"#;
-    assert_eq!(ack.unwrap().bytes, expected);
+    assert_eq!(ack.unwrap().unwrap().bytes, expected);
     let expected = "ibc not supported: unsupported for this contract";
     assert_eq!(attributes[3], ("error".to_owned(), expected.to_owned()));
+}
+
+#[test]
+fn contracts_can_acknowledge_a_packet_later() {
+    let response = r#"{"ok":{"acknowledgement":null,"messages":[],"attributes":[],"events":[]}}"#;
+    with_contract(response, |ctx, router| {
+        let ack = router.receive_packet(ctx, &packet(), &bech32(&SENDER));
+        assert!(ack.unwrap().is_none());
+        let port = &packet().destination_port;
+        let key = [
+            b"\x11",
+            port.as_bytes(),
+            b"\0\0\0\x09channel-2\0\0\0\0\0\0\0\x03",
+        ]
+        .concat();
+        let stored = ctx.get(STORE, &key).unwrap().unwrap();
+        assert_eq!(Packet::decode(&*stored).unwrap().data, packet().data);
+        // The timeout height, which Go always writes.
+        assert!(stored.windows(3).any(|bytes| bytes == [0x3a, 0, 0x40]));
+
+        let write = |ctx: &mut Context<'_>, sequence| {
+            let message = IbcMsg::WriteAcknowledgement {
+                channel_id: "channel-2".into(),
+                packet_sequence: sequence,
+                ack: IbcAcknowledgement::new(b"done"),
+            };
+            packets::dispatch(ctx, port, message).map_err(|e| (e.error.codespace, e.error.code))
+        };
+        assert_eq!(write(ctx, 4).unwrap_err(), ("wasm", 14));
+        assert_eq!(write(ctx, 3).unwrap_err().0, "channel");
+        let channel = Channel {
+            state: State::Open.into(),
+            ..Channel::default()
+        };
+        x_ibc::channel::set_channel(ctx, port, "channel-2", &channel).unwrap();
+        write(ctx, 3).unwrap();
+        assert!(x_ibc::channel::has_packet_acknowledgement(ctx, port, "channel-2", 3).unwrap());
+        assert_eq!(write(ctx, 3).unwrap_err(), ("wasm", 14));
+    });
 }
 
 #[test]

@@ -37,8 +37,9 @@ long range of blocks. This decides whether the later stages are worth doing.
    such shares' rewards.
    The other listed messages, such as migrating contracts, IBC timeouts and
    editing validators, are not checked against mainnet's app hashes yet, nor are
-   transfers that are refunded or return a token to its chain, and packets that
-   contracts send.
+   transfers that are refunded or return a token to its chain, packets that
+   contracts send or acknowledge later, coins that they burn, and tokenfactory's
+   JSON messages other than minting and burning.
    Anything else stops the block:
    - CosmWasm beyond storing, instantiating, executing and migrating contracts
      and changing their admins: x/wasm's other messages, and the messages and
@@ -48,12 +49,10 @@ long range of blocks. This decides whether the later stages are worth doing.
    - Validators with a commission over 60%, which the shared x/staking rejects.
    - Light clients in CosmWasm beyond updating them: storing their code, creating
      clients, and verifying packets with them.
-   - IBC handshakes, IBC v2, `MsgTimeoutOnClose`, ordered channels, packets that
-     a contract acknowledges later, memos that call a contract, and invalid
-     memos to forward a packet.
-   - The messages of `ratelimit`, `MsgForceTransfer` and `MsgUpdateParams` of
-     `tokenfactory`, and its JSON messages for contracts other than minting and
-     burning.
+   - IBC handshakes (also of contracts), IBC v2, `MsgTimeoutOnClose`, ordered
+     channels, memos that call a contract, and invalid memos to forward a
+     packet.
+   - The messages of `ratelimit`, and `MsgUpdateParams` of `tokenfactory`.
 
 | Modules | Starting point |
 |---|---|

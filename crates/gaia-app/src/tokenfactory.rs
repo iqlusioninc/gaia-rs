@@ -30,8 +30,83 @@ const MAX_CREATOR_LENGTH: usize = 75;
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum ContractMessage {
+    CreateDenom(CreateDenom),
     MintTokens(MintTokens),
+    ChangeAdmin(ChangeAdmin),
     BurnTokens(BurnTokens),
+    SetMetadata(SetMetadata),
+    ForceTransfer(ForceTransfer),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreateDenom {
+    subdenom: String,
+    metadata: Option<JsonMetadata>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChangeAdmin {
+    denom: String,
+    new_admin_address: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SetMetadata {
+    denom: String,
+    metadata: JsonMetadata,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ForceTransfer {
+    denom: String,
+    amount: String,
+    from_address: String,
+    to_address: String,
+}
+
+/// Like in Go, what is missing or null is empty.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct JsonMetadata {
+    description: Option<String>,
+    denom_units: Option<Vec<JsonUnit>>,
+    base: Option<String>,
+    display: Option<String>,
+    name: Option<String>,
+    symbol: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct JsonUnit {
+    denom: String,
+    #[serde(default)]
+    exponent: u32,
+    aliases: Option<Vec<String>>,
+}
+
+impl From<JsonMetadata> for Metadata {
+    fn from(metadata: JsonMetadata) -> Self {
+        let units = metadata.denom_units.unwrap_or_default();
+        let units = units.into_iter().map(|unit| DenomUnit {
+            denom: unit.denom,
+            exponent: unit.exponent,
+            aliases: unit.aliases.unwrap_or_default(),
+        });
+        Self {
+            description: metadata.description.unwrap_or_default(),
+            denom_units: units.collect(),
+            base: metadata.base.unwrap_or_default(),
+            display: metadata.display.unwrap_or_default(),
+            name: metadata.name.unwrap_or_default(),
+            symbol: metadata.symbol.unwrap_or_default(),
+            ..Self::default()
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -124,6 +199,22 @@ pub(crate) struct MsgSetDenomMetadata {
 #[derive(Clone, PartialEq, Message)]
 pub(crate) struct MsgSetDenomMetadataResponse {}
 
+/// Moves the tokens of others, which Gaia does not enable.
+#[derive(Clone, PartialEq, Message)]
+pub(crate) struct MsgForceTransfer {
+    #[prost(string, tag = "1")]
+    sender: String,
+    #[prost(message, optional, tag = "2")]
+    amount: Option<ProtoCoin>,
+    #[prost(string, tag = "3")]
+    transfer_from_address: String,
+    #[prost(string, tag = "4")]
+    transfer_to_address: String,
+}
+
+#[derive(Clone, PartialEq, Message)]
+pub(crate) struct MsgForceTransferResponse {}
+
 #[derive(Clone, PartialEq, Message)]
 struct Params {
     #[prost(message, repeated, tag = "1")]
@@ -151,25 +242,154 @@ names!(
     MsgCreateDenom MsgCreateDenomResponse
     MsgChangeAdmin MsgChangeAdminResponse
     MsgSetDenomMetadata MsgSetDenomMetadataResponse
+    MsgForceTransfer MsgForceTransferResponse
 );
 
 fn error(code: u32, log: &str) -> SdkError {
     SdkError::new(STORE, code, log)
 }
 
-/// Executes a contract's `custom` message.
-pub(crate) fn dispatch(ctx: &mut Context<'_>, contract: &[u8], message: Value) -> Result<()> {
+fn not_enabled() -> SdkError {
+    error(11, "this capability is not enabled on chain")
+}
+
+/// Executes a contract's `custom` message. Returns the data for its reply.
+pub(crate) fn dispatch(ctx: &mut Context<'_>, contract: &[u8], message: Value) -> Result<Vec<u8>> {
     let kind = crate::wasm::messages::kind(&message);
     let message = serde_json::from_value(message)
         .map_err(|e| unsupported(&format!("a contract's message of the kind {kind} ({e})")))?;
     match message {
+        ContractMessage::CreateDenom(message) => {
+            let response = create_contract_s_denom(ctx, contract, message)
+                .map_err(|e| e.wrap("perform create denom"))?;
+            return Ok(response.encode_to_vec());
+        }
+        ContractMessage::ChangeAdmin(message) => {
+            change_admin(ctx, contract, &message).map_err(|e| e.wrap("failed to change admin"))
+        }
+        ContractMessage::SetMetadata(message) => {
+            set_metadata(ctx, contract, &message.denom, message.metadata)
+                .map_err(|e| e.wrap("perform create denom"))
+        }
+        ContractMessage::ForceTransfer(message) => {
+            force_transfer(contract, message).map_err(|e| e.wrap("perform force transfer"))
+        }
         ContractMessage::MintTokens(message) => {
             mint_tokens(ctx, contract, &message).map_err(|e| e.wrap("perform mint"))
         }
         ContractMessage::BurnTokens(message) => {
             burn_tokens(ctx, contract, message).map_err(|e| e.wrap("perform burn"))
         }
+    }?;
+    Ok(vec![])
+}
+
+/// `PerformCreateDenom`.
+fn create_contract_s_denom(
+    ctx: &mut Context<'_>,
+    contract: &[u8],
+    message: CreateDenom,
+) -> Result<MsgCreateDenomResponse> {
+    let created = MsgCreateDenom {
+        sender: x_auth::bech32(contract)?,
+        subdenom: message.subdenom,
+    };
+    validate_create_denom(&created).map_err(|e| e.wrap("failed validating MsgCreateDenom"))?;
+    let response = handle_create_denom(ctx, &created).map_err(|e| e.wrap("creating denom"))?;
+    if let Some(metadata) = message.metadata {
+        set_metadata(ctx, contract, &response.new_token_denom, metadata)
+            .map_err(|e| e.wrap("setting metadata"))?;
     }
+    Ok(response)
+}
+
+/// `ChangeAdmin` of the bindings.
+fn change_admin(ctx: &mut Context<'_>, contract: &[u8], message: &ChangeAdmin) -> Result<()> {
+    let admin =
+        acc_address(&message.new_admin_address).map_err(|e| e.wrap("address from bech32"))?;
+    let message = MsgChangeAdmin {
+        sender: x_auth::bech32(contract)?,
+        denom: message.denom.clone(),
+        new_admin: x_auth::bech32(&admin)?,
+    };
+    validate_change_admin(&message)?;
+    handle_change_admin(ctx, &message)
+        .map(|_| ())
+        .map_err(|e| e.wrap("failed changing admin from message"))
+}
+
+/// `PerformSetMetadata`, which has no event.
+fn set_metadata(
+    ctx: &mut Context<'_>,
+    contract: &[u8],
+    denom: &str,
+    metadata: JsonMetadata,
+) -> Result<()> {
+    let contract = x_auth::bech32(contract)?;
+    if get_admin(ctx, denom)? != contract {
+        return Err(plain("only admin can set metadata"));
+    }
+    let mut metadata = Metadata::from(metadata);
+    if metadata.base.is_empty() {
+        denom.clone_into(&mut metadata.base);
+    }
+    if metadata.base != denom {
+        return Err(plain("Base must be the same as denom"));
+    }
+    validate_metadata(&metadata)?;
+    x_bank::set_denom_metadata(ctx, &metadata)
+}
+
+/// `PerformForceTransfer`.
+fn force_transfer(contract: &[u8], message: ForceTransfer) -> Result<()> {
+    for address in [&message.from_address, &message.to_address] {
+        acc_address(address).map_err(|e| e.wrap("address from bech32"))?;
+    }
+    validate_force_transfer(&MsgForceTransfer {
+        sender: x_auth::bech32(contract)?,
+        amount: Some(json_coin(&message.denom, &message.amount)?.to_proto()),
+        transfer_from_address: message.from_address,
+        transfer_to_address: message.to_address,
+    })?;
+    Err(not_enabled().wrap("force transferring from message"))
+}
+
+/// `MsgForceTransfer.ValidateBasic`.
+pub(crate) fn validate_force_transfer(msg: &MsgForceTransfer) -> Result<()> {
+    check_sender(&msg.sender)?;
+    let addresses = [
+        ("from", &msg.transfer_from_address),
+        ("to", &msg.transfer_to_address),
+    ];
+    for (which, address) in addresses {
+        acc_address(address)
+            .map_err(|e| errors::invalid_address(format!("Invalid {which} address ({})", e.log)))?;
+    }
+    let amount = Coin::from_proto(&msg.amount.clone().unwrap_or_default())?;
+    if amount.is_valid() {
+        Ok(())
+    } else {
+        Err(errors::invalid_coins(amount.to_string()))
+    }
+}
+
+pub(crate) fn handle_force_transfer(
+    _: &mut Context<'_>,
+    _: &MsgForceTransfer,
+) -> Result<MsgForceTransferResponse> {
+    Err(not_enabled())
+}
+
+/// `BurnCoinMessageHandler`: burns a contract's coins, through the account of
+/// x/wasm.
+pub(crate) fn burn_coins(ctx: &mut Context<'_>, contract: &[u8], coins: &Coins) -> Result<()> {
+    const MODULE: &str = "wasm";
+    if coins.is_empty() {
+        return Err(SdkError::new(MODULE, 12, "amount: empty"));
+    }
+    let module = module_account(ctx, MODULE, x_auth::BURNER)?;
+    x_bank::send_coins(ctx, contract, &module, coins).map_err(|e| e.wrap("transfer to module"))?;
+    burn_from_module(ctx, MODULE, coins).map_err(|e| e.wrap("burn coins"))
 }
 
 /// `PerformMint`: mints to the contract, which sends the tokens on.
@@ -528,7 +748,7 @@ fn burn(ctx: &mut Context<'_>, msg: &MsgBurn, coins: &Coins) -> Result<()> {
     check_admin(ctx, denom, &msg.sender)?;
     if !msg.burn_from_address.is_empty() {
         // Gaia does not let admins name an address, not even their own.
-        return Err(error(11, "this capability is not enabled on chain"));
+        return Err(not_enabled());
     }
     check_denom(denom)?;
     let address = acc_address(&msg.sender)?;
@@ -541,9 +761,9 @@ fn burn(ctx: &mut Context<'_>, msg: &MsgBurn, coins: &Coins) -> Result<()> {
             msg.sender
         )));
     }
-    let module = module_account(ctx, x_auth::BURNER)?;
+    let module = module_account(ctx, STORE, x_auth::BURNER)?;
     x_bank::send_coins(ctx, &address, &module, coins)?;
-    burn_from_module(ctx, coins)?;
+    burn_from_module(ctx, STORE, coins)?;
     ctx.events.emit(event(
         "tf_burn",
         [
@@ -554,11 +774,16 @@ fn burn(ctx: &mut Context<'_>, msg: &MsgBurn, coins: &Coins) -> Result<()> {
     Ok(())
 }
 
-fn check_admin(ctx: &mut Context<'_>, denom: &str, sender: &str) -> Result<()> {
+/// `GetAuthorityMetadata`.
+fn get_admin(ctx: &mut Context<'_>, denom: &str) -> Result<String> {
     let authority = ctx.get(STORE, &admin_key(denom))?.unwrap_or_default();
     let authority = DenomAuthorityMetadata::decode(authority.as_slice())
         .map_err(|e| errors::logic(e.to_string()))?;
-    if authority.admin == sender {
+    Ok(authority.admin)
+}
+
+fn check_admin(ctx: &mut Context<'_>, denom: &str, sender: &str) -> Result<()> {
+    if get_admin(ctx, denom)? == sender {
         Ok(())
     } else {
         Err(error(3, "unauthorized account"))
@@ -610,23 +835,23 @@ fn check_denom(denom: &str) -> Result<()> {
     }
 }
 
-/// The address of this module's account, which the shared crates do not know.
-fn module_account(ctx: &mut Context<'_>, permission: &str) -> Result<Vec<u8>> {
-    let address = x_auth::module_address(STORE);
+/// The address of the account of a module that the shared crates do not know.
+fn module_account(ctx: &mut Context<'_>, module: &str, permission: &str) -> Result<Vec<u8>> {
+    let address = x_auth::module_address(module);
     let account = x_auth::get_account(ctx, &address)?;
     let is_permitted = matches!(
         account,
         Some(Account::Module(account)) if account.permissions.iter().any(|p| p == permission)
     );
     if !is_permitted {
-        return Err(unsupported("the first use of tokenfactory's account"));
+        return Err(unsupported(&format!("the first use of {module}'s account")));
     }
     Ok(address.to_vec())
 }
 
 /// `BurnCoins`.
-fn burn_from_module(ctx: &mut Context<'_>, coins: &Coins) -> Result<()> {
-    let address = module_account(ctx, x_auth::BURNER)?;
+fn burn_from_module(ctx: &mut Context<'_>, module: &str, coins: &Coins) -> Result<()> {
+    let address = module_account(ctx, module, x_auth::BURNER)?;
     x_bank::sub_unlocked_coins(ctx, &address, coins)?;
     for coin in coins {
         let supply = x_bank::get_supply(ctx, &coin.denom)?.amount;
@@ -652,7 +877,7 @@ fn burn_from_module(ctx: &mut Context<'_>, coins: &Coins) -> Result<()> {
 
 /// `MintCoins`.
 fn mint_to_module(ctx: &mut Context<'_>, coins: &Coins) -> Result<Vec<u8>> {
-    let address = module_account(ctx, x_auth::MINTER)?;
+    let address = module_account(ctx, STORE, x_auth::MINTER)?;
     x_bank::add_coins(ctx, &address, coins)?;
     for coin in coins {
         let supply = x_bank::get_supply(ctx, &coin.denom)?.amount;
@@ -822,6 +1047,82 @@ mod tests {
                 assert_eq!(validate_create_denom(&msg).unwrap_err().code, 4);
             }
             assert_ne!(denom, msg.subdenom);
+        });
+    }
+
+    #[test]
+    fn contracts_create_denoms_with_json() {
+        with_denom(|ctx, denom| {
+            let contract = x_auth::bech32(&CONTRACT).unwrap();
+            let params = Params {
+                denom_creation_fee: vec![],
+                denom_creation_gas_consume: 0,
+            };
+            ctx.set(STORE, [PARAMS_KEY], params.encode_to_vec())
+                .unwrap();
+            let created = format!("factory/{contract}/new");
+            let metadata = serde_json::json!({
+                "description": null,
+                "denom_units": [{ "denom": created, "exponent": 0, "aliases": null }],
+                "display": created, "name": "New", "symbol": "NEW",
+            });
+            let message = serde_json::json!({
+                "create_denom": { "subdenom": "new", "metadata": metadata },
+            });
+            let data = dispatch(ctx, &CONTRACT, message).unwrap();
+            let response = MsgCreateDenomResponse::decode(&*data).unwrap();
+            assert_eq!(response.new_token_denom, created);
+            let stored = ctx.get(x_bank::STORE_KEY, &metadata_key(&created)).unwrap();
+            let stored = Metadata::decode(&*stored.unwrap()).unwrap();
+            assert_eq!((stored.base, &*stored.symbol), (created, "NEW"));
+
+            let mut set = serde_json::json!({
+                "set_metadata": { "denom": denom, "metadata": metadata },
+            });
+            let error = dispatch(ctx, &RECIPIENT, set.clone()).unwrap_err();
+            assert!(error.log.contains("only admin can set metadata"));
+            set["set_metadata"]["metadata"]["base"] = "other".into();
+            let error = dispatch(ctx, &CONTRACT, set).unwrap_err();
+            assert!(error.log.contains("Base must be the same as denom"));
+
+            let recipient = x_auth::bech32(&RECIPIENT).unwrap();
+            let change = serde_json::json!({
+                "change_admin": { "denom": denom, "new_admin_address": recipient },
+            });
+            assert!(dispatch(ctx, &CONTRACT, change).unwrap().is_empty());
+            check_admin(ctx, denom, &recipient).unwrap();
+
+            let force = serde_json::json!({ "force_transfer": {
+                "denom": denom, "amount": "1", "from_address": contract, "to_address": recipient,
+            }});
+            let error = dispatch(ctx, &CONTRACT, force).unwrap_err();
+            assert_eq!((error.codespace, error.code), (STORE, 11));
+        });
+    }
+
+    #[test]
+    fn contracts_burn_their_coins() {
+        with_denom(|ctx, _| {
+            let address = x_auth::module_address("wasm");
+            let account = ModuleAccount {
+                base_account: Some(BaseAccount {
+                    address: x_auth::bech32(&address).unwrap(),
+                    account_number: 1_001,
+                    ..BaseAccount::default()
+                }),
+                name: "wasm".into(),
+                permissions: vec!["burner".into()],
+            };
+            x_auth::set_account(ctx, &Account::Module(account)).unwrap();
+            x_bank::set_balance(ctx, &CONTRACT, &Coin::new("uatom", 15)).unwrap();
+            x_bank::set_supply(ctx, &Coin::new("uatom", 100)).unwrap();
+            burn_coins(ctx, &CONTRACT, &Coins(vec![Coin::new("uatom", 5)])).unwrap();
+            assert_eq!(balance(ctx, &CONTRACT, "uatom"), Int::from_u64(10));
+            assert_eq!(balance(ctx, &address, "uatom"), Int::from_u64(0));
+            let supply = x_bank::get_supply(ctx, "uatom").unwrap();
+            assert_eq!(supply.amount, Int::from_u64(95));
+            let error = burn_coins(ctx, &CONTRACT, &Coins::new()).unwrap_err();
+            assert_eq!((error.codespace, error.code), ("wasm", 12));
         });
     }
 

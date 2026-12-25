@@ -637,7 +637,7 @@ pub(crate) fn recv_packet(
     let branch = ctx.branch();
     let before = ctx.events.len();
     let ack = if is_contract_s {
-        Some(router.receive_packet(ctx, &packet, &x_auth::bech32(&relayer)?)?)
+        router.receive_packet(ctx, &packet, &x_auth::bech32(&relayer)?)?
     } else {
         ratelimit::receive_packet(ctx, &packet)?
     };
