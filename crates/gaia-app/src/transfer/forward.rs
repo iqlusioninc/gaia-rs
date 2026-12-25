@@ -5,7 +5,7 @@
 
 use celestia_proto::packetforward::v1::InFlightPacket;
 use x_ibc::channel::AckResponse;
-use x_packetforward::memo::{ForwardMetadata, Pfm, Recv, on_recv};
+use x_packetforward::memo::{ForwardMetadata, Pfm, Recv, on_recv, retry_next};
 use x_packetforward::middleware::{PacketForwardMiddleware, forward_msg_transfer, get_receiver};
 use x_packetforward::{STORE_KEY, refund_packet_key, set_in_flight_packet};
 
@@ -67,18 +67,6 @@ fn receive_and_send(
     let denom = Denom::received(packet, &data.denom)?.0.local_name();
     let token = relay::new_coin(&denom, validate(data)?)?;
     let (timeout, retries) = PacketForwardMiddleware::new(()).timeout_and_retries(metadata);
-    let msg = forward_msg_transfer(ctx, metadata, &token, &account, timeout)?;
-    let sent = send::transfer_forwarded(ctx, &msg).map_err(|error| {
-        if error.is_panic() {
-            return error;
-        }
-        if error.log.contains('%') {
-            // Go uses the text as a format string.
-            return unsupported("a percent sign in the error of a forwarded packet");
-        }
-        sdk::error::sdk::insufficient_funds(error.log)
-    })?;
-
     let height = packet.timeout_height.unwrap_or_default();
     let original = InFlightPacket {
         original_sender_address: data.sender.clone(),
@@ -94,8 +82,32 @@ fn receive_and_send(
         timeout: timeout.unsigned_abs(),
         nonrefundable: false,
     };
+    send_on(ctx, &original, metadata, &token, &account)
+}
+
+/// The part of `ForwardTransferPacket` that is the same for a retry. `original`
+/// is saved for when the packet that is sent here is acknowledged.
+fn send_on(
+    ctx: &mut Context<'_>,
+    original: &InFlightPacket,
+    metadata: &ForwardMetadata,
+    token: &Coin,
+    sender: &str,
+) -> Result<()> {
+    let timeout = original.timeout.cast_signed();
+    let msg = forward_msg_transfer(ctx, metadata, token, sender, timeout)?;
+    let sent = send::transfer_forwarded(ctx, &msg).map_err(|error| {
+        if error.is_panic() {
+            return error;
+        }
+        if error.log.contains('%') {
+            // Go uses the text as a format string.
+            return unsupported("a percent sign in the error of a forwarded packet");
+        }
+        sdk::error::sdk::insufficient_funds(error.log)
+    })?;
     let key = refund_packet_key(&metadata.channel, &metadata.port, sent.sequence);
-    set_in_flight_packet(ctx, &key, &original)
+    set_in_flight_packet(ctx, &key, original)
 }
 
 /// The middleware's `OnAcknowledgementPacket`: passes on the acknowledgement
@@ -106,16 +118,84 @@ pub(crate) fn acknowledge_packet(
     data: &PacketData,
     ack: &AckResponse,
 ) -> Result<bool> {
-    let (port, channel) = (&packet.source_port, &packet.source_channel);
-    let key = refund_packet_key(channel, port, packet.sequence);
-    if !ctx.has(STORE_KEY, &key)? {
+    let key = in_flight_key(packet);
+    let Some(original) = in_flight_packet(ctx, &key)? else {
         return Ok(false);
-    }
-    let original = ctx.get(STORE_KEY, &key)?.unwrap_or_default();
+    };
     ctx.delete(STORE_KEY, &key)?;
-    let original = InFlightPacket::decode(original.as_slice())
-        .map_err(|e| sdk::error::go_panic(e.to_string()))?;
+    pass_on(ctx, packet, data, original, ack)?;
+    Ok(true)
+}
 
+/// The middleware's `OnTimeoutPacket`: sends a packet that was forwarded again,
+/// until there are no retries left.
+pub(crate) fn time_out_packet(
+    ctx: &mut Context<'_>,
+    packet: &Packet,
+    data: &PacketData,
+) -> Result<()> {
+    let key = in_flight_key(packet);
+    let Some(mut original) = in_flight_packet(ctx, &key)? else {
+        return send::refund_timed_out(ctx, packet, data);
+    };
+    // `RemoveInFlightPacket` looks again.
+    if ctx.has(STORE_KEY, &key)? {
+        ctx.delete(STORE_KEY, &key)?;
+    }
+    if original.retries_remaining <= 0 {
+        let error = format!(
+            "packet-forward-middleware error: giving up on packet on channel ({}) port ({}) \
+             after max retries",
+            original.refund_channel_id, original.refund_port_id
+        );
+        return pass_on(ctx, packet, data, original, &AckResponse::Error(error));
+    }
+    send::refund_timed_out(ctx, packet, data)?;
+
+    let next = retry_next(&data.memo, Pfm::Upstream)
+        .map_err(|e| x_ibc::errors::unregistered(format!("error unmarshaling memo json: {e}")))?;
+    let metadata = ForwardMetadata {
+        receiver: data.receiver.clone(),
+        port: packet.source_port.clone(),
+        channel: packet.source_channel.clone(),
+        next,
+        ..ForwardMetadata::default()
+    };
+    let denom = Denom::parse(&data.denom)?.local_name();
+    let token = relay::new_coin(&denom, validate(data)?)?;
+    if original.nonrefundable {
+        return Err(x_ibc::errors::unregistered(
+            "unsupported feature: nonrefundable",
+        ));
+    }
+    original.retries_remaining -= 1;
+    send_on(ctx, &original, &metadata, &token, &data.sender)
+}
+
+fn in_flight_key(packet: &Packet) -> Vec<u8> {
+    refund_packet_key(&packet.source_channel, &packet.source_port, packet.sequence)
+}
+
+/// What was saved about the packet if it was forwarded.
+fn in_flight_packet(ctx: &mut Context<'_>, key: &[u8]) -> Result<Option<InFlightPacket>> {
+    if !ctx.has(STORE_KEY, key)? {
+        return Ok(None);
+    }
+    let original = ctx.get(STORE_KEY, key)?.unwrap_or_default();
+    InFlightPacket::decode(original.as_slice())
+        .map(Some)
+        .map_err(|e| sdk::error::go_panic(e.to_string()))
+}
+
+/// `WriteAcknowledgementForForwardedPacket`: acknowledges the packet that was
+/// received here as the one that was sent on, `packet`, was.
+fn pass_on(
+    ctx: &mut Context<'_>,
+    packet: &Packet,
+    data: &PacketData,
+    original: InFlightPacket,
+    ack: &AckResponse,
+) -> Result<()> {
     let (port, channel) = (&original.refund_port_id, &original.refund_channel_id);
     if x_ibc::channel::get_channel(ctx, port, channel)?.is_none() {
         return Err(x_ibc::errors::unregistered(
@@ -146,8 +226,7 @@ pub(crate) fn acknowledge_packet(
     };
     ratelimit::settle_received_packet(ctx, &original, was_received)?;
     let ack = x_ibc::channel::marshal_acknowledgement_go(ack, false);
-    ibc::write_acknowledgement(ctx, &original, &ack)?;
-    Ok(true)
+    ibc::write_acknowledgement(ctx, &original, &ack)
 }
 
 /// Undoes both transfers of a packet that was forwarded in vain. The chain that
@@ -191,7 +270,11 @@ fn return_tokens(
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "tests fail by panicking")]
 mod tests {
-    use celestia_proto::ibc::core::channel::v1::{Channel, State};
+    use celestia_proto::Any;
+    use celestia_proto::cosmos::bank::v1beta1::Params as BankParams;
+    use celestia_proto::ibc::applications::transfer::v1::Params;
+    use celestia_proto::ibc::core::channel::v1::{Channel, Counterparty, State};
+    use celestia_proto::ibc::core::client::v1::Height;
     use sdk::store::{Kind, MultiStore};
     use sdk::{ExecMode, Header};
 
@@ -199,12 +282,16 @@ mod tests {
 
     const FROM: &str = "channel-339";
     const TO: &str = "channel-141";
+    /// Who sent the forwarded packet.
+    const ACCOUNT: [u8; 20] = [3; 20];
 
-    /// Acknowledges a forwarded packet with 40 of a token, all of which is in
-    /// escrow for `TO` unless it came from there. Returns what is in escrow for
-    /// `FROM` and `TO`, the supply, the total in escrow, and the
-    /// acknowledgement that was written.
-    fn acknowledge(path: &str, ack: &AckResponse) -> ([String; 4], Vec<u8>) {
+    /// A chain that received 40 of a token from `FROM` and sent it on to `TO`
+    /// in packet 9. All of it is in escrow for `TO`, unless it came from there.
+    fn forwarded<T>(
+        path: &str,
+        retries: i32,
+        run: impl FnOnce(&mut Context<'_>, &Packet, &PacketData) -> T,
+    ) -> T {
         crate::configure_shared_crates().unwrap();
         sdk::version::set_app_version(12);
         let mut stores = MultiStore::new();
@@ -227,7 +314,6 @@ mod tests {
 
         let denom = Denom::parse(path).unwrap();
         let name = denom.local_name();
-        let escrow = |channel| x_transfer::escrow_address(PORT, channel);
         if !denom.came_through(PORT, TO) {
             let coin = Coin::new(&name, 40);
             x_bank::set_balance(ctx, &escrow(TO), &coin).unwrap();
@@ -237,6 +323,8 @@ mod tests {
         let data = PacketData {
             denom: denom.path(),
             amount: "40".into(),
+            sender: x_auth::bech32(&ACCOUNT).unwrap(),
+            receiver: "osmo1receiver".into(),
             ..PacketData::default()
         };
         let original = InFlightPacket {
@@ -247,35 +335,168 @@ mod tests {
             packet_timeout_height: "0-0".into(),
             packet_data: data.marshal_unsorted(),
             refund_sequence: 7,
+            retries_remaining: retries,
+            timeout: 600_000_000_000,
             ..InFlightPacket::default()
         };
         set_in_flight_packet(ctx, &refund_packet_key(TO, PORT, 9), &original).unwrap();
-        let mut packet = Packet {
+        let packet = Packet {
             sequence: 9,
             source_port: PORT.into(),
             source_channel: TO.into(),
+            data: data.marshal_unsorted(),
             ..Packet::default()
         };
-        assert!(acknowledge_packet(ctx, &packet, &data, ack).unwrap());
-        // Only once, and only this packet.
-        assert!(!acknowledge_packet(ctx, &packet, &data, ack).unwrap());
-        packet.sequence = 8;
-        assert!(!acknowledge_packet(ctx, &packet, &data, ack).unwrap());
+        run(ctx, &packet, &data)
+    }
 
+    fn escrow(channel: &str) -> Vec<u8> {
+        x_transfer::escrow_address(PORT, channel).to_vec()
+    }
+
+    /// What is in escrow for `FROM` and `TO`, the supply and the total in
+    /// escrow.
+    fn tokens(ctx: &mut Context<'_>, data: &PacketData) -> [String; 4] {
+        let name = Denom::parse(&data.denom).unwrap().local_name();
         let [from, to] = [FROM, TO].map(|channel| {
             let balance = x_bank::get_balance(ctx, &escrow(channel), &name).unwrap();
             balance.amount.to_string()
         });
         let supply = x_bank::get_supply(ctx, &name).unwrap().amount.to_string();
         let total = x_transfer::get_total_escrow_for_denom(ctx, &name).unwrap();
-        let written = x_ibc::host::packet_acknowledgement_key(PORT, FROM, 7);
-        let written = ctx.get(x_ibc::STORE_KEY, &written).unwrap().unwrap();
-        ([from, to, supply, total.amount], written)
+        [from, to, supply, total.amount]
+    }
+
+    /// The acknowledgement of the packet that was received, if any.
+    fn written(ctx: &mut Context<'_>) -> Option<Vec<u8>> {
+        let key = x_ibc::host::packet_acknowledgement_key(PORT, FROM, 7);
+        ctx.get(x_ibc::STORE_KEY, &key).unwrap()
+    }
+
+    fn commitment(json: &[u8]) -> Vec<u8> {
+        x_ibc::channel::commit_acknowledgement(json)
+    }
+
+    fn acknowledge(path: &str, ack: &AckResponse) -> ([String; 4], Vec<u8>) {
+        forwarded(path, 0, |ctx, packet, data| {
+            assert!(acknowledge_packet(ctx, packet, data, ack).unwrap());
+            // Only once, and only this packet.
+            assert!(!acknowledge_packet(ctx, packet, data, ack).unwrap());
+            let mut other = packet.clone();
+            other.sequence = 8;
+            assert!(!acknowledge_packet(ctx, &other, data, ack).unwrap());
+            (tokens(ctx, data), written(ctx).unwrap())
+        })
+    }
+
+    /// Makes `TO` a channel that packets can be sent to.
+    fn open_channel(ctx: &mut Context<'_>) {
+        use celestia_proto::ibc::core::connection::v1::{ConnectionEnd, State as ConnectionState};
+        use celestia_proto::ibc::lightclients::tendermint::v1::{ClientState, ConsensusState};
+        use protobuf_wkt::{Duration, Timestamp};
+        use x_ibc::lightclients::tendermint as tm;
+
+        let height = Height {
+            revision_number: 1,
+            revision_height: 5,
+        };
+        let client = ClientState {
+            latest_height: Some(height),
+            trusting_period: Some(Duration {
+                seconds: 1_000,
+                nanos: 0,
+            }),
+            ..ClientState::default()
+        };
+        let consensus = ConsensusState {
+            timestamp: Some(Timestamp {
+                seconds: 1,
+                nanos: 0,
+            }),
+            ..ConsensusState::default()
+        };
+        ctx.header.time.seconds = 2;
+        let id = "07-tendermint-0";
+        let params = celestia_proto::ibc::core::client::v1::Params {
+            allowed_clients: vec!["07-tendermint".into()],
+        };
+        x_ibc::client::set_params(ctx, &params).unwrap();
+        tm::initialize(ctx, id, &client, &Any::pack(&consensus)).unwrap();
+        let connection = ConnectionEnd {
+            client_id: id.into(),
+            state: ConnectionState::Open.into(),
+            ..ConnectionEnd::default()
+        };
+        x_ibc::connection::set_connection(ctx, "connection-0", &connection).unwrap();
+        let channel = Channel {
+            state: State::Open.into(),
+            ordering: 1,
+            counterparty: Some(Counterparty {
+                port_id: PORT.into(),
+                channel_id: "channel-0".into(),
+            }),
+            connection_hops: vec!["connection-0".into()],
+            version: VERSION.into(),
+            ..Channel::default()
+        };
+        x_ibc::channel::set_channel(ctx, PORT, TO, &channel).unwrap();
+        x_ibc::channel::set_next_sequence_send(ctx, PORT, TO, 10).unwrap();
+        let enabled = Params {
+            send_enabled: true,
+            receive_enabled: true,
+        };
+        x_transfer::set_params(ctx, &enabled).unwrap();
+        let bank = BankParams {
+            default_send_enabled: true,
+            ..BankParams::default()
+        };
+        x_bank::set_params(ctx, bank).unwrap();
+    }
+
+    #[test]
+    fn forwards_again_after_a_timeout() {
+        forwarded("uatom", 1, |ctx, packet, data| {
+            open_channel(ctx);
+            time_out_packet(ctx, packet, data).unwrap();
+            // They are in escrow again, for the packet 10.
+            assert_eq!(tokens(ctx, data), ["0", "40", "40", "40"]);
+            assert_eq!(written(ctx), None);
+            assert!(!ctx.has(STORE_KEY, &refund_packet_key(TO, PORT, 9)).unwrap());
+            let retry = in_flight_packet(ctx, &refund_packet_key(TO, PORT, 10)).unwrap();
+            assert_eq!(retry.unwrap().retries_remaining, 0);
+            let kinds: Vec<_> = ctx.events.take().into_iter().map(|e| e.r#type).collect();
+            let position = |kind: &str| kinds.iter().position(|k| k == kind).unwrap();
+            assert!(position("timeout") < position("send_packet"));
+
+            // That was the last time.
+            let mut last = packet.clone();
+            last.sequence = 10;
+            time_out_packet(ctx, &last, data).unwrap();
+            assert_eq!(tokens(ctx, data), ["40", "0", "40", "40"]);
+            let error = br#"{"error":"packet-forward-middleware error: giving up on packet on channel (channel-339) port (transfer) after max retries"}"#;
+            assert_eq!(written(ctx).unwrap(), commitment(error));
+        });
+    }
+
+    #[test]
+    fn refunds_a_timed_out_packet_that_was_not_forwarded() {
+        forwarded("uatom", 1, |ctx, packet, data| {
+            open_channel(ctx);
+            let mut other = packet.clone();
+            other.sequence = 8;
+            time_out_packet(ctx, &other, data).unwrap();
+            let balance = x_bank::get_balance(ctx, &ACCOUNT, "uatom").unwrap();
+            assert_eq!(balance.amount.to_string(), "40");
+            let events = ctx.events.take();
+            let event = events.iter().find(|e| e.r#type == "timeout").unwrap();
+            assert_eq!(event.attributes[0].value, data.sender);
+            let tokens = r#"{"denom":{"base":"uatom","trace":null},"amount":"40"}"#;
+            assert_eq!(event.attributes[1].value, tokens);
+        });
     }
 
     #[test]
     fn passes_on_acknowledgements() {
-        let commitment = |json: &[u8]| x_ibc::channel::commit_acknowledgement(json);
         let (tokens, written) = acknowledge("uatom", &AckResponse::Result(vec![1]));
         assert_eq!(tokens, ["0", "40", "40", "40"]);
         assert_eq!(written, commitment(br#"{"result":"AQ=="}"#));

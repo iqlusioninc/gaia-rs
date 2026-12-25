@@ -142,7 +142,11 @@ impl Denom {
         Ok((denom, returns))
     }
 
+    /// Go's JSON, in which a denom without channels has no empty list.
     fn json(&self) -> String {
+        if self.trace.is_empty() {
+            return format!(r#"{{"base":{},"trace":null}}"#, escape_string(&self.base));
+        }
         let hops = self.trace.iter().map(|hop| {
             format!(
                 r#"{{"port_id":{},"channel_id":{}}}"#,
