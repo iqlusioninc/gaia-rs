@@ -1,13 +1,14 @@
-//! ibc-go v10 core: client updates and received packets.
+//! ibc-go v10 core: client updates and packets.
 //!
 //! The shared `x/ibc` ports v8, which reads other keys and so uses another
 //! amount of gas. Its light client, storage and proofs are the same.
 
 use celestia_core_proto::abci::Event;
-pub(crate) use celestia_proto::ibc::core::channel::v1::MsgRecvPacket;
 use celestia_proto::ibc::core::channel::v1::{
-    Channel, MsgRecvPacketResponse, Order, Packet, ResponseResultType, State,
+    Channel, MsgAcknowledgementResponse, MsgRecvPacketResponse, Order, Packet, ResponseResultType,
+    State,
 };
+pub(crate) use celestia_proto::ibc::core::channel::v1::{MsgAcknowledgement, MsgRecvPacket};
 pub(crate) use celestia_proto::ibc::core::client::v1::MsgUpdateClient;
 use celestia_proto::ibc::core::client::v1::{Height, MsgUpdateClientResponse};
 use celestia_proto::ibc::core::connection::v1::{ConnectionEnd, State as ConnectionState};
@@ -26,6 +27,7 @@ use crate::{ratelimit, transfer, unsupported};
 
 const STORE: &str = x_ibc::STORE_KEY;
 const TENDERMINT: &str = "07-tendermint";
+const ACKNOWLEDGED: &str = "acknowledge_packet";
 
 /// `ClientKeeper.Route`.
 fn route(ctx: &mut Context<'_>, client_id: &str) -> Result<()> {
@@ -106,11 +108,11 @@ pub(crate) fn update_client(
     Ok(MsgUpdateClientResponse {})
 }
 
-/// `VerifyPacketCommitment`.
-fn verify_commitment(
+/// Verifies that the other chain has a value at a key.
+fn verify(
     ctx: &mut Context<'_>,
     connection: &ConnectionEnd,
-    packet: &Packet,
+    (key, value): (&[u8], &[u8]),
     proof: &[u8],
     proof_height: &Height,
 ) -> Result<()> {
@@ -121,10 +123,8 @@ fn verify_commitment(
     } else {
         delay.div_ceil(block_time)
     };
-    let key =
-        host::packet_commitment_key(&packet.source_port, &packet.source_channel, packet.sequence);
     let counterparty = connection.counterparty.clone().unwrap_or_default();
-    let path = [String::from_utf8_lossy(&key).into_owned()];
+    let path = [String::from_utf8_lossy(key).into_owned()];
     let path = commitment::apply_prefix(counterparty.prefix.as_ref(), &path)?;
 
     let id = connection.client_id.as_str();
@@ -139,15 +139,19 @@ fn verify_commitment(
         block_delay,
         proof,
         &path,
-        Some(&channel::commit_packet(packet)),
+        Some(value),
     )
 }
 
+/// The events of a packet, with its data unless it is acknowledged.
 fn packet_event(name: &str, packet: &Packet, channel: &Channel, ack: Option<&[u8]>) -> [Event; 2] {
     let connection = channel.connection_hops.first().cloned().unwrap_or_default();
     let timeout_height = packet.timeout_height.unwrap_or_default();
-    let mut attributes = vec![
-        ("packet_data_hex", hex::encode(&packet.data)),
+    let mut attributes = vec![];
+    if name != ACKNOWLEDGED {
+        attributes.push(("packet_data_hex", hex::encode(&packet.data)));
+    }
+    attributes.extend([
         ("packet_timeout_height", height::to_string(&timeout_height)),
         (
             "packet_timeout_timestamp",
@@ -158,7 +162,7 @@ fn packet_event(name: &str, packet: &Packet, channel: &Channel, ack: Option<&[u8
         ("packet_src_channel", packet.source_channel.clone()),
         ("packet_dst_port", packet.destination_port.clone()),
         ("packet_dst_channel", packet.destination_channel.clone()),
-    ];
+    ]);
     if let Some(ack) = ack {
         attributes.push(("packet_ack_hex", hex::encode(ack)));
     }
@@ -182,6 +186,160 @@ fn open_channel(ctx: &mut Context<'_>, port: &str, id: &str) -> Result<Channel> 
         )));
     }
     Ok(channel)
+}
+
+fn connection_of(ctx: &mut Context<'_>, channel: &Channel) -> Result<ConnectionEnd> {
+    let hop = channel.connection_hops.first().cloned().unwrap_or_default();
+    connection::get_connection(ctx, &hop)?
+        .ok_or_else(|| connection_errors::connection_not_found(&hop))
+}
+
+fn open_connection(ctx: &mut Context<'_>, channel: &Channel) -> Result<ConnectionEnd> {
+    let connection = connection_of(ctx, channel)?;
+    if connection.state != ConnectionState::Open as i32 {
+        return Err(connection_errors::invalid_connection_state(
+            "connection state is not OPEN",
+        ));
+    }
+    Ok(connection)
+}
+
+/// `ChannelKeeper.SendPacket`. Completes the packet.
+pub(crate) fn send_packet(ctx: &mut Context<'_>, mut packet: Packet) -> Result<Packet> {
+    let (port, id) = (packet.source_port.clone(), packet.source_channel.clone());
+    let channel = open_channel(ctx, &port, &id)?;
+    let sequence = channel::get_next_sequence_send(ctx, &port, &id)?.ok_or_else(|| {
+        channel_errors::sequence_send_not_found(format!(
+            "source port: {port}, source channel: {id}"
+        ))
+    })?;
+    let counterparty = channel.counterparty.clone().unwrap_or_default();
+    packet.sequence = sequence;
+    packet.destination_port = counterparty.port_id;
+    packet.destination_channel = counterparty.channel_id;
+    channel::validate_packet(&packet)
+        .map_err(|e| e.wrap("constructed packet failed basic validation"))?;
+
+    let client = connection_of(ctx, &channel)?.client_id;
+    active_client(ctx, &client).map_err(|e| e.wrap("cannot send packet"))?;
+    route(ctx, &client)?;
+    let latest = client_state(ctx, &client)?
+        .latest_height
+        .unwrap_or_default();
+    if height::is_zero(&latest) {
+        return Err(client_errors::invalid_height(format!(
+            "cannot send packet using client ({client}) with zero height"
+        )));
+    }
+    route(ctx, &client)?;
+    client_state(ctx, &client)?;
+    let latest_time = tm::get_timestamp_at_height(ctx, &client, &latest)?;
+    let timeout_height = packet.timeout_height.unwrap_or_default();
+    if height::timeout_elapsed(
+        &timeout_height,
+        packet.timeout_timestamp,
+        &latest,
+        latest_time,
+    ) {
+        return Err(channel_errors::timeout_elapsed("invalid packet timeout"));
+    }
+
+    channel::set_next_sequence_send(ctx, &port, &id, sequence.wrapping_add(1))?;
+    let commitment = channel::commit_packet(&packet);
+    channel::set_packet_commitment(ctx, &port, &id, sequence, &commitment)?;
+    ctx.events
+        .emit_all(packet_event("send_packet", &packet, &channel, None));
+    Ok(packet)
+}
+
+fn check_version(channel: &Channel) -> Result<()> {
+    let version = &channel.version;
+    if version == transfer::VERSION {
+        return Ok(());
+    }
+    Err(unsupported(&format!("the channel version {version}")))
+}
+
+/// `ChannelKeeper.AcknowledgePacket`: whether the packet was still pending.
+fn settle(ctx: &mut Context<'_>, packet: &Packet, msg: &MsgAcknowledgement) -> Result<bool> {
+    let (port, id) = (&packet.source_port, &packet.source_channel);
+    let channel = open_channel(ctx, port, id)?;
+    let counterparty = channel.counterparty.clone().unwrap_or_default();
+    if (&packet.destination_port, &packet.destination_channel)
+        != (&counterparty.port_id, &counterparty.channel_id)
+    {
+        return Err(channel_errors::invalid_packet(
+            "packet destination doesn't match the counterparty",
+        ));
+    }
+    let connection = open_connection(ctx, &channel)?;
+    let commitment = channel::get_packet_commitment(ctx, port, id, packet.sequence)?;
+    if commitment.is_empty() {
+        return Ok(false);
+    }
+    if channel::ack_marshalling_mismatch(&msg.acknowledgement) {
+        return Err(channel_errors::invalid_acknowledgement(
+            "acknowledgement marshalling error",
+        ));
+    }
+    if commitment != channel::commit_packet(packet) {
+        return Err(channel_errors::invalid_packet(
+            "commitment bytes are not equal",
+        ));
+    }
+    let key = host::packet_acknowledgement_key(
+        &packet.destination_port,
+        &packet.destination_channel,
+        packet.sequence,
+    );
+    let value = channel::commit_acknowledgement(&msg.acknowledgement);
+    let proof_height = msg.proof_height.unwrap_or_default();
+    verify(
+        ctx,
+        &connection,
+        (&key, &value),
+        &msg.proof_acked,
+        &proof_height,
+    )
+    .map_err(|e| e.wrap("failed packet acknowledgement verification"))?;
+    if channel.ordering != Order::Unordered as i32 {
+        return Err(unsupported("an ordered channel"));
+    }
+    ctx.delete(
+        STORE,
+        &host::packet_commitment_key(port, id, packet.sequence),
+    )?;
+    ctx.events
+        .emit_all(packet_event(ACKNOWLEDGED, packet, &channel, None));
+    Ok(true)
+}
+
+pub(crate) fn acknowledge(
+    ctx: &mut Context<'_>,
+    msg: &MsgAcknowledgement,
+) -> Result<MsgAcknowledgementResponse> {
+    x_transfer::relay::acc_address(&msg.signer)
+        .map_err(|e| e.wrap("Invalid address for msg Signer"))?;
+    let packet = msg.packet.clone().unwrap_or_default();
+    if packet.source_port != transfer::PORT {
+        let port = &packet.source_port;
+        return Err(unsupported(&format!("a packet from the port {port}")));
+    }
+    let branch = ctx.branch();
+    let was_pending =
+        settle(ctx, &packet, msg).map_err(|e| e.wrap("acknowledge packet verification failed"))?;
+    if !was_pending {
+        ctx.discard(branch);
+        return Ok(MsgAcknowledgementResponse {
+            result: ResponseResultType::Noop.into(),
+        });
+    }
+    ctx.write(branch);
+    transfer::send::acknowledge_packet(ctx, &packet, &msg.acknowledgement)
+        .map_err(|e| e.wrap("acknowledge packet callback failed"))?;
+    Ok(MsgAcknowledgementResponse {
+        result: ResponseResultType::Success.into(),
+    })
 }
 
 /// Fails for a packet from before an upgrade of the channel.
@@ -208,14 +366,7 @@ fn receive(ctx: &mut Context<'_>, packet: &Packet, msg: &MsgRecvPacket) -> Resul
             "packet source doesn't match the counterparty",
         ));
     }
-    let hop = channel.connection_hops.first().cloned().unwrap_or_default();
-    let connection = connection::get_connection(ctx, &hop)?
-        .ok_or_else(|| connection_errors::connection_not_found(&hop))?;
-    if connection.state != ConnectionState::Open as i32 {
-        return Err(connection_errors::invalid_connection_state(
-            "connection state is not OPEN",
-        ));
-    }
+    let connection = open_connection(ctx, &channel)?;
     let now = u64::try_from(tm::block_time(ctx)).map_err(|e| go_panic(e.to_string()))?;
     let own_height = client::get_self_height(ctx)?;
     let timeout_height = packet.timeout_height.unwrap_or_default();
@@ -223,10 +374,13 @@ fn receive(ctx: &mut Context<'_>, packet: &Packet, msg: &MsgRecvPacket) -> Resul
         return Err(channel_errors::timeout_elapsed("packet timeout elapsed"));
     }
     let proof_height = msg.proof_height.unwrap_or_default();
-    verify_commitment(
+    let key =
+        host::packet_commitment_key(&packet.source_port, &packet.source_channel, packet.sequence);
+    let commitment = channel::commit_packet(packet);
+    verify(
         ctx,
         &connection,
-        packet,
+        (&key, &commitment),
         &msg.proof_commitment,
         &proof_height,
     )
@@ -267,10 +421,7 @@ pub(crate) fn recv_packet(
         });
     };
     ctx.write(branch);
-    if channel.version != transfer::VERSION {
-        let version = &channel.version;
-        return Err(unsupported(&format!("the channel version {version}")));
-    }
+    check_version(&channel)?;
 
     let branch = ctx.branch();
     let before = ctx.events.len();

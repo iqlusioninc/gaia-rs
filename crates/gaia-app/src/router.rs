@@ -10,6 +10,7 @@ use sdk::router::MsgRouter;
 use sdk::{Context, Result};
 
 use crate::liquid::messages as liquid;
+use crate::transfer::send as transfer;
 use crate::wasm::{self, Contracts, MsgExecuteContract};
 use crate::{distribution as rewards, ibc, unsupported};
 
@@ -78,6 +79,8 @@ routes! {
     liquid::MsgWithdrawAllTokenizeShareRecordReward => liquid::withdraw_all,
     ibc::MsgUpdateClient => ibc::update_client,
     ibc::MsgRecvPacket => ibc::recv_packet,
+    ibc::MsgAcknowledgement => ibc::acknowledge,
+    transfer::MsgTransfer => transfer::transfer,
 }
 
 /// Runs a transaction's or a proposal's messages, and those inside them.
@@ -115,6 +118,9 @@ impl MsgRouter for Router<'_> {
     fn validate_basic(&self, msg: &Any) -> Result<()> {
         if msg.type_url == MsgExecuteContract::type_url() {
             return decode::<MsgExecuteContract>(msg)?.validate();
+        }
+        if msg.type_url == transfer::MsgTransfer::type_url() {
+            return transfer::validate_message(&decode(msg)?);
         }
         x_ibc::msgs::validate_basic(msg).unwrap_or(Ok(()))
     }

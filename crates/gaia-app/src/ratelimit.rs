@@ -14,6 +14,7 @@ use x_ibc::router::Acknowledgement;
 
 use crate::mint::load;
 use crate::transfer::{self, Denom};
+use x_transfer::relay::PacketData;
 
 const STORE: &str = "ratelimit";
 const EPOCH_KEY: &[u8] = b"hour-epoch";
@@ -21,8 +22,15 @@ const RATE_LIMIT: &[u8] = b"rate-limit";
 const DENIED_DENOM: &[u8] = b"denom-blacklist";
 /// Pairs of sender and receiver without a limit, despite the name.
 const EXEMPT_PAIR: &[u8] = b"address-blacklist";
-/// Pending sent and received packets, by channel, denom and sequence.
-const PENDING_PACKETS: [&[u8]; 2] = [&[0], &[1]];
+/// Pending packets, by channel, denom and sequence.
+const PENDING_SENT: &[u8] = &[0];
+const PENDING_RECEIVED: &[u8] = &[1];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Direction {
+    Send,
+    Receive,
+}
 
 #[derive(Clone, PartialEq, Message)]
 struct HourEpoch {
@@ -111,7 +119,7 @@ fn pending_packets(channel: &str, denom: &str) -> Vec<u8> {
 
 /// The middleware's `OnRecvPacket`.
 pub(crate) fn receive_packet(ctx: &mut Context<'_>, packet: &Packet) -> Result<Acknowledgement> {
-    let data = transfer::packet_data(packet)?;
+    let data = transfer::packet_data(packet, transfer::INSTRUCTIONS)?;
     let Ok(amount) = Int::parse(&data.amount) else {
         return Ok(Acknowledgement::error(&errors::invalid_request(format!(
             "Unable to cast packet amount '{}' to sdkmath.Int",
@@ -121,14 +129,15 @@ pub(crate) fn receive_packet(ctx: &mut Context<'_>, packet: &Packet) -> Result<A
     let denom = Denom::received(packet, &data.denom)?.0.local_name();
     let channel = &packet.destination_channel;
     let pending = [
-        PENDING_PACKETS[1],
+        PENDING_RECEIVED,
         &pending_packets(channel, &denom),
         &packet.sequence.to_be_bytes(),
     ]
     .concat();
 
-    match add_inflow(
+    match add_flow(
         ctx,
+        Direction::Receive,
         &denom,
         channel,
         &amount,
@@ -143,15 +152,84 @@ pub(crate) fn receive_packet(ctx: &mut Context<'_>, packet: &Packet) -> Result<A
     Ok(ack)
 }
 
-/// `CheckRateLimitAndUpdateFlow` for a received packet. Whether a limit
-/// applies to it.
-fn add_inflow(
+/// The denom, amount and pending key of a sent packet.
+fn sent(packet: &Packet, data: &PacketData) -> Result<(String, Int, Vec<u8>)> {
+    let amount = Int::parse(&data.amount).map_err(|_| {
+        errors::invalid_request(format!(
+            "Unable to cast packet amount '{}' to sdkmath.Int",
+            data.amount
+        ))
+    })?;
+    let denom = Denom::parse(&data.denom)?.local_name();
+    let pending = [
+        PENDING_SENT,
+        &pending_packets(&packet.source_channel, &denom),
+        &packet.sequence.to_be_bytes(),
+    ]
+    .concat();
+    Ok((denom, amount, pending))
+}
+
+/// `SendRateLimitedPacket`, for a packet that was just sent.
+pub(crate) fn send_packet(ctx: &mut Context<'_>, packet: &Packet, data: &PacketData) -> Result<()> {
+    let (denom, amount, pending) = sent(packet, data)?;
+    let parties = [data.sender.as_str(), data.receiver.as_str()];
+    let channel = &packet.source_channel;
+    if add_flow(ctx, Direction::Send, &denom, channel, &amount, parties)? {
+        ctx.set(STORE, pending, vec![])?;
+    }
+    Ok(())
+}
+
+/// `AcknowledgeRateLimitedPacket`: a packet that was not received no longer
+/// counts, if it was sent in the current period.
+pub(crate) fn settle_sent_packet(
     ctx: &mut Context<'_>,
+    packet: &Packet,
+    data: &PacketData,
+    was_received: bool,
+) -> Result<()> {
+    let (denom, amount, pending) = sent(packet, data)?;
+    if was_received {
+        return ctx.delete(STORE, &pending);
+    }
+    let channel = packet.source_channel.as_bytes();
+    let limit_key = key(&[RATE_LIMIT, denom.as_bytes(), channel]);
+    let Some(limit) = ctx.get(STORE, &limit_key)?.filter(|v| !v.is_empty()) else {
+        return ctx.delete(STORE, &pending);
+    };
+    if !ctx.has(STORE, &pending)? {
+        return Ok(());
+    }
+    let mut limit =
+        RateLimit::decode(limit.as_slice()).map_err(|e| sdk::error::go_panic(e.to_string()))?;
+    let flow = limit.flow.get_or_insert_default();
+    let outflow = Int::unmarshal(&flow.outflow)
+        .and_then(|outflow| outflow.checked_sub(&amount))
+        .map_err(math_err)?;
+    let outflow = if outflow.is_negative() {
+        Int::zero()
+    } else {
+        outflow
+    };
+    flow.outflow = outflow.marshal();
+    ctx.set(STORE, limit_key, limit.encode_to_vec())?;
+    ctx.delete(STORE, &pending)
+}
+
+/// `CheckRateLimitAndUpdateFlow`. Whether a limit applies to the packet.
+fn add_flow(
+    ctx: &mut Context<'_>,
+    direction: Direction,
     denom: &str,
     channel: &str,
     amount: &Int,
     [sender, receiver]: [&str; 2],
 ) -> Result<bool> {
+    let (action, name) = match direction {
+        Direction::Send => ("packet_send", "Outflow"),
+        Direction::Receive => ("packet_recv", "Inflow"),
+    };
     let denied = |ctx: &mut Context<'_>, reason: &str, code, log: String| {
         let error = SdkError::new(STORE, code, log);
         ctx.events.emit(event(
@@ -159,7 +237,7 @@ fn add_inflow(
             [
                 ("module", STORE.to_owned()),
                 ("reason", reason.to_owned()),
-                ("action", "packet_recv".to_owned()),
+                ("action", action.to_owned()),
                 ("denom", denom.to_owned()),
                 ("channel_or_client", channel.to_owned()),
                 ("amount", amount.to_string()),
@@ -186,22 +264,26 @@ fn add_inflow(
 
     let quota = limit.quota.clone().unwrap_or_default();
     let flow = limit.flow.get_or_insert_default();
-    let inflow = Int::unmarshal(&flow.inflow)
-        .and_then(|inflow| inflow.checked_add(amount))
+    let (same, opposite, percent) = match direction {
+        Direction::Send => (&mut flow.outflow, &flow.inflow, &quota.max_percent_send),
+        Direction::Receive => (&mut flow.inflow, &flow.outflow, &quota.max_percent_recv),
+    };
+    let total = Int::unmarshal(same)
+        .and_then(|flow| flow.checked_add(amount))
         .map_err(math_err)?;
-    let net = Int::unmarshal(&flow.outflow)
-        .and_then(|outflow| inflow.checked_sub(&outflow))
+    let net = Int::unmarshal(opposite)
+        .and_then(|opposite| total.checked_sub(&opposite))
         .map_err(math_err)?;
     let value = Int::unmarshal(&flow.channel_value).map_err(math_err)?;
-    let percent = Int::unmarshal(&quota.max_percent_recv).map_err(math_err)?;
+    let percent = Int::unmarshal(percent).map_err(math_err)?;
     if exceeds_quota(&net, &value, &percent).map_err(math_err)? {
         let log = format!(
-            "Inflow exceeds quota - Net Inflow: {net}, Channel Value: {value}, \
+            "{name} exceeds quota - Net {name}: {net}, Channel Value: {value}, \
              Threshold: {percent}%: quota exceeded"
         );
         return Err(denied(ctx, "rate_limit_exceeded", 4, log));
     }
-    flow.inflow = inflow.marshal();
+    *same = total.marshal();
     ctx.set(STORE, limit_key, limit.encode_to_vec())?;
     Ok(true)
 }
@@ -233,7 +315,7 @@ fn reset(ctx: &mut Context<'_>, mut limit: RateLimit) -> Result<()> {
     )?;
 
     let packets = pending_packets(&path.channel_or_client_id, &path.denom);
-    for prefix in PENDING_PACKETS {
+    for prefix in [PENDING_SENT, PENDING_RECEIVED] {
         let start = key(&[prefix, &packets]);
         let packets = ctx.iterator(STORE, Some(&start), prefix_end(&start).as_deref())?;
         for (key, _) in packets.into_items()? {
@@ -270,7 +352,7 @@ mod tests {
     }
 
     #[test]
-    fn limits_the_net_inflow() {
+    fn limits_the_net_flow() {
         let exceeds = |net, value| {
             let [net, value, percent] = [net, value, 10].map(Int::from_u64);
             exceeds_quota(&net, &value, &percent).unwrap()
@@ -279,6 +361,54 @@ mod tests {
         assert!(exceeds(101, 1000));
         // Nothing to protect.
         assert!(!exceeds(101, 0));
+    }
+
+    #[test]
+    fn counts_sent_packets_until_they_fail() {
+        let mut stores = MultiStore::new();
+        stores.mount(STORE, Kind::Iavl).unwrap();
+        let ctx = &mut Context::new(&mut stores, Header::default(), ExecMode::Finalize);
+        let (limit_key, mut limit) = limit("uatom", 24);
+        limit.quota = Some(Quota {
+            max_percent_send: b"10".to_vec(),
+            ..Quota::default()
+        });
+        limit.flow = Some(Flow {
+            inflow: b"5".to_vec(),
+            outflow: b"0".to_vec(),
+            channel_value: b"1000".to_vec(),
+        });
+        ctx.set(STORE, limit_key.clone(), limit.encode_to_vec())
+            .unwrap();
+        let outflow = |ctx: &mut Context<'_>| {
+            let limit: RateLimit = load(ctx, STORE, &limit_key).unwrap();
+            limit.flow.unwrap().outflow
+        };
+        let packet = |sequence| Packet {
+            sequence,
+            source_channel: "channel-1".into(),
+            ..Packet::default()
+        };
+        let data = |amount: &str| PacketData {
+            denom: "uatom".into(),
+            amount: amount.into(),
+            ..PacketData::default()
+        };
+
+        // 10% of 1000, and the 5 that came in.
+        send_packet(ctx, &packet(1), &data("60")).unwrap();
+        send_packet(ctx, &packet(2), &data("45")).unwrap();
+        let error = send_packet(ctx, &packet(3), &data("1")).unwrap_err();
+        assert_eq!((error.codespace, error.code), (STORE, 4));
+        assert_eq!(outflow(ctx), b"105");
+
+        settle_sent_packet(ctx, &packet(1), &data("60"), true).unwrap();
+        assert_eq!(outflow(ctx), b"105");
+        settle_sent_packet(ctx, &packet(2), &data("45"), false).unwrap();
+        assert_eq!(outflow(ctx), b"60");
+        // Packets of an earlier period no longer count.
+        settle_sent_packet(ctx, &packet(2), &data("45"), false).unwrap();
+        assert_eq!(outflow(ctx), b"60");
     }
 
     #[test]

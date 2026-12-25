@@ -1,4 +1,6 @@
-//! ibc-go v10 `transfer`: tokens received from other chains.
+//! ibc-go v10 `transfer`: tokens sent to and received from other chains.
+
+pub(crate) mod send;
 
 use celestia_proto::cosmos::bank::v1beta1::{DenomUnit, Metadata};
 use celestia_proto::ibc::core::channel::v1::Packet;
@@ -40,7 +42,7 @@ struct Hop {
 
 impl Denom {
     /// `ExtractDenomFromPath`.
-    fn parse(path: &str) -> Result<Self> {
+    pub(crate) fn parse(path: &str) -> Result<Self> {
         let parts: Vec<&str> = path.split('/').collect();
         let mut trace = vec![];
         let mut rest = parts.as_slice();
@@ -102,13 +104,35 @@ impl Denom {
         }
     }
 
+    /// `HasPrefix`: whether the channel is the last that the token came through.
+    fn came_through(&self, port: &str, channel: &str) -> bool {
+        let last = self.trace.first();
+        last.is_some_and(|hop| hop.port_id == port && hop.channel_id == channel)
+    }
+
+    /// The denom of a token on this chain, by its name here.
+    fn of_local(ctx: &mut Context<'_>, name: &str) -> Result<Self> {
+        let Some(hash) = name.strip_prefix("ibc/") else {
+            return Ok(Self {
+                base: name.to_owned(),
+                trace: vec![],
+            });
+        };
+        let bytes = hex::decode(hash)
+            .map_err(|e| transfer_errors::invalid_denom_for_transfer(&e.to_string()))?;
+        let key = [&[DENOM_KEY], bytes.as_slice()].concat();
+        let denom = ctx.get(x_transfer::STORE_KEY, &key)?;
+        let denom = denom
+            .filter(|denom| !denom.is_empty())
+            .ok_or_else(|| transfer_errors::trace_not_found(hash))?;
+        Self::decode(denom.as_slice()).map_err(|e| sdk::error::go_panic(e.to_string()))
+    }
+
     /// The denom of a received packet on this chain, and whether it returns
     /// to this chain.
     pub(crate) fn received(packet: &Packet, path: &str) -> Result<(Self, bool)> {
         let mut denom = Self::parse(path)?;
-        let returns = denom.trace.first().is_some_and(|hop| {
-            hop.port_id == packet.source_port && hop.channel_id == packet.source_channel
-        });
+        let returns = denom.came_through(&packet.source_port, &packet.source_channel);
         if returns {
             denom.trace.remove(0);
         } else {
@@ -156,16 +180,20 @@ impl Denom {
     }
 }
 
-/// Packet data that Go's various decoders could read differently, or that asks
-/// for more than a transfer, is not supported.
-pub(crate) fn packet_data(packet: &Packet) -> Result<PacketData> {
+/// What the packet-forward and callbacks middlewares look for in the memo of a
+/// received packet.
+pub(crate) const INSTRUCTIONS: &[&str] = &["forward", "dest_callback"];
+
+/// Packet data that Go's various decoders could read differently, or whose memo
+/// has one of the `instructions`, is not supported.
+pub(crate) fn packet_data(packet: &Packet, instructions: &[&str]) -> Result<PacketData> {
     let data = PacketData::decode(&packet.data)
         .map_err(|e| unsupported(&format!("transfer packet data ({e})")))?;
-    // The packet-forward and callbacks middlewares.
     if data.memo.trim_start().starts_with('{') {
         let memo: Option<serde_json::Value> = serde_json::from_str(&data.memo).ok();
         let plain = memo.is_some_and(|memo| {
-            memo.get("forward").is_none() && memo.get("dest_callback").is_none()
+            let mut instructions = instructions.iter();
+            instructions.all(|instruction| memo.get(instruction).is_none())
         });
         if !plain {
             return Err(unsupported("a transfer with instructions in its memo"));
@@ -192,7 +220,7 @@ fn validate(data: &PacketData) -> Result<Int> {
 
 /// The transfer module's `OnRecvPacket`, with the callbacks middleware's.
 pub(crate) fn receive_packet(ctx: &mut Context<'_>, packet: &Packet) -> Result<Acknowledgement> {
-    let data = packet_data(packet)?;
+    let data = packet_data(packet, INSTRUCTIONS)?;
     let result = match validate(&data) {
         Ok(amount) => {
             receive_tokens(ctx, packet, &data, amount).map_err(|error| (error, data.clone()))
@@ -250,13 +278,9 @@ fn receive_tokens(
 
     let (denom, returns) = Denom::received(packet, &data.denom)?;
     let coin = relay::new_coin(&denom.local_name(), amount)?;
-    let coins = Coins(vec![coin.clone()]);
     if returns {
         let (port, id) = (&packet.destination_port, &packet.destination_channel);
-        let escrow = x_transfer::escrow_address(port, id);
-        x_bank::send_coins(ctx, &escrow, &receiver, &coins)
-            .map_err(|e| e.wrap("unable to unescrow tokens"))?;
-        return relay::sub_escrow(ctx, &coin);
+        return release(ctx, port, id, &coin, &receiver);
     }
 
     let key = [&[DENOM_KEY], &denom.hash()[..]].concat();
@@ -275,6 +299,20 @@ fn receive_tokens(
         ],
     ));
     mint(ctx, &coin, &receiver)
+}
+
+/// `UnescrowCoin`.
+fn release(
+    ctx: &mut Context<'_>,
+    port: &str,
+    channel: &str,
+    coin: &Coin,
+    receiver: &[u8],
+) -> Result<()> {
+    let escrow = x_transfer::escrow_address(port, channel);
+    x_bank::send_coins(ctx, &escrow, receiver, &Coins(vec![coin.clone()]))
+        .map_err(|e| e.wrap("unable to unescrow tokens"))?;
+    relay::sub_escrow(ctx, coin)
 }
 
 fn mint(ctx: &mut Context<'_>, coin: &Coin, receiver: &[u8]) -> Result<()> {
@@ -339,7 +377,7 @@ mod tests {
                 ..PacketData::default()
             }
             .marshal_unsorted();
-            packet_data(&packet)
+            packet_data(&packet, INSTRUCTIONS)
         };
         for memo in ["", "forward", r#"{"note":"forward"}"#] {
             assert!(data(memo).is_ok(), "{memo}");
