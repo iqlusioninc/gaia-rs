@@ -26,24 +26,22 @@ long range of blocks. This decides whether the later stages are worth doing.
    occurs in them, so those paths are not checked against mainnet yet.
 3. Execute transactions, one module at a time. **Started** (`gaia-app`): the
    ante and post handlers, and the messages listed in `router.rs`. Blocks
-   34394008 to 34394631 give mainnet's app hashes, gas, results and events.
+   34394008 to 34395024 give mainnet's app hashes, gas, results and events.
    Among their transactions are sends, delegations, reward withdrawals, authz,
    a fee grant, IBC client updates, transfers received, sent and acknowledged,
-   contract calls, a tokenfactory mint by a contract, governance votes, a
-   delegation that becomes tokenized shares, and a withdrawal and transfers of
-   such shares' rewards.
+   contract calls, tokenfactory mints by contracts, governance votes, a
+   delegation that becomes tokenized shares and shares that become one again, and
+   a withdrawal and transfers of such shares' rewards.
    The other listed messages are not checked against mainnet's app hashes yet,
    nor are transfers that are refunded or return a token to its chain.
    Anything else stops the block:
    - CosmWasm beyond executing contracts: storing, instantiating and migrating
      them, and the messages and queries that `wasm/messages.rs` and
-     `wasm/query.rs` do not have, such as gRPC queries. A contract makes one in
-     the next block, 34394632.
+     `wasm/query.rs` do not have.
    - `MsgUpdateParams` of `liquid`.
    - IBC timeouts, handshakes, IBC v2, and memos that forward a packet or call a
-     contract.
-   - The messages of `tokenfactory` and `ratelimit`, and what contracts can do
-     with tokenfactory other than mint.
+     contract. The next block, 34395025, has such a memo.
+   - The messages of `ratelimit`, and those of `tokenfactory` other than minting.
 
 | Modules | Starting point |
 |---|---|
