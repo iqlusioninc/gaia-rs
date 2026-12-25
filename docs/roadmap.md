@@ -26,18 +26,19 @@ long range of blocks. This decides whether the later stages are worth doing.
    occurs in them, so those paths are not checked against mainnet yet.
 3. Execute transactions, one module at a time. **Started** (`gaia-app`): the
    ante and post handlers, and the messages listed in `router.rs`. Blocks
-   34394008 to 34394039 give mainnet's app hashes, gas, results and events.
+   34394008 to 34394040 give mainnet's app hashes, gas, results and events.
    Among their transactions are sends, delegations, reward withdrawals, authz,
-   a fee grant, IBC client updates, a received transfer and three contract
-   calls. The other listed messages are not checked against mainnet yet.
+   a fee grant, IBC client updates, a received transfer, three contract
+   calls, and a withdrawal and transfers of tokenized shares' rewards. The
+   other listed messages are not checked against mainnet's app hashes yet.
    Anything else stops the block:
-   - The messages of `liquid`, which block 34394040 is the first to need.
    - CosmWasm beyond executing contracts: storing, instantiating and migrating
      them, and the messages and queries that `wasm/messages.rs` and
      `wasm/query.rs` do not have, such as minting tokenfactory tokens and gRPC
      queries.
-   - IBC transfers sent, acknowledgements, timeouts, handshakes, IBC v2, and
-     memos that forward a packet or call a contract.
+   - `MsgUpdateParams` of `liquid`.
+   - IBC transfers sent (first in block 34394041), acknowledgements, timeouts,
+     handshakes, IBC v2, and memos that forward a packet or call a contract.
    - Governance votes, which Gaia allows only with a minimum stake.
    - The messages of `tokenfactory` and `ratelimit`.
 

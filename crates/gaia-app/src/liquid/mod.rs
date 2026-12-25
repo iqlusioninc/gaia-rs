@@ -1,12 +1,20 @@
 //! Gaia `x/liquid`: tokenized shares and the liquid staking cap.
 
-use math::{Int, LegacyDec};
+mod cap;
+mod error;
+mod lock;
+pub(crate) mod messages;
+mod records;
+mod rewards;
+
+use math::LegacyDec;
 use prost::Message;
 use sdk::coins::math_err;
 use sdk::error::sdk as errors;
 use sdk::{Context, Result, codec};
 use x_staking::StakingHooks;
 
+use self::lock::Lock;
 use crate::mint::{dec, load};
 
 const STORE: &str = "liquid";
@@ -94,58 +102,15 @@ impl StakingHooks for Hooks {
             .checked_mul(&tokens.truncate_int().to_legacy_dec())
             .map_err(math_err)?
             .truncate_int();
-        let total = match ctx.get(STORE, TOTAL_LIQUID_STAKED)? {
-            Some(bytes) => Int::unmarshal(&bytes).map_err(math_err)?,
-            None => Int::zero(),
-        };
-        let total = total.checked_sub(&slashed).map_err(math_err)?;
+        let total = cap::total(ctx)?.checked_sub(&slashed).map_err(math_err)?;
         if total.is_negative() {
             // Go panics, which halts the chain.
             return Err(errors::logic("liquid: total liquid staked underflows"));
         }
-        ctx.set(STORE, TOTAL_LIQUID_STAKED.to_vec(), total.marshal())
+        cap::set_total(ctx, &total)
     }
 }
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "tests fail by panicking")]
-mod tests {
-    use protobuf_wkt::Timestamp;
-    use sdk::store::{Kind, MultiStore};
-    use sdk::{ExecMode, Header};
-
-    use super::*;
-
-    #[test]
-    fn removes_locks_that_expire_by_the_block_time() {
-        crate::configure_shared_crates().unwrap();
-        let mut stores = MultiStore::new();
-        stores.mount(STORE, Kind::Iavl).unwrap();
-        let time = |seconds| Timestamp { seconds, nanos: 0 };
-        let header = Header {
-            time: time(100),
-            ..Header::default()
-        };
-        let ctx = &mut Context::new(&mut stores, header, ExecMode::Finalize);
-        for seconds in [99, 100, 101] {
-            let address = [u8::try_from(seconds).unwrap(); 20];
-            let lock = address_key(LOCK, &address);
-            ctx.set(STORE, lock, vec![1]).unwrap();
-            let text = sdk::address::to_bech32("cosmos", &address);
-            let pending = PendingAuthorizations {
-                addresses: vec![text],
-            };
-            let queue = sdk::time::format_time_bytes(&time(seconds));
-            let queue = codec::key(&[UNLOCK_QUEUE, &queue]);
-            ctx.set(STORE, queue, pending.encode_to_vec()).unwrap();
-        }
-        begin_block(ctx).unwrap();
-        let left = ctx
-            .iterator(STORE, None, None)
-            .unwrap()
-            .into_items()
-            .unwrap();
-        assert_eq!(left.len(), 2);
-        assert_eq!(left[0].0, address_key(LOCK, &[101; 20]));
-    }
-}
+mod tests;

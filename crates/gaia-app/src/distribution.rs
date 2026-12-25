@@ -99,14 +99,24 @@ pub(crate) fn withdraw_delegator_reward(
         .map_err(|e| invalid_address("validator", &e))?;
     let delegator = sdk::address::acc_codec_to_bytes(&msg.delegator_address)
         .map_err(|e| invalid_address("delegator", &e))?;
-    let validator = x_staking::store::validator(ctx, &operator)?;
-    let delegation = delegation(ctx, &delegator, &operator)?;
-    let to = destination(ctx, &delegator)?;
-    let paid = withdraw_rewards(ctx, &validator, &delegation, &to)?;
-    keeper::initialize_delegation(ctx, &operator, &delegator)?;
+    let paid = withdraw_delegation_rewards(ctx, &delegator, &operator)?;
     Ok(MsgWithdrawDelegatorRewardResponse {
         amount: paid.to_proto(),
     })
+}
+
+/// `WithdrawDelegationRewards`.
+pub(crate) fn withdraw_delegation_rewards(
+    ctx: &mut Context<'_>,
+    delegator: &[u8],
+    operator: &[u8],
+) -> Result<Coins> {
+    let validator = x_staking::store::validator(ctx, operator)?;
+    let delegation = delegation(ctx, delegator, operator)?;
+    let to = destination(ctx, delegator)?;
+    let paid = withdraw_rewards(ctx, &validator, &delegation, &to)?;
+    keeper::initialize_delegation(ctx, operator, delegator)?;
+    Ok(paid)
 }
 
 pub(crate) fn withdraw_validator_commission(
