@@ -1,0 +1,50 @@
+# Roadmap
+
+The method comes from celestia-rs: the Go binary is the reference. Each stage
+is done when Rust and Go agree on real blocks, not when the code is written.
+
+The target is Gaia v29 state onward: cosmos-sdk v0.53, CometBFT v0.38, ibc-go
+v10. Replaying older history would need every earlier version of each module,
+including the removed provider module, and is not planned.
+
+## 1. Verifying follower (done)
+
+Blocks, commits and state proofs checked against mainnet over RPC.
+
+## 2. State machine
+
+Runs behind Go CometBFT over the ABCI socket, and replays mainnet blocks from
+a v29 snapshot. **Done when** app hashes and transaction results match over a
+long range of blocks. This decides whether the later stages are worth doing.
+
+1. Restore a Gaia state-sync snapshot and match the app hash.
+2. Execute empty blocks: `BeginBlock` and `EndBlock` of mint, distribution,
+   slashing, staking, gov, feemarket and liquid.
+3. Execute transactions, one module at a time.
+
+| Modules | Starting point |
+|---|---|
+| auth, bank, staking, distribution, slashing, mint, gov, evidence, authz, feegrant, params, upgrade, consensus | celestia-rs, which ports Celestia's v0.50-based SDK fork. Needs the v0.53 changes, and Celestia's rules and hardcoded names removed |
+| ibc, transfer, icahost, packet forwarding | celestia-rs, which ports ibc-go v8. Needs v10 |
+| icacontroller, ratelimit, 08-wasm | New |
+| feemarket, liquid, tokenfactory, Gaia's own ante, gov and bank changes | New |
+| wasm | New. The CosmWasm VM is already Rust; wasmd's gas accounting and keeper must match Go exactly |
+
+## 3. Full node, then validator
+
+celestia-rs ports Celestia's CometBFT fork. Known differences to handle:
+
+- Block parts: Celestia uses its own propagation reactor and has the standard
+  gossip off by default.
+- `Data` has an extra `hash` and `square_size`. Validating a block with
+  celestia-rs's `ctypes` sets `Data.hash`, which then changes the block's
+  encoding. `gaia-verify` works around this.
+- Celestia's mempool protocol and app-driven timeouts are not CometBFT's.
+
+A validator comes last, with small stake, after long mixed Go and Rust test
+networks.
+
+## Dependency on celestia-rs
+
+Shared crates are pinned to one revision in `Cargo.toml`. Changes that make
+them chain-neutral should go upstream rather than into a fork.

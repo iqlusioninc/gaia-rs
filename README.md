@@ -1,0 +1,51 @@
+# gaia-rs
+
+A Rust implementation of the Cosmos Hub, built on the crates of
+[celestia-rs](https://github.com/celestiaorg/celestia-rs).
+
+**Status: early.** Today this is a *verifying follower*. It reads blocks from
+an untrusted RPC server and checks them. It does **not** execute transactions,
+join the P2P network or validate. Do not use it to secure funds.
+
+## What works
+
+- **`follow`** verifies every block after a trusted header: the validator
+  signatures, that the block encodes to the part set they signed, and the
+  roots of its transactions, last commit, evidence, transaction results and
+  consensus params.
+- **`stores`** proves the root of each of Gaia v29's 25 stores and rebuilds the
+  app hash from them.
+- **`gaia_verify::state::get`** reads one key with a proof that it is present
+  or absent.
+
+Transaction results are checked against what the validators signed, not
+recomputed. That needs the state machine; see the [roadmap](docs/roadmap.md).
+
+## Use
+
+Take the trusted hash from a source other than the RPC server you follow.
+
+```sh
+cargo build --release
+target/release/gaia-rs follow --rpc https://cosmos-rpc.publicnode.com \
+  --trust-height <height> --trust-hash <header hash> --blocks 100
+target/release/gaia-rs stores --rpc https://cosmos-rpc.publicnode.com \
+  --trust-height <recent height> --trust-hash <header hash>
+```
+
+HTTPS requests use the system `curl`. The local clock must be right to within
+10 seconds (`--max-clock-drift-secs`).
+
+## Test
+
+```sh
+cargo test
+```
+
+The tests replay recorded mainnet answers, as served and tampered with.
+`scripts/record-fixture.py` makes a new recording.
+
+## License
+
+[Apache 2.0](LICENSE-APACHE) or [MIT](LICENSE-MIT), at your option. The
+celestia-rs crates are used as dependencies under the same terms.

@@ -1,0 +1,173 @@
+//! Replays recorded mainnet answers (`scripts/record-fixture.py`): blocks
+//! 34498703 (2 txs) and 34498704, and the state after block 34498702.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "tests fail by panicking"
+)]
+
+use std::collections::BTreeMap;
+
+use anyhow::{Context as _, Result};
+use gaia_verify::chain::{Config, Follower, Time};
+use gaia_verify::source::Source;
+use gaia_verify::state;
+use serde_json::Value;
+
+const HEIGHT: i64 = 34_498_702;
+/// Hash of header `HEIGHT`, also read from a second RPC provider.
+const TRUSTED: &str = "A50F80E37B3FF8D405A062E561CAB6DB0764C16C96BF0B86F5A071105EE61F96";
+/// `HEIGHT`'s time (2026-12-25T18:38:08Z) plus 30 s.
+const NOW: Time = Time {
+    seconds: 1_798_223_918,
+    nanos: 0,
+};
+
+struct Recorded(BTreeMap<String, Value>);
+
+impl Recorded {
+    fn load() -> Self {
+        let raw = include_str!("fixtures/cosmoshub-34498702.json");
+        let mut fixture: Value = serde_json::from_str(raw).unwrap();
+        Self(serde_json::from_value(fixture["results"].take()).unwrap())
+    }
+
+    /// The recording with the value at `pointer` in the answer to `path`
+    /// replaced.
+    fn tampered(path: &str, pointer: &str, value: impl Into<Value>) -> Self {
+        let mut recorded = Self::load();
+        let answer = recorded.0.get_mut(path).expect(path);
+        *answer.pointer_mut(pointer).expect(pointer) = value.into();
+        recorded
+    }
+}
+
+impl Source for Recorded {
+    fn get(&self, path: &str) -> Result<Value> {
+        self.0
+            .get(path)
+            .cloned()
+            .with_context(|| format!("not recorded: {path}"))
+    }
+}
+
+fn start(source: &Recorded) -> Result<Follower> {
+    Follower::new(source, HEIGHT, &hex::decode(TRUSTED)?, Config::default())
+}
+
+fn follow_two(source: &Recorded) -> Result<Vec<usize>> {
+    let mut follower = start(source)?;
+    (0..2)
+        .map(|_| Ok(follower.advance(source, NOW)?.txs))
+        .collect()
+}
+
+fn app_hash() -> Vec<u8> {
+    let source = Recorded::load();
+    start(&source)
+        .unwrap()
+        .advance(&source, NOW)
+        .unwrap()
+        .app_hash
+}
+
+#[test]
+fn verifies_mainnet_blocks() {
+    assert_eq!(follow_two(&Recorded::load()).unwrap(), [2, 0]);
+}
+
+#[test]
+fn rejects_another_trusted_hash() {
+    assert!(Follower::new(&Recorded::load(), HEIGHT, &[0; 32], Config::default()).is_err());
+}
+
+#[test]
+fn rejects_an_expired_trusted_header() {
+    let source = Recorded::load();
+    let late = Time {
+        seconds: NOW.seconds + 15 * 24 * 3600,
+        nanos: 0,
+    };
+    let error = start(&source).unwrap().advance(&source, late).unwrap_err();
+    assert!(error.to_string().contains("expired"), "{error}");
+}
+
+/// Every part of an answer that verification relies on, changed in turn.
+#[test]
+fn rejects_tampered_blocks() {
+    let zeros = "0".repeat(64);
+    let cases: [(&str, &str, Value, &str); 6] = [
+        (
+            "/commit?height=34498703",
+            "/signed_header/header/app_hash",
+            zeros.clone().into(),
+            "header 34498703",
+        ),
+        (
+            "/validators?height=34498703&page=1&per_page=100",
+            "/validators/0/voting_power",
+            "1".into(),
+            "header 34498703",
+        ),
+        (
+            "/block?height=34498703",
+            "/block/data/txs/0",
+            "AAAA".into(),
+            "signed part set",
+        ),
+        (
+            "/block?height=34498703",
+            "/block_id/parts/hash",
+            zeros.into(),
+            "another ID",
+        ),
+        (
+            "/block_results?height=34498703",
+            "/txs_results/0/gas_used",
+            "1".into(),
+            "transaction results of block 34498703",
+        ),
+        (
+            "/consensus_params?height=34498703",
+            "/consensus_params/block/max_gas",
+            "1".into(),
+            "consensus params",
+        ),
+    ];
+    for (path, pointer, value, expected) in cases {
+        let error = follow_two(&Recorded::tampered(path, pointer, value)).unwrap_err();
+        let error = format!("{error:#}");
+        assert!(error.contains(expected), "{path} {pointer}: {error}");
+    }
+}
+
+#[test]
+fn rebuilds_the_app_hash_from_the_v29_stores() {
+    let source = Recorded::load();
+    let app_hash = app_hash();
+    let roots = state::store_roots(&source, &state::STORES_V29, HEIGHT, &app_hash).unwrap();
+    assert_eq!(roots.len(), 25);
+    // A store that is left out is noticed, though every other proof holds.
+    let error = state::store_roots(&source, &state::STORES_V29[1..], HEIGHT, &app_hash);
+    assert!(error.unwrap_err().to_string().contains("rebuilt from 24"));
+}
+
+#[test]
+fn proves_present_and_absent_keys() {
+    let app_hash = app_hash();
+    let get = |source: &Recorded, key: &[u8]| state::get(source, "bank", key, HEIGHT, &app_hash);
+    let source = Recorded::load();
+    let supply = get(&source, b"\x00uatom").unwrap().unwrap();
+    let supply: u128 = std::str::from_utf8(&supply).unwrap().parse().unwrap();
+    assert!(supply > 0);
+    assert_eq!(get(&source, &[0xff, 0xee]).unwrap(), None);
+
+    let path = format!(
+        "/abci_query?path=%22/store/bank/key%22&data=0x007561746f6d&height={HEIGHT}&prove=true"
+    );
+    for value in [Value::from("MQ=="), Value::Null] {
+        let source = Recorded::tampered(&path, "/response/value", value);
+        assert!(get(&source, b"\x00uatom").is_err());
+    }
+}
