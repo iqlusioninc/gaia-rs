@@ -12,7 +12,7 @@ use sdk::{Context, Result};
 use crate::liquid::messages as liquid;
 use crate::transfer::send as transfer;
 use crate::wasm::{self, Contracts, MsgExecuteContract};
-use crate::{distribution as rewards, ibc, unsupported};
+use crate::{distribution as rewards, gov as votes, ibc, unsupported};
 
 pub(crate) fn decode<M: Message + Default>(msg: &Any) -> Result<M> {
     M::decode(msg.value.as_slice()).map_err(|e| errors::tx_decode(e.to_string()))
@@ -58,6 +58,10 @@ routes! {
     gov::v1::MsgDeposit => x_gov::msgs::deposit,
     gov::v1::MsgCancelProposal => x_gov::msgs::cancel_proposal,
     gov::v1beta1::MsgDeposit => x_gov::msgs::legacy_deposit,
+    gov::v1::MsgVote => votes::vote,
+    gov::v1::MsgVoteWeighted => votes::vote_weighted,
+    gov::v1beta1::MsgVote => votes::legacy_vote,
+    gov::v1beta1::MsgVoteWeighted => votes::legacy_vote_weighted,
     authz::v1beta1::MsgGrant => |ctx: &mut _, msg: &_| x_authz::handle_grant(ctx, router, msg),
     authz::v1beta1::MsgExec => |ctx: &mut _, msg: &_| wasm::exec(ctx, router, msg),
     authz::v1beta1::MsgRevoke => x_authz::handle_revoke,

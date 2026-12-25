@@ -10,6 +10,7 @@
 
 mod distribution;
 mod feemarket;
+mod gov;
 mod ibc;
 mod liquid;
 mod mint;
