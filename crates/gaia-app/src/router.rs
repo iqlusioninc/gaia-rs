@@ -9,6 +9,7 @@ use sdk::error::sdk as errors;
 use sdk::router::MsgRouter;
 use sdk::{Context, Result};
 
+use crate::liquid::messages as liquid;
 use crate::wasm::{self, Contracts, MsgExecuteContract};
 use crate::{distribution as rewards, ibc, unsupported};
 
@@ -68,6 +69,13 @@ routes! {
         x_bank::vesting_msgs::handle_create_permanent_locked_account,
     vesting::v1beta1::MsgCreatePeriodicVestingAccount =>
         x_bank::vesting_msgs::handle_create_periodic_vesting_account,
+    liquid::MsgTokenizeShares => liquid::tokenize,
+    liquid::MsgRedeemTokensForShares => liquid::redeem,
+    liquid::MsgTransferTokenizeShareRecord => liquid::transfer_record,
+    liquid::MsgDisableTokenizeShares => liquid::disable,
+    liquid::MsgEnableTokenizeShares => liquid::enable,
+    liquid::MsgWithdrawTokenizeShareRecordReward => liquid::withdraw,
+    liquid::MsgWithdrawAllTokenizeShareRecordReward => liquid::withdraw_all,
     ibc::MsgUpdateClient => ibc::update_client,
     ibc::MsgRecvPacket => ibc::recv_packet,
 }
