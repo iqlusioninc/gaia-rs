@@ -44,51 +44,56 @@ struct CodeInfoResponse {
     checksum: String,
 }
 
+/// `QueryHandler.Query`, with `answer` for its plugins. An error is a panic
+/// in Go.
+pub(super) fn sub_query(
+    ctx: &mut Context<'_>,
+    request: &[u8],
+    gas_limit: u64,
+    answer: impl FnOnce(&mut Context<'_>, QueryRequest<Value>) -> Result<Vec<u8>>,
+) -> core::result::Result<SystemResult<ContractResult<Binary>>, BackendError> {
+    let request: QueryRequest<Value> = serde_json::from_slice(request).map_err(|e| {
+        BackendError::user_err(unsupported(&format!("a contract's query ({e})")).log)
+    })?;
+
+    let limit = GasMeter::new(gas_limit / GAS_MULTIPLIER);
+    let outer = std::mem::replace(&mut ctx.gas, limit);
+    let events = ctx.events.take();
+    let depth = ctx.multistore().depth();
+    ctx.branch();
+    let (result, unwound) = unwind::scope(|| answer(ctx, request));
+    while ctx.multistore().depth() > depth {
+        ctx.multistore().discard_branch();
+    }
+    ctx.events.take();
+    ctx.events.emit_all(events);
+    if unwound == Some(Unwind::OutOfGas) {
+        settle_out_of_gas(&mut ctx.gas);
+    }
+    let used = std::mem::replace(&mut ctx.gas, outer).consumed();
+    charge(ctx, used, "contract sub-query").map_err(|_| BackendError::out_of_gas())?;
+
+    match unwound {
+        Some(Unwind::OutOfGas) => Err(BackendError::out_of_gas()),
+        Some(Unwind::Panic(_)) => Err(BackendError::foreign_panic()),
+        None => Ok(match result {
+            Ok(answer) => SystemResult::Ok(ContractResult::Ok(answer.into())),
+            Err(Failure {
+                kind: FailureKind::System(error),
+                ..
+            }) => SystemResult::Err(error),
+            Err(failure) => SystemResult::Ok(ContractResult::Err(failure.into_text())),
+        }),
+    }
+}
+
 impl Router<'_> {
-    /// `QueryHandler.Query`. An error is a panic in Go.
-    pub(super) fn query(
+    /// `QueryPlugins.HandleQuery`, with Gaia's plugins.
+    pub(super) fn answer(
         self,
         ctx: &mut Context<'_>,
-        request: &[u8],
-        gas_limit: u64,
-    ) -> core::result::Result<SystemResult<ContractResult<Binary>>, BackendError> {
-        let request: QueryRequest<Value> = serde_json::from_slice(request).map_err(|e| {
-            BackendError::user_err(unsupported(&format!("a contract's query ({e})")).log)
-        })?;
-
-        let limit = GasMeter::new(gas_limit / GAS_MULTIPLIER);
-        let outer = std::mem::replace(&mut ctx.gas, limit);
-        let events = ctx.events.take();
-        let depth = ctx.multistore().depth();
-        ctx.branch();
-        let (result, unwound) = unwind::scope(|| self.answer(ctx, request));
-        while ctx.multistore().depth() > depth {
-            ctx.multistore().discard_branch();
-        }
-        ctx.events.take();
-        ctx.events.emit_all(events);
-        if unwound == Some(Unwind::OutOfGas) {
-            settle_out_of_gas(&mut ctx.gas);
-        }
-        let used = std::mem::replace(&mut ctx.gas, outer).consumed();
-        charge(ctx, used, "contract sub-query").map_err(|_| BackendError::out_of_gas())?;
-
-        match unwound {
-            Some(Unwind::OutOfGas) => Err(BackendError::out_of_gas()),
-            Some(Unwind::Panic(_)) => Err(BackendError::foreign_panic()),
-            None => Ok(match result {
-                Ok(answer) => SystemResult::Ok(ContractResult::Ok(answer.into())),
-                Err(Failure {
-                    kind: FailureKind::System(error),
-                    ..
-                }) => SystemResult::Err(error),
-                Err(failure) => SystemResult::Ok(ContractResult::Err(failure.into_text())),
-            }),
-        }
-    }
-
-    /// `QueryPlugins.HandleQuery`, with Gaia's plugins.
-    fn answer(self, ctx: &mut Context<'_>, request: QueryRequest<Value>) -> Result<Vec<u8>> {
+        request: QueryRequest<Value>,
+    ) -> Result<Vec<u8>> {
         match request {
             QueryRequest::Bank(BankQuery::Balance { address, denom }) => {
                 let address = parse_address(&address)?;

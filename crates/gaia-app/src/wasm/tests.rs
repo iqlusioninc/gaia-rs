@@ -19,8 +19,8 @@ fn bech32(address: &[u8]) -> String {
     sdk::address::to_bech32("cosmos", address)
 }
 
-/// A contract whose `execute` always returns `response`.
-fn code(response: &str) -> Vec<u8> {
+/// A contract that always returns `response`.
+pub(super) fn code(response: &str) -> Vec<u8> {
     let len = response.len();
     let bytes: String = response.bytes().map(|b| format!("\\{b:02x}")).collect();
     // A region is the offset, capacity and length of some memory.
@@ -45,7 +45,9 @@ fn code(response: &str) -> Vec<u8> {
                 (global.set $free
                     (i32.add (local.get $region) (i32.add (local.get $size) (i32.const 12))))
                 (local.get $region))
-            (func (export "execute") (param i32 i32 i32) (result i32) (i32.const 16)))"#
+            (func (export "execute") (param i32 i32 i32) (result i32) (i32.const 16))
+            (func (export "query") (param i32 i32) (result i32) (i32.const 16))
+            (func (export "sudo") (param i32 i32) (result i32) (i32.const 16)))"#
     );
     wat::parse_str(text).unwrap()
 }
@@ -61,7 +63,8 @@ fn execute<T>(
     let dir = tempfile::tempdir().unwrap();
     let code = code(response);
     let hash = Sha256::digest(&code).to_vec();
-    std::fs::write(dir.path().join(hex::encode(&hash)), &code).unwrap();
+    std::fs::create_dir(dir.path().join("wasm")).unwrap();
+    std::fs::write(dir.path().join("wasm").join(hex::encode(&hash)), &code).unwrap();
 
     let mut stores = MultiStore::new();
     for store in [STORE, x_bank::STORE_KEY, x_auth::STORE_KEY] {

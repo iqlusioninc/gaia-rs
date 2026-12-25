@@ -81,7 +81,9 @@ routes! {
     liquid::MsgEnableTokenizeShares => liquid::enable,
     liquid::MsgWithdrawTokenizeShareRecordReward => liquid::withdraw,
     liquid::MsgWithdrawAllTokenizeShareRecordReward => liquid::withdraw_all,
-    ibc::MsgUpdateClient => ibc::update_client,
+    ibc::MsgUpdateClient => |ctx: &mut _, msg: &_| {
+        ibc::update_client(ctx, router.contracts, msg)
+    },
     ibc::MsgRecvPacket => ibc::recv_packet,
     ibc::MsgAcknowledgement => ibc::acknowledge,
     transfer::MsgTransfer => transfer::transfer,
@@ -133,6 +135,11 @@ impl MsgRouter for Router<'_> {
         }
         if msg.type_url == tokenfactory::MsgBurn::type_url() {
             return tokenfactory::validate_burn(&decode(msg)?).map(|_| ());
+        }
+        if msg.type_url == ibc::MsgUpdateClient::type_url()
+            && let Some(checked) = ibc::validate_wasm_update(&decode(msg)?)
+        {
+            return checked;
         }
         x_ibc::msgs::validate_basic(msg).unwrap_or(Ok(()))
     }

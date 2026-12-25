@@ -1,0 +1,515 @@
+//! 08-wasm v10: light clients that are `CosmWasm` contracts.
+//!
+//! A contract keeps its client's state in the store of x/ibc. Clients can be
+//! updated; creating them, storing their code and verifying packets with them
+//! is not implemented.
+
+use blst::BLST_ERROR;
+use blst::min_pk::{AggregatePublicKey, PublicKey, Signature};
+use celestia_proto::ibc::core::client::v1::Height;
+use celestia_proto::ibc::lightclients::wasm::v1::{ClientMessage, ClientState};
+use cosmwasm_std::{Binary, ContractResult, QueryRequest, Response};
+use prost::{Message, Name};
+use sdk::error::go_panic;
+use sdk::{Context, Result, SdkError};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use x_ibc::client::{self, Status};
+use x_ibc::errors::client as client_errors;
+use x_ibc::host;
+
+use super::vm::{Contracts, Host, Owner};
+use super::{Env, PINNED_INSTANCE_COST, charge, go_json, query, vm_gas_left};
+use crate::unsupported;
+
+pub(crate) const CLIENT_TYPE: &str = "08-wasm";
+/// Has the hashes of the codes that clients may use.
+pub(super) const STORE: &str = CLIENT_TYPE;
+
+const BLS_DOMAIN: &[u8] = b"BLS_SIG_BLS12381G2_XMD:SHA-256_SSWU_RO_POP_";
+const BLS_MESSAGE_LEN: usize = 32;
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum QueryMsg<'a> {
+    Status {},
+    VerifyClientMessage(Update<'a>),
+    CheckForMisbehaviour(Update<'a>),
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum SudoMsg<'a> {
+    UpdateState(Update<'a>),
+    UpdateStateOnMisbehaviour(Update<'a>),
+}
+
+#[derive(Serialize)]
+struct Update<'a> {
+    client_message: &'a Binary,
+}
+
+#[derive(Deserialize)]
+struct StatusResult {
+    status: String,
+}
+
+#[derive(Deserialize)]
+struct MisbehaviourResult {
+    found_misbehaviour: bool,
+}
+
+#[derive(Deserialize)]
+struct UpdateResult {
+    heights: Vec<JsonHeight>,
+}
+
+#[derive(Deserialize)]
+struct JsonHeight {
+    #[serde(default)]
+    revision_number: u64,
+    #[serde(default)]
+    revision_height: u64,
+}
+
+fn error(code: u32, log: &str) -> SdkError {
+    let description = match code {
+        11 => "execution of sub messages is not allowed",
+        12 => "returning events from a contract is not allowed",
+        13 => "returning attributes from a contract is not allowed",
+        14 => "wasm contract call failed",
+        16 => "wasm contract made invalid state modifications",
+        17 => "wasm VM error",
+        3 => "invalid data",
+        _ => "08-wasm",
+    };
+    SdkError::new(CLIENT_TYPE, code, format!("{log}: {description}"))
+}
+
+fn client_state(ctx: &mut Context<'_>, id: &str) -> Result<Option<ClientState>> {
+    let Some(any) = client::get_client_state(ctx, id)? else {
+        return Ok(None);
+    };
+    if any.type_url != ClientState::type_url() {
+        return Err(go_panic(format!("the client {id} has a {}", any.type_url)));
+    }
+    ClientState::decode(any.value.as_slice())
+        .map(Some)
+        .map_err(|e| go_panic(e.to_string()))
+}
+
+/// A client that runs in a contract.
+#[derive(Clone, Copy)]
+pub(crate) struct WasmClient<'a> {
+    pub(crate) contracts: &'a Contracts,
+    pub(crate) id: &'a str,
+}
+
+/// What a contract returned, or why it failed. The error may be one that Go
+/// ignores, unlike one of the outer result.
+type Called<T> = Result<core::result::Result<T, SdkError>>;
+
+impl WasmClient<'_> {
+    fn state(self, ctx: &mut Context<'_>) -> Result<ClientState> {
+        client_state(ctx, self.id)?.ok_or_else(|| client_errors::client_not_found(self.id))
+    }
+
+    /// Calls the contract's `entry` with a JSON message.
+    fn call(
+        self,
+        ctx: &mut Context<'_>,
+        state: &ClientState,
+        message: &impl Serialize,
+        (reason, entry): (&'static str, Entry),
+    ) -> Called<Vec<u8>> {
+        // Unlike in wasmd, this is before the cost of loading the contract.
+        let gas_limit = vm_gas_left(ctx);
+        let env = Env::new(ctx, None, self.id.to_owned());
+        let env = go_json(&env).map_err(|failure| failure.error)?;
+        let message = go_json(message).map_err(|failure| failure.error)?;
+        charge(ctx, PINNED_INSTANCE_COST, reason)?;
+        let prefix = host::client_store_prefix(self.id).as_bytes().to_vec();
+        let result = Host::new(ctx, Owner::LightClient(self.contracts), prefix).run(
+            &state.checksum,
+            gas_limit,
+            |vm| match entry {
+                Entry::Query => cosmwasm_vm::call_query_raw(vm, &env, &message),
+                Entry::Sudo => cosmwasm_vm::call_sudo_raw(vm, &env, &message),
+            },
+        )?;
+        Ok(result.map_err(|e| error(17, &e)))
+    }
+
+    /// `WasmQuery`.
+    fn query(
+        self,
+        ctx: &mut Context<'_>,
+        state: &ClientState,
+        message: &QueryMsg<'_>,
+    ) -> Called<Binary> {
+        const REASON: &str = "Loading CosmWasm module: query";
+        let answer = match self.call(ctx, state, message, (REASON, Entry::Query))? {
+            Ok(answer) => answer,
+            Err(e) => return Ok(Err(e)),
+        };
+        let answer: ContractResult<Binary> = parse(&answer)?;
+        Ok(answer.into_result().map_err(|e| error(14, &e)))
+    }
+
+    /// `WasmSudo`.
+    fn sudo(
+        self,
+        ctx: &mut Context<'_>,
+        state: &ClientState,
+        message: &SudoMsg<'_>,
+    ) -> Result<Binary> {
+        const REASON: &str = "Loading CosmWasm module: sudo";
+        let result = self.call(ctx, state, message, (REASON, Entry::Sudo))??;
+        let result: ContractResult<Response<Value>> = parse(&result)?;
+        let response = result.into_result().map_err(|e| error(14, &e))?;
+        let checksum = hex::encode(&state.checksum);
+        for (code, is_empty) in [
+            (11, response.messages.is_empty()),
+            (12, response.events.is_empty()),
+            (13, response.attributes.is_empty()),
+        ] {
+            if !is_empty {
+                return Err(error(code, &format!("checksum ({checksum})")));
+            }
+        }
+        // `validatePostExecutionClientState`
+        let any = client::get_client_state(ctx, self.id)?
+            .ok_or_else(|| error(16, "light client not found"))?;
+        if any.type_url != ClientState::type_url() {
+            return Err(error(16, "unexpected client state type"));
+        }
+        let after =
+            ClientState::decode(any.value.as_slice()).map_err(|e| error(16, &e.to_string()))?;
+        if after.checksum != state.checksum {
+            let after = hex::encode(&after.checksum);
+            return Err(error(
+                16,
+                &format!("expected checksum {checksum}, got {after}"),
+            ));
+        }
+        Ok(response.data.unwrap_or_default())
+    }
+
+    pub(crate) fn status(self, ctx: &mut Context<'_>) -> Result<Status> {
+        let Some(state) = client_state(ctx, self.id)? else {
+            return Ok(Status::Unknown);
+        };
+        if !ctx.has(STORE, &[&[0], state.checksum.as_slice()].concat())? {
+            return Ok(Status::Unauthorized);
+        }
+        let Ok(answer) = self.query(ctx, &state, &QueryMsg::Status {})? else {
+            return Ok(Status::Unknown);
+        };
+        let result: StatusResult = parse(&answer)?;
+        Ok(match result.status.as_str() {
+            "Active" => Status::Active,
+            "Frozen" => Status::Frozen,
+            "Expired" => Status::Expired,
+            "Unauthorized" => Status::Unauthorized,
+            "Unknown" => Status::Unknown,
+            other => return Err(unsupported(&format!("a client with the status {other}"))),
+        })
+    }
+
+    /// Verifies a client message and updates the client. Returns the new
+    /// heights, or `None` if the message proves misbehaviour.
+    pub(crate) fn update(
+        self,
+        ctx: &mut Context<'_>,
+        message: ClientMessage,
+    ) -> Result<Option<Vec<Height>>> {
+        let client_message = &Binary::new(message.data);
+        // Go loads the state again for each step, which costs gas.
+        let state = self.state(ctx)?;
+        let verify = QueryMsg::VerifyClientMessage(Update { client_message });
+        self.query(ctx, &state, &verify)??;
+
+        let state = self.state(ctx)?;
+        let check = QueryMsg::CheckForMisbehaviour(Update { client_message });
+        let misbehaves = match self.query(ctx, &state, &check)? {
+            Ok(answer) => parse::<MisbehaviourResult>(&answer)?.found_misbehaviour,
+            Err(_) => false,
+        };
+
+        let state = self.state(ctx)?;
+        let panics = |e: SdkError| if e.is_panic() { e } else { go_panic(e.log) };
+        if misbehaves {
+            let update = SudoMsg::UpdateStateOnMisbehaviour(Update { client_message });
+            self.sudo(ctx, &state, &update).map_err(panics)?;
+            return Ok(None);
+        }
+        let update = SudoMsg::UpdateState(Update { client_message });
+        let result = self.sudo(ctx, &state, &update).map_err(panics)?;
+        let result: UpdateResult = parse(&result)?;
+        let heights = result.heights.into_iter().map(|h| Height {
+            revision_number: h.revision_number,
+            revision_height: h.revision_height,
+        });
+        Ok(Some(heights.collect()))
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Entry {
+    Query,
+    Sudo,
+}
+
+/// Go is more lenient, for instance with fields that are missing.
+fn parse<T: serde::de::DeserializeOwned>(json: &[u8]) -> Result<T> {
+    serde_json::from_slice(json)
+        .map_err(|e| unsupported(&format!("a light client's response ({e})")))
+}
+
+/// The message of 08-wasm in a `MsgUpdateClient`, with its `ValidateBasic`.
+pub(crate) fn client_message(any: Option<&celestia_proto::Any>) -> Result<Option<ClientMessage>> {
+    let Some(any) = any.filter(|any| any.type_url == ClientMessage::type_url()) else {
+        return Ok(None);
+    };
+    let message: ClientMessage = crate::router::decode(any)?;
+    if message.data.is_empty() {
+        return Err(error(3, "data cannot be empty"));
+    }
+    Ok(Some(message))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum CustomQuery {
+    AggregateVerify {
+        public_keys: Vec<Binary>,
+        signature: Binary,
+        message: Binary,
+    },
+    Aggregate {
+        public_keys: Vec<Binary>,
+    },
+}
+
+/// `QueryPlugins.HandleQuery`, with Gaia's plugins.
+pub(super) fn answer(request: QueryRequest<Value>) -> super::Result<Vec<u8>> {
+    match request {
+        QueryRequest::Custom(request) => {
+            let query = serde_json::from_value(request)
+                .map_err(|e| unsupported(&format!("a light client's custom query ({e})")))?;
+            verify_bls(&query)
+        }
+        #[expect(deprecated, reason = "wasmvm still names it so")]
+        QueryRequest::Stargate { path, .. } => {
+            let accepted = [
+                "/ibc.core.client.v1.Query/VerifyMembership",
+                "/ibc.core.client.v1.Query/ClientState",
+                "/ibc.core.client.v1.Query/ConsensusState",
+                "/ibc.core.connection.v1.Query/Connection",
+            ];
+            if accepted.contains(&path.as_str()) {
+                return Err(unsupported(&format!("a light client's query of {path}")).into());
+            }
+            Err(query::not_allowed(format!(
+                "'{path}' path is not allowed from the contract"
+            )))
+        }
+        _ => Err(query::not_allowed("Unsupported query request".into())),
+    }
+}
+
+/// `blsverifier.CustomQuerier`. Contracts see only that there is an error.
+fn verify_bls(query: &CustomQuery) -> super::Result<Vec<u8>> {
+    let failed = |what: &str| sdk::error::internal(format!("failed to {what}"));
+    let aggregate = |keys| aggregate(keys).ok_or_else(|| failed("aggregate public keys"));
+    match query {
+        CustomQuery::Aggregate { public_keys } => {
+            let key = aggregate(public_keys)?;
+            go_json(&Binary::from(&key.compress()))
+        }
+        CustomQuery::AggregateVerify {
+            public_keys,
+            signature,
+            message,
+        } => {
+            if message.len() != BLS_MESSAGE_LEN {
+                return Err(failed("verify a message that is not a hash").into());
+            }
+            let key = aggregate(public_keys)?;
+            let signature = Signature::uncompress(signature)
+                .and_then(|signature| signature.validate(false).map(|()| signature))
+                .map_err(|_| failed("verify signature"))?;
+            let result = signature.verify(false, message, BLS_DOMAIN, &[], &key, false);
+            go_json(&(result == BLST_ERROR::BLST_SUCCESS))
+        }
+    }
+}
+
+/// Prysm's `AggregatePublicKeys`.
+fn aggregate(keys: &[Binary]) -> Option<PublicKey> {
+    let mut valid = vec![];
+    for key in keys {
+        let key = PublicKey::uncompress(key).ok()?;
+        key.validate().ok()?;
+        valid.push(key);
+    }
+    let keys: Vec<&PublicKey> = valid.iter().collect();
+    let aggregate = AggregatePublicKey::aggregate(&keys, false).ok()?;
+    Some(aggregate.to_public_key())
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "tests fail by panicking")]
+
+    use blst::min_pk::{AggregateSignature, SecretKey};
+    use cosmwasm_std::SystemError;
+    use sdk::store::{Kind, MultiStore};
+    use sdk::{ExecMode, Header};
+    use serde_json::json;
+    use sha2::{Digest, Sha256};
+
+    use super::super::FailureKind;
+    use super::*;
+
+    const ID: &str = "08-wasm-7";
+
+    fn keys() -> Vec<SecretKey> {
+        let key = |n| SecretKey::key_gen(&[n; 32], &[]).unwrap();
+        vec![key(1), key(2), key(3)]
+    }
+
+    fn public_keys(keys: &[SecretKey]) -> Vec<Binary> {
+        let public = |key: &SecretKey| Binary::from(&key.sk_to_pk().compress());
+        keys.iter().map(public).collect()
+    }
+
+    fn ask(query: Value) -> super::super::Result<Vec<u8>> {
+        answer(QueryRequest::Custom(query))
+    }
+
+    #[test]
+    fn verifies_aggregate_signatures() {
+        let keys = keys();
+        let message = [9; 32];
+        let signatures: Vec<_> = keys
+            .iter()
+            .map(|key| key.sign(&message, BLS_DOMAIN, &[]))
+            .collect();
+        let signatures: Vec<_> = signatures.iter().collect();
+        let signature = AggregateSignature::aggregate(&signatures, true).unwrap();
+        let signature = Binary::from(&signature.to_signature().compress());
+        let query = |keys: &[SecretKey], message: &[u8]| {
+            ask(json!({"aggregate_verify": {
+                "public_keys": public_keys(keys),
+                "signature": signature,
+                "message": Binary::from(message),
+            }}))
+        };
+        assert_eq!(query(&keys, &message).unwrap(), b"true");
+        assert_eq!(query(&keys, &[8; 32]).unwrap(), b"false");
+        assert_eq!(query(&keys[..2], &message).unwrap(), b"false");
+
+        // Contracts see the same for every error.
+        for failure in [
+            query(&keys, &[9; 31]).unwrap_err(),
+            query(&[], &message).unwrap_err(),
+        ] {
+            assert_eq!(failure.into_text(), "codespace: undefined, code: 1");
+        }
+    }
+
+    #[test]
+    fn aggregates_public_keys() {
+        let one = public_keys(&keys()[..1]);
+        let answer = ask(json!({"aggregate": {"public_keys": one}})).unwrap();
+        assert_eq!(answer, serde_json::to_vec(&one[0]).unwrap());
+        let mut infinity = [0; 48];
+        infinity[0] = 0xc0;
+        let keys = [Binary::from(&infinity)];
+        ask(json!({"aggregate": {"public_keys": keys}})).unwrap_err();
+    }
+
+    #[test]
+    fn refuses_other_queries() {
+        let request = json!({"bank": {"supply": {"denom": "uatom"}}});
+        let failure = answer(serde_json::from_value(request).unwrap()).unwrap_err();
+        let kind = "Unsupported query request".to_owned();
+        assert!(matches!(
+            failure.kind,
+            FailureKind::System(SystemError::UnsupportedRequest { kind: k }) if k == kind
+        ));
+    }
+
+    /// Runs `check` on a client whose contract gives `response` to every call.
+    fn with_client<T>(
+        response: &str,
+        check: impl FnOnce(&mut Context<'_>, WasmClient<'_>, &ClientState) -> T,
+    ) -> T {
+        crate::configure_shared_crates().unwrap();
+        let code = super::super::tests::code(response);
+        let checksum = Sha256::digest(&code).to_vec();
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(STORE)).unwrap();
+        let file = dir.path().join(STORE).join(hex::encode(&checksum));
+        std::fs::write(file, &code).unwrap();
+
+        let mut stores = MultiStore::new();
+        for store in [STORE, x_ibc::STORE_KEY] {
+            stores.mount(store, Kind::Iavl).unwrap();
+        }
+        let ctx = &mut Context::new(&mut stores, Header::default(), ExecMode::Finalize);
+        let state = ClientState {
+            checksum: checksum.clone(),
+            ..ClientState::default()
+        };
+        let stored = celestia_proto::Any::pack(&state).encode_to_vec();
+        ctx.set(x_ibc::STORE_KEY, host::full_client_state_key(ID), stored)
+            .unwrap();
+        ctx.set(STORE, [&[0], checksum.as_slice()].concat(), vec![])
+            .unwrap();
+        let contracts = &Contracts::new(dir.path().to_owned());
+        check(ctx, WasmClient { contracts, id: ID }, &state)
+    }
+
+    fn update(response: &str) -> Result<Binary> {
+        let client_message = &Binary::new(vec![1]);
+        let message = SudoMsg::UpdateState(Update { client_message });
+        with_client(response, |ctx, client, state| {
+            client.sudo(ctx, state, &message)
+        })
+    }
+
+    #[test]
+    fn reads_the_status() {
+        let active = Binary::new(br#"{"status":"Active"}"#.to_vec());
+        let response = json!({ "ok": active }).to_string();
+        with_client(&response, |ctx, client, state| {
+            assert_eq!(client.status(ctx).unwrap(), Status::Active);
+            let key = [&[0], state.checksum.as_slice()].concat();
+            ctx.delete(STORE, &key).unwrap();
+            assert_eq!(client.status(ctx).unwrap(), Status::Unauthorized);
+        });
+        with_client(r#"{"error":"broken"}"#, |ctx, client, _| {
+            assert_eq!(client.status(ctx).unwrap(), Status::Unknown);
+        });
+    }
+
+    #[test]
+    fn allows_only_data_in_a_response() {
+        let with = |field: &str, value: Value| {
+            let mut response =
+                json!({"messages": [], "attributes": [], "events": [], "data": "AQ=="});
+            response[field] = value;
+            update(&json!({ "ok": response }).to_string())
+        };
+        assert_eq!(with("data", json!("AQ==")).unwrap().as_slice(), [1]);
+        let events = json!([{"type": "event", "attributes": []}]);
+        assert_eq!(with("events", events).unwrap_err().code, 12);
+        let attributes = json!([{"key": "a", "value": "b"}]);
+        assert_eq!(with("attributes", attributes).unwrap_err().code, 13);
+        let error = update(r#"{"error":"broken"}"#).unwrap_err();
+        assert_eq!((error.codespace, error.code), (CLIENT_TYPE, 14));
+        assert_eq!(error.log, "broken: wasm contract call failed");
+    }
+}

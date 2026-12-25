@@ -13,6 +13,7 @@ pub(crate) use celestia_proto::ibc::core::client::v1::MsgUpdateClient;
 use celestia_proto::ibc::core::client::v1::{Height, MsgUpdateClientResponse};
 use celestia_proto::ibc::core::connection::v1::{ConnectionEnd, State as ConnectionState};
 use celestia_proto::ibc::lightclients::tendermint::v1::ClientState as TendermintState;
+use prost::Message;
 use sdk::error::go_panic;
 use sdk::event::event;
 use sdk::{Context, Result};
@@ -23,20 +24,26 @@ use x_ibc::errors::{
 use x_ibc::lightclients::tendermint as tm;
 use x_ibc::{channel, client, commitment, connection, height, host};
 
+use crate::wasm::Contracts;
+use crate::wasm::light_client::{self, WasmClient};
 use crate::{ratelimit, transfer, unsupported};
 
 const STORE: &str = x_ibc::STORE_KEY;
 const TENDERMINT: &str = "07-tendermint";
 const ACKNOWLEDGED: &str = "acknowledge_packet";
 
-/// `ClientKeeper.Route`.
-fn route(ctx: &mut Context<'_>, client_id: &str) -> Result<()> {
+/// `ClientKeeper.Route`, for a client of the type `expected`.
+fn route_to(ctx: &mut Context<'_>, client_id: &str, expected: &str) -> Result<()> {
     let client_type = client_id.rsplit_once('-').map_or("", |(name, _)| name);
     let params = client::get_params(ctx)?;
-    if client_type != TENDERMINT || !client::is_allowed_client(&params, client_type) {
+    if client_type != expected || !client::is_allowed_client(&params, client_type) {
         return Err(unsupported(&format!("the light client {client_id}")));
     }
     Ok(())
+}
+
+fn route(ctx: &mut Context<'_>, client_id: &str) -> Result<()> {
+    route_to(ctx, client_id, TENDERMINT)
 }
 
 fn client_state(ctx: &mut Context<'_>, client_id: &str) -> Result<TendermintState> {
@@ -55,6 +62,10 @@ fn active_client(ctx: &mut Context<'_>, client_id: &str) -> Result<()> {
         Some(_) => return Err(unsupported(&format!("the light client {client_id}"))),
         None => Status::Unknown,
     };
+    check_active(client_id, status)
+}
+
+fn check_active(client_id: &str, status: Status) -> Result<()> {
     if status == Status::Active {
         return Ok(());
     }
@@ -64,21 +75,94 @@ fn active_client(ctx: &mut Context<'_>, client_id: &str) -> Result<()> {
     )))
 }
 
+/// `MsgUpdateClient.ValidateBasic` with a message for a client of 08-wasm.
+/// `None` for other clients.
+pub(crate) fn validate_wasm_update(msg: &MsgUpdateClient) -> Option<Result<()>> {
+    let message = light_client::client_message(msg.client_message.as_ref()).transpose()?;
+    let signer = sdk::address::acc_from_bech32_go_v(&msg.signer).map_err(|e| {
+        x_ibc::errors::ibc::invalid_address(format!("string could not be parsed as address: {e}"))
+    });
+    Some(
+        signer
+            .and(message)
+            .and_then(|_| host::client_identifier_validator(&msg.client_id)),
+    )
+}
+
 pub(crate) fn update_client(
     ctx: &mut Context<'_>,
+    contracts: &Contracts,
     msg: &MsgUpdateClient,
 ) -> Result<MsgUpdateClientResponse> {
     let id = msg.client_id.as_str();
-    let ClientMessage::Tendermint(message) = ClientMessage::from_any(msg.client_message.as_ref())?
-    else {
+    check_relayer(ctx, id, &msg.signer)?;
+    let any = msg.client_message.as_ref();
+    let (client_type, heights) = if let Some(message) = light_client::client_message(any)? {
+        route_to(ctx, id, light_client::CLIENT_TYPE)?;
+        let client = WasmClient { contracts, id };
+        let status = client.status(ctx)?;
+        check_active(id, status)?;
+        (light_client::CLIENT_TYPE, client.update(ctx, message)?)
+    } else {
+        (TENDERMINT, update_tendermint(ctx, id, any)?)
+    };
+    let mut attributes = vec![
+        ("client_id", id.to_owned()),
+        ("client_type", client_type.to_owned()),
+    ];
+    let name = if let Some(heights) = heights {
+        let heights: Vec<String> = heights.iter().map(height::to_string).collect();
+        let first = heights.first().cloned().unwrap_or_default();
+        attributes.push(("consensus_height", first));
+        attributes.push(("consensus_heights", heights.join(",")));
+        "update_client"
+    } else {
+        "client_misbehaviour"
+    };
+    ctx.events.emit_all([
+        event(name, attributes),
+        event("message", [("module", "ibc_client")]),
+    ]);
+    Ok(MsgUpdateClientResponse {})
+}
+
+/// The configuration that IBC v2 has for a client.
+#[derive(Clone, PartialEq, Message)]
+struct Config {
+    #[prost(string, repeated, tag = "1")]
+    allowed_relayers: Vec<String>,
+}
+
+/// `Config.IsAllowedRelayer`: a client can have a list of who may update it.
+fn check_relayer(ctx: &mut Context<'_>, id: &str, signer: &str) -> Result<()> {
+    let key = [host::client_store_prefix(id).as_bytes(), b"config"].concat();
+    let config = ctx.get(STORE, &key)?.unwrap_or_default();
+    let config = Config::decode(config.as_slice()).map_err(|e| go_panic(e.to_string()))?;
+    if config.allowed_relayers.is_empty() {
+        return Ok(());
+    }
+    let parse =
+        |address: &str| sdk::address::acc_from_bech32(address).map_err(|error| go_panic(error.log));
+    let relayer = parse(signer)?;
+    for allowed in &config.allowed_relayers {
+        if parse(allowed)? == relayer {
+            return Ok(());
+        }
+    }
+    Err(x_ibc::errors::ibc::unauthorized(format!(
+        "relayer {signer} is not authorized to update client {id}"
+    )))
+}
+
+/// The new heights, or `None` if the message proves misbehaviour.
+fn update_tendermint(
+    ctx: &mut Context<'_>,
+    id: &str,
+    message: Option<&celestia_proto::Any>,
+) -> Result<Option<Vec<Height>>> {
+    let ClientMessage::Tendermint(message) = ClientMessage::from_any(message)? else {
         return Err(unsupported("a solo machine's client message"));
     };
-    // IBC v2 can restrict who may update a client.
-    let config = [host::client_store_prefix(id).as_bytes(), b"config"].concat();
-    if ctx.get(STORE, &config)?.is_some_and(|c| !c.is_empty()) {
-        return Err(unsupported("a client with a list of relayers"));
-    }
-
     active_client(ctx, id)?;
     let state = client_state(ctx, id)?;
     tm::verify_client_message(ctx, id, &state, &message)?;
@@ -86,26 +170,11 @@ pub(crate) fn update_client(
     client_state(ctx, id)?;
     let misbehaves = tm::check_for_misbehaviour(ctx, id, &message)?;
     let state = client_state(ctx, id)?;
-    let mut attributes = vec![
-        ("client_id", id.to_owned()),
-        ("client_type", TENDERMINT.to_owned()),
-    ];
-    let name = if misbehaves {
+    if misbehaves {
         tm::update_state_on_misbehaviour(ctx, id, &state)?;
-        "client_misbehaviour"
-    } else {
-        let heights = tm::update_state(ctx, id, &state, &message)?;
-        let heights: Vec<String> = heights.iter().map(height::to_string).collect();
-        let first = heights.first().cloned().unwrap_or_default();
-        attributes.push(("consensus_height", first));
-        attributes.push(("consensus_heights", heights.join(",")));
-        "update_client"
-    };
-    ctx.events.emit_all([
-        event(name, attributes),
-        event("message", [("module", "ibc_client")]),
-    ]);
-    Ok(MsgUpdateClientResponse {})
+        return Ok(None);
+    }
+    tm::update_state(ctx, id, &state, &message).map(Some)
 }
 
 /// Verifies that the other chain has a value at a key.
@@ -471,4 +540,34 @@ pub(crate) fn write_acknowledgement(
     let events = packet_event("write_acknowledgement", packet, &channel, Some(ack));
     ctx.events.emit_all(events);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "tests fail by panicking")]
+
+    use sdk::store::{Kind, MultiStore};
+    use sdk::{ExecMode, Header};
+
+    use super::*;
+
+    #[test]
+    fn a_client_can_have_a_list_of_relayers() {
+        crate::configure_shared_crates().unwrap();
+        let [listed, other] = [[1; 20], [2; 20]].map(|a| sdk::address::to_bech32("cosmos", &a));
+        let mut stores = MultiStore::new();
+        stores.mount(STORE, Kind::Iavl).unwrap();
+        let ctx = &mut Context::new(&mut stores, Header::default(), ExecMode::Finalize);
+        check_relayer(ctx, "08-wasm-7", &other).unwrap();
+
+        let config = Config {
+            allowed_relayers: vec![listed.clone()],
+        };
+        let key = b"clients/08-wasm-7/config".to_vec();
+        ctx.set(STORE, key, config.encode_to_vec()).unwrap();
+        check_relayer(ctx, "08-wasm-7", &listed).unwrap();
+        check_relayer(ctx, "08-wasm-8", &other).unwrap();
+        let error = check_relayer(ctx, "08-wasm-7", &other).unwrap_err();
+        assert_eq!((error.codespace, error.code), ("ibc", 2));
+    }
 }

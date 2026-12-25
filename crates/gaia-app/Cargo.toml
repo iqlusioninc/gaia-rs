@@ -12,6 +12,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+blst.workspace = true
 celestia-core-proto.workspace = true
 celestia-proto.workspace = true
 cosmwasm-std.workspace = true
