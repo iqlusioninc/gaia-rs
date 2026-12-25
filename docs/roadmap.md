@@ -24,7 +24,17 @@ long range of blocks. This decides whether the later stages are worth doing.
    **Done** (`gaia-app`): blocks 34394001 to 34394007 give mainnet's app hashes
    and events. No quota reset, slash, passed proposal or validator set change
    occurs in them, so those paths are not checked against mainnet yet.
-3. Execute transactions, one module at a time.
+3. Execute transactions, one module at a time. **Started** (`gaia-app`): the
+   ante and post handlers, and the messages listed in `router.rs`. Blocks
+   34394008 to 34394012 give mainnet's app hashes, gas, results and events.
+   Their six transactions send, delegate, withdraw rewards, use authz and a fee
+   grant, update IBC clients and receive a transfer. The other listed messages
+   are not checked against mainnet yet. Anything else stops the block:
+   - CosmWasm, which block 34394013 is the first to need.
+   - IBC transfers sent, acknowledgements, timeouts, handshakes, IBC v2, and
+     memos that forward a packet or call a contract.
+   - Governance votes, which Gaia allows only with a minimum stake.
+   - The messages of `liquid`, `tokenfactory` and `ratelimit`.
 
 | Modules | Starting point |
 |---|---|
@@ -53,5 +63,6 @@ networks.
 Shared crates are pinned to one revision in `Cargo.toml`. Changes that make
 them chain-neutral should go upstream rather than into a fork.
 
-The pinned revision is on a fork branch for now. It has one commit that is not
-upstream yet: a feature of `sdk` that selects the `cosmos` address prefixes.
+The pinned revision is on a fork branch until
+[celestia-rs#1135](https://github.com/celestiaorg/celestia-rs/pull/1135), which
+makes the address prefixes a setting, is merged.

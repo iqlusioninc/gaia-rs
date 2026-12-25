@@ -2,14 +2,22 @@
 
 use math::{Int, LegacyDec};
 use prost::Message;
+use sdk::coins::{Coin, Coins, math_err};
 use sdk::error::sdk as errors;
-use sdk::{Context, Result};
+use sdk::event::event;
+use sdk::tx::Tx;
+use sdk::{Context, Result, SdkError};
+use x_ante::{Fail, txview};
 
 use crate::mint::load;
+use crate::unsupported;
 
 const STORE: &str = "feemarket";
 const PARAMS_KEY: &[u8] = &[1];
 const STATE_KEY: &[u8] = &[2];
+const ENABLED_HEIGHT_KEY: &[u8] = &[3];
+/// The module account that holds a transaction's fee while it runs.
+const FEE_COLLECTOR: &str = "feemarket-fee-collector";
 
 #[derive(Clone, PartialEq, Message)]
 struct Params {
@@ -29,8 +37,12 @@ struct Params {
     max_learning_rate: Vec<u8>,
     #[prost(uint64, tag = "8")]
     max_block_utilization: u64,
+    #[prost(string, tag = "10")]
+    fee_denom: String,
     #[prost(bool, tag = "11")]
     enabled: bool,
+    #[prost(bool, tag = "12")]
+    distribute_fees: bool,
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -111,6 +123,161 @@ fn next(mut state: State, params: &Params) -> Option<State> {
     Some(state)
 }
 
+/// `GetMinGasPrice`, for the fee market's own denom.
+fn min_gas_price(ctx: &mut Context<'_>) -> Result<LegacyDec> {
+    let state: State = load(ctx, STORE, STATE_KEY)?;
+    load::<Params>(ctx, STORE, PARAMS_KEY)?;
+    dec(&state.base_gas_price).map_err(math_err)
+}
+
+/// `CheckTxFee`: the fee must pay for the gas limit. Returns the fee for the
+/// gas consumed so far.
+fn consumed_fee(
+    ctx: &Context<'_>,
+    price: &LegacyDec,
+    fee: &Coin,
+    gas_limit: u64,
+) -> Result<Option<Int>> {
+    if price.is_zero() {
+        return Ok(None);
+    }
+    let cost = |gas| {
+        from_u64(gas)
+            .checked_mul(price)
+            .and_then(|cost| cost.ceil())
+            .and_then(|cost| cost.round_int())
+            .map_err(math_err)
+    };
+    let (required, consumed) = (cost(gas_limit)?, cost(ctx.gas.consumed())?);
+    if fee.amount < required {
+        return Err(errors::insufficient_fee(format!(
+            "got: {fee} required: {required}{}, minGasPrice: {price}{}, gas: {}",
+            fee.denom,
+            fee.denom,
+            ctx.gas.consumed()
+        )));
+    }
+    Ok(Some(consumed))
+}
+
+/// The one coin that a transaction must pay with, and its gas limit.
+fn fee(tx: &Tx, params: &Params) -> Result<(Coin, u64)> {
+    let fee = tx.auth_info.fee.clone().unwrap_or_default();
+    if fee.gas_limit == 0 {
+        return Err(SdkError::new("sdk", 41, "must provide positive gas"));
+    }
+    match fee.amount.as_slice() {
+        [] => Err(SdkError::new("feemarket", 1, "no fee coin provided")),
+        [coin] if coin.denom == params.fee_denom => Ok((Coin::from_proto(coin)?, fee.gas_limit)),
+        [coin] => Err(unsupported(&format!("a fee in {}", coin.denom))),
+        _ => Err(SdkError::new("feemarket", 2, "too many fee coins provided")),
+    }
+}
+
+fn coins(coin: &Coin) -> Coins {
+    Coins(if coin.is_zero() {
+        vec![]
+    } else {
+        vec![coin.clone()]
+    })
+}
+
+/// `FeeMarketCheckDecorator`: checks the fee and moves it to the module.
+pub(crate) fn escrow_fee(ctx: &mut Context<'_>, tx: &Tx) -> Result<()> {
+    let params: Params = load(ctx, STORE, PARAMS_KEY)?;
+    if !params.enabled {
+        return Err(unsupported("transactions without the fee market"));
+    }
+    load::<Params>(ctx, STORE, PARAMS_KEY)?;
+    let (fee, gas_limit) = fee(tx, &params)?;
+    let price = min_gas_price(ctx)?;
+    consumed_fee(ctx, &price, &fee, gas_limit).map_err(|e| e.wrap("error checking fee"))?;
+
+    let view = |fail| match fail {
+        Fail::Err(e) | Fail::ZeroCtx(e) => e,
+        Fail::Panic(log) => sdk::error::go_panic(log),
+    };
+    let mut payer = txview::fee_payer(tx).map_err(view)?;
+    if let Some(granter) = txview::fee_granter(tx).map_err(view)? {
+        if granter != payer {
+            x_feegrant::use_granted_fees(ctx, &granter, &payer, &coins(&fee), tx.msgs())?;
+        }
+        payer = granter;
+    }
+    if x_auth::get_account(ctx, &payer)?.is_none() {
+        return Err(errors::unknown_address("the fee payer does not exist"));
+    }
+    // SendCoinsFromAccountToModule. The shared x/auth does not know this
+    // module account.
+    let collector = x_auth::module_address(FEE_COLLECTOR);
+    if x_auth::get_account(ctx, &collector)?.is_none() {
+        return Err(unsupported("creating the fee market's account"));
+    }
+    x_bank::send_coins(ctx, &payer, &collector, &coins(&fee))
+        .map_err(|e| e.wrap("error escrowing funds"))?;
+    // The priority of the transaction, which only matters in the mempool.
+    min_gas_price(ctx)?;
+    Ok(())
+}
+
+/// `FeeMarketDeductDecorator`: pays for the gas that was used, and gives the
+/// rest of the fee to the proposer.
+pub(crate) fn pay_fee(ctx: &mut Context<'_>, tx: &Tx) -> Result<()> {
+    let params: Params = load(ctx, STORE, PARAMS_KEY)?;
+    let enabled_height = ctx.get(STORE, ENABLED_HEIGHT_KEY)?;
+    let enabled_height = enabled_height
+        .and_then(|height| String::from_utf8(height).ok()?.parse().ok())
+        .unwrap_or(-1);
+    if !params.enabled || ctx.height() <= enabled_height {
+        return Err(unsupported("transactions without the fee market"));
+    }
+    let mut state: State = load(ctx, STORE, STATE_KEY)?;
+    let gas = ctx.gas.consumed();
+    let (fee, gas_limit) = fee(tx, &params)?;
+    let price = min_gas_price(ctx)?;
+    let Some(paid) = consumed_fee(ctx, &price, &fee, gas_limit)? else {
+        return Err(unsupported("a gas price of zero"));
+    };
+    let tip = fee.amount.checked_sub(&paid).map_err(math_err)?;
+    if tip.is_negative() {
+        return Err(sdk::error::go_panic("negative coin amount"));
+    }
+    let paid = Coin::with_amount(fee.denom.clone(), paid);
+    let tip = Coin::with_amount(fee.denom, tip);
+
+    let params: Params = load(ctx, STORE, PARAMS_KEY)?;
+    let collector = x_auth::module_address(FEE_COLLECTOR);
+    if params.distribute_fees {
+        let to = x_bank::module_account_addr(ctx, "fee_collector")?;
+        x_bank::send_coins(ctx, &collector, &to, &coins(&paid))?;
+    }
+    let proposer = ctx.header.proposer_address.clone();
+    if x_bank::is_blocked(&proposer) {
+        return Err(errors::unauthorized("the proposer may not receive funds"));
+    }
+    x_bank::send_coins(ctx, &collector, &proposer, &coins(&tip))?;
+    ctx.events.emit_all([
+        event("fee_pay", [("fee", paid.to_string())]),
+        event(
+            "tip_pay",
+            [
+                ("tip", tip.to_string()),
+                ("tip_payee", x_auth::bech32(&proposer)?),
+            ],
+        ),
+    ]);
+
+    let slot = usize::try_from(state.index)
+        .ok()
+        .and_then(|index| state.window.get_mut(index))
+        .ok_or_else(|| sdk::error::go_panic("index outside the window"))?;
+    *slot = slot.wrapping_add(gas);
+    if *slot > params.max_block_utilization {
+        return Err(sdk::error::internal("block utilization above the maximum"));
+    }
+    ctx.set(STORE, STATE_KEY.to_vec(), state.encode_to_vec())
+}
+
 /// `UpdateFeeMarket`.
 pub(crate) fn end_block(ctx: &mut Context<'_>) -> Result<()> {
     let params: Params = load(ctx, STORE, PARAMS_KEY)?;
@@ -141,6 +308,8 @@ mod tests {
             min_learning_rate: d("0.1"),
             max_learning_rate: d("0.4"),
             max_block_utilization: 100,
+            fee_denom: "uatom".into(),
+            distribute_fees: false,
             enabled: true,
         }
     }
