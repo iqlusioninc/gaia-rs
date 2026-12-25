@@ -263,6 +263,40 @@ pub(crate) fn acknowledge_packet(
     find_callback(ctx, packet)
 }
 
+/// The middlewares' and the transfer module's `OnTimeoutPacket`.
+pub(crate) fn time_out_packet(ctx: &mut Context<'_>, packet: &Packet) -> Result<()> {
+    let data = packet_data(packet, &[])?;
+    crate::ratelimit::settle_sent_packet(ctx, packet, &data, false)?;
+    forward::time_out_packet(ctx, packet, &data)
+}
+
+/// `OnTimeoutPacket` of the transfer module and the callbacks middleware.
+pub(super) fn refund_timed_out(
+    ctx: &mut Context<'_>,
+    packet: &Packet,
+    data: &PacketData,
+) -> Result<()> {
+    let amount = validate(data).map_err(|e| e.wrap("invalid packet data"))?;
+    refund(ctx, packet, data, amount)?;
+    let token = format!(
+        r#"{{"denom":{},"amount":{}}}"#,
+        Denom::parse(&data.denom)?.json(),
+        escape_string(&data.amount)
+    );
+    ctx.events.emit_all([
+        event(
+            "timeout",
+            [
+                ("receiver", data.sender.clone()),
+                ("refund_tokens", token),
+                ("memo", data.memo.clone()),
+            ],
+        ),
+        event("message", [("module", "transfer")]),
+    ]);
+    find_callback(ctx, packet)
+}
+
 /// `refundPacketTokens`.
 fn refund(ctx: &mut Context<'_>, packet: &Packet, data: &PacketData, amount: Int) -> Result<()> {
     let sender = sdk::address::acc_codec_to_bytes(&data.sender)?;

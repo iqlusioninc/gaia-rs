@@ -86,6 +86,7 @@ routes! {
     },
     ibc::MsgRecvPacket => ibc::recv_packet,
     ibc::MsgAcknowledgement => ibc::acknowledge,
+    ibc::MsgTimeout => ibc::time_out,
     transfer::MsgTransfer => transfer::transfer,
     tokenfactory::MsgMint => tokenfactory::handle_mint,
     tokenfactory::MsgBurn => tokenfactory::handle_burn,
