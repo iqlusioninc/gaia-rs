@@ -29,6 +29,7 @@ pub(crate) fn stores() -> MultiStore {
         x_staking::STORE_KEY,
         x_distribution::STORE_KEY,
         x_slashing::STORE_KEY,
+        x_gov::STORE_KEY,
     ] {
         stores.mount(store, Kind::Iavl).unwrap();
     }

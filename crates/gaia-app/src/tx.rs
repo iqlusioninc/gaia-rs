@@ -14,7 +14,7 @@ use x_ante::{Fail, StoreDeps, basic, setup, sigverify, txview};
 
 use crate::router::Router;
 use crate::wasm::{self, Contracts};
-use crate::{feemarket, unsupported};
+use crate::{feemarket, gov, unsupported};
 
 /// Module accounts that Gaia and the shared modules disagree about: only one
 /// of them stops transfers to these.
@@ -316,7 +316,7 @@ fn ante(ctx: &mut Context<'_>, tx: &Tx) -> x_ante::R<u32> {
     ctx.gas
         .consume(size_gas, "txSize")
         .map_err(|_| errors::out_of_gas("txSize"))?;
-    // GovVoteDecorator would come here; votes are not routed.
+    gov::check_votes(ctx, tx.gogo_msgs())?;
     sigverify::set_pub_key(ctx, tx, false, deps)?;
     sigverify::validate_sig_count(ctx, tx)?;
     if txview::pub_keys(tx)?

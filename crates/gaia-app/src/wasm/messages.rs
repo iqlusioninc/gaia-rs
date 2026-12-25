@@ -8,12 +8,15 @@ use celestia_proto::cosmos::bank::v1beta1::MsgSend;
 use celestia_proto::cosmos::distribution::v1beta1::{
     MsgFundCommunityPool, MsgSetWithdrawAddress, MsgWithdrawDelegatorReward,
 };
+use celestia_proto::cosmos::gov::v1::{MsgVote, MsgVoteWeighted, VoteOption, WeightedVoteOption};
 use celestia_proto::cosmos::staking::v1beta1::{MsgBeginRedelegate, MsgDelegate, MsgUndelegate};
 use cosmwasm_std::{
-    Attribute, BankMsg, Binary, CosmosMsg, DistributionMsg, ReplyOn, StakingMsg, SubMsg, WasmMsg,
+    Attribute, BankMsg, Binary, CosmosMsg, DistributionMsg, GovMsg, ReplyOn, StakingMsg, SubMsg,
+    WasmMsg,
 };
 use kvstore::GasMeter;
 use kvstore::unwind::{self, Unwind};
+use math::LegacyDec;
 use prost::{Message, Name};
 use sdk::Context;
 use sdk::coins::{Coin, Coins};
@@ -28,7 +31,7 @@ use super::{
     wasm_error,
 };
 use crate::router::{Router, decode};
-use crate::{tokenfactory, tx, unsupported};
+use crate::{gov, tokenfactory, tx, unsupported};
 
 /// `MaxAnyMsgValueSize`.
 const MAX_ANY_SIZE: usize = 512 * 1024;
@@ -249,7 +252,12 @@ impl Router<'_> {
                 };
                 return Ok(vec![self.execute_contract(ctx, &message)?]);
             }
+            CosmosMsg::Gov(message) => {
+                gov::check_stake(ctx, contract)?;
+                vote(sender, message)?
+            }
             CosmosMsg::Any(message) => {
+                gov::check_contract(ctx, contract, &message.type_url)?;
                 any_cost(ctx, &message.value)?;
                 Any {
                     type_url: message.type_url,
@@ -258,6 +266,7 @@ impl Router<'_> {
             }
             #[expect(deprecated, reason = "older contracts use it")]
             CosmosMsg::Stargate { type_url, value } => {
+                gov::check_contract(ctx, contract, &type_url)?;
                 any_cost(ctx, &value)?;
                 Any {
                     type_url,
@@ -309,6 +318,48 @@ impl Router<'_> {
 
 fn pack<M: Message + Name>(message: &M) -> Any {
     Any::pack(message)
+}
+
+/// `EncodeGovMsg`.
+fn vote(voter: String, message: GovMsg) -> Result<Any> {
+    let option = |option| {
+        i32::from(match option {
+            cosmwasm_std::VoteOption::Yes => VoteOption::Yes,
+            cosmwasm_std::VoteOption::No => VoteOption::No,
+            cosmwasm_std::VoteOption::Abstain => VoteOption::Abstain,
+            cosmwasm_std::VoteOption::NoWithVeto => VoteOption::NoWithVeto,
+        })
+    };
+    Ok(match message {
+        GovMsg::Vote {
+            proposal_id,
+            option: vote,
+        } => pack(&MsgVote {
+            proposal_id,
+            voter,
+            option: option(vote),
+            metadata: String::new(),
+        }),
+        GovMsg::VoteWeighted {
+            proposal_id,
+            options,
+        } => {
+            let options = options.into_iter().map(|vote| {
+                let weight = LegacyDec::from_str_go(&vote.weight.to_string())
+                    .map_err(|e| sdk::error::internal(e.to_string()))?;
+                Ok(WeightedVoteOption {
+                    option: option(vote.option),
+                    weight: weight.to_string(),
+                })
+            });
+            pack(&MsgVoteWeighted {
+                proposal_id,
+                voter,
+                options: options.collect::<Result<_>>()?,
+                metadata: String::new(),
+            })
+        }
+    })
 }
 
 /// What `EncodeAnyMsg` checks and consumes.

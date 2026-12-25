@@ -26,22 +26,22 @@ long range of blocks. This decides whether the later stages are worth doing.
    occurs in them, so those paths are not checked against mainnet yet.
 3. Execute transactions, one module at a time. **Started** (`gaia-app`): the
    ante and post handlers, and the messages listed in `router.rs`. Blocks
-   34394008 to 34394570 give mainnet's app hashes, gas, results and events.
+   34394008 to 34394631 give mainnet's app hashes, gas, results and events.
    Among their transactions are sends, delegations, reward withdrawals, authz,
    a fee grant, IBC client updates, transfers received, sent and acknowledged,
-   contract calls, a tokenfactory mint by a contract, and a withdrawal and
-   transfers of tokenized shares' rewards.
+   contract calls, a tokenfactory mint by a contract, governance votes, a
+   delegation that becomes tokenized shares, and a withdrawal and transfers of
+   such shares' rewards.
    The other listed messages are not checked against mainnet's app hashes yet,
    nor are transfers that are refunded or return a token to its chain.
    Anything else stops the block:
    - CosmWasm beyond executing contracts: storing, instantiating and migrating
      them, and the messages and queries that `wasm/messages.rs` and
-     `wasm/query.rs` do not have, such as gRPC queries.
+     `wasm/query.rs` do not have, such as gRPC queries. A contract makes one in
+     the next block, 34394632.
    - `MsgUpdateParams` of `liquid`.
    - IBC timeouts, handshakes, IBC v2, and memos that forward a packet or call a
      contract.
-   - Governance votes, which Gaia allows only with a minimum stake. The next
-     block, 34394571, has one.
    - The messages of `tokenfactory` and `ratelimit`, and what contracts can do
      with tokenfactory other than mint.
 
@@ -79,4 +79,5 @@ these are upstream:
   the address prefixes a setting.
 - [celestia-rs#1146](https://github.com/celestiaorg/celestia-rs/pull/1146) lets
   programs register messages of another chain.
-- A fix to read bank balances stored before cosmos-sdk v0.46, not proposed yet.
+- [celestia-rs#1156](https://github.com/celestiaorg/celestia-rs/pull/1156) reads
+  bank balances stored before cosmos-sdk v0.46.
