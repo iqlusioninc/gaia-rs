@@ -14,7 +14,7 @@ use crate::transfer::send as transfer;
 use crate::wasm::{self, Contracts};
 use crate::{
     distribution as rewards, gov as votes, handshake, ibc, ibc_v2, interchain, mint, multisend,
-    tokenfactory, unsupported, validators,
+    params, ratelimit, tokenfactory, unsupported, validators,
 };
 
 pub(crate) fn decode<M: Message + Default>(msg: &Any) -> Result<M> {
@@ -84,6 +84,21 @@ routes! {
     distribution::v1beta1::MsgUpdateParams => x_distribution::msgs::handle_update_params,
     gov::v1::MsgUpdateParams => x_gov::msgs::update_params,
     mint::MsgUpdateParams => mint::update_params,
+    params::Auth => params::auth,
+    params::Consensus => params::consensus,
+    params::Clients => params::clients,
+    params::Connections => params::connections,
+    params::Transfer => params::transfer,
+    params::Host => params::host,
+    interchain::MsgUpdateParams => interchain::update_params,
+    tokenfactory::MsgUpdateParams => tokenfactory::update_params,
+    liquid::MsgUpdateParams => liquid::update_params,
+    ratelimit::MsgAddRateLimit => |ctx: &mut _, msg: &_| {
+        ratelimit::add(ctx, router.contracts, msg)
+    },
+    ratelimit::MsgUpdateRateLimit => ratelimit::update,
+    ratelimit::MsgRemoveRateLimit => ratelimit::remove,
+    ratelimit::MsgResetRateLimit => ratelimit::reset_now,
     upgrade::v1beta1::MsgSoftwareUpgrade => x_upgrade::handle_software_upgrade,
     upgrade::v1beta1::MsgCancelUpgrade => x_upgrade::handle_cancel_upgrade,
     liquid::MsgTokenizeShares => liquid::tokenize,
@@ -178,62 +193,42 @@ pub(crate) fn has_handler(type_url: &str) -> bool {
     }
 }
 
+/// `ValidateBasic` of messages that only governance may send.
+fn validate_governed(msg: &Any) -> Option<Result<()>> {
+    macro_rules! checks {
+        ($($message:ty => $check:expr,)*) => {
+            $(if msg.type_url == <$message>::type_url() {
+                return Some(decode::<$message>(msg).and_then(|msg| $check(&msg)));
+            })*
+        };
+    }
+    checks! {
+        params::Clients => params::validate_clients,
+        params::Transfer => params::validate_transfer,
+        params::Host => params::validate_host,
+        interchain::MsgUpdateParams => |msg: &interchain::MsgUpdateParams| {
+            params::validate_signer(&msg.signer)
+        },
+        tokenfactory::MsgUpdateParams => tokenfactory::validate_update_params,
+        ratelimit::MsgAddRateLimit => ratelimit::validate_add,
+        ratelimit::MsgUpdateRateLimit => ratelimit::validate_update,
+        ratelimit::MsgRemoveRateLimit => ratelimit::validate_remove,
+        ratelimit::MsgResetRateLimit => ratelimit::validate_reset,
+    }
+    None
+}
+
 impl MsgRouter for Router<'_> {
     fn has_handler(&self, type_url: &str) -> bool {
         has_handler(type_url)
     }
 
     fn validate_basic(&self, msg: &Any) -> Result<()> {
-        if let Some(checked) = wasm::validate(msg) {
-            return checked;
-        }
-        if msg.type_url == transfer::MsgTransfer::type_url() {
-            transfer::check_encoding(&msg.value)?;
-            return transfer::validate_message(&decode(msg)?);
-        }
-        if msg.type_url == tokenfactory::MsgMint::type_url() {
-            return tokenfactory::validate_mint(&decode(msg)?).map(|_| ());
-        }
-        if msg.type_url == tokenfactory::MsgBurn::type_url() {
-            return tokenfactory::validate_burn(&decode(msg)?).map(|_| ());
-        }
-        if msg.type_url == tokenfactory::MsgCreateDenom::type_url() {
-            return tokenfactory::validate_create_denom(&decode(msg)?).map(|_| ());
-        }
-        if msg.type_url == tokenfactory::MsgForceTransfer::type_url() {
-            return tokenfactory::validate_force_transfer(&decode(msg)?);
-        }
-        if msg.type_url == tokenfactory::MsgChangeAdmin::type_url() {
-            return tokenfactory::validate_change_admin(&decode(msg)?);
-        }
-        if msg.type_url == tokenfactory::MsgSetDenomMetadata::type_url() {
-            return tokenfactory::validate_set_denom_metadata(&decode(msg)?);
-        }
-        if msg.type_url == interchain::MsgRegisterInterchainAccount::type_url() {
-            return interchain::validate_register(&decode(msg)?);
-        }
-        if msg.type_url == interchain::MsgSendTx::type_url() {
-            return interchain::validate_send(&decode(msg)?);
-        }
-        if msg.type_url == ibc_v2::MsgTimeout::type_url() {
-            return ibc_v2::validate_timeout(&decode(msg)?);
-        }
-        if msg.type_url == ibc::MsgUpdateClient::type_url()
-            && let Some(checked) = ibc::validate_wasm_update(&decode(msg)?)
-        {
-            return checked;
-        }
-        handshake::check_supported(msg)?;
-        x_ibc::msgs::validate_basic(msg).unwrap_or(Ok(()))?;
-        handshake::check_limits(msg)
+        validate(&as_held_by_go(msg))
     }
 
     fn handle(&self, ctx: &mut Context<'_>, msg: &Any) -> Result<Any> {
-        // The first one fails for messages with types inside that Celestia does
-        // not have, such as x/wasm's authorizations.
-        let compatible =
-            txdecode::prost_compatible_repacked(msg).or_else(|| txdecode::prost_compatible(msg));
-        let msg = compatible.as_ref().unwrap_or(msg);
+        let msg = &as_held_by_go(msg);
         if let Some(handled) = self.handle_wasm(ctx, msg) {
             return handled.map_err(|failure| failure.error);
         }
@@ -245,7 +240,71 @@ impl MsgRouter for Router<'_> {
             // Go tells it from one that is not there.
             return Err(unsupported("an empty field in a MsgEditValidator"));
         }
-        self.validate_basic(msg)?;
+        validate(msg)?;
         route(self, ctx, msg)
     }
 }
+
+/// The message after cosmos-sdk decoded it, in an encoding that prost reads
+/// like Go. Since v0.53 that encodes it again, which has a side effect: numbers
+/// of the type `Int` that the message does not have become zero. Those of the
+/// type `LegacyDec` do not.
+fn as_held_by_go(msg: &Any) -> Any {
+    // The first one fails for messages with types inside that Celestia does
+    // not have, such as x/wasm's authorizations.
+    let compatible =
+        txdecode::prost_compatible_repacked(msg).or_else(|| txdecode::prost_compatible(msg));
+    txdecode::gogo_marshaled(compatible.as_ref().unwrap_or(msg))
+}
+
+/// `ValidateBasic`.
+fn validate(msg: &Any) -> Result<()> {
+    if let Some(checked) = wasm::validate(msg) {
+        return checked;
+    }
+    if msg.type_url == transfer::MsgTransfer::type_url() {
+        transfer::check_encoding(&msg.value)?;
+        return transfer::validate_message(&decode(msg)?);
+    }
+    if msg.type_url == tokenfactory::MsgMint::type_url() {
+        return tokenfactory::validate_mint(&decode(msg)?).map(|_| ());
+    }
+    if msg.type_url == tokenfactory::MsgBurn::type_url() {
+        return tokenfactory::validate_burn(&decode(msg)?).map(|_| ());
+    }
+    if msg.type_url == tokenfactory::MsgCreateDenom::type_url() {
+        return tokenfactory::validate_create_denom(&decode(msg)?).map(|_| ());
+    }
+    if msg.type_url == tokenfactory::MsgForceTransfer::type_url() {
+        return tokenfactory::validate_force_transfer(&decode(msg)?);
+    }
+    if msg.type_url == tokenfactory::MsgChangeAdmin::type_url() {
+        return tokenfactory::validate_change_admin(&decode(msg)?);
+    }
+    if msg.type_url == tokenfactory::MsgSetDenomMetadata::type_url() {
+        return tokenfactory::validate_set_denom_metadata(&decode(msg)?);
+    }
+    if msg.type_url == interchain::MsgRegisterInterchainAccount::type_url() {
+        return interchain::validate_register(&decode(msg)?);
+    }
+    if msg.type_url == interchain::MsgSendTx::type_url() {
+        return interchain::validate_send(&decode(msg)?);
+    }
+    if let Some(checked) = validate_governed(msg) {
+        return checked;
+    }
+    if msg.type_url == ibc_v2::MsgTimeout::type_url() {
+        return ibc_v2::validate_timeout(&decode(msg)?);
+    }
+    if msg.type_url == ibc::MsgUpdateClient::type_url()
+        && let Some(checked) = ibc::validate_wasm_update(&decode(msg)?)
+    {
+        return checked;
+    }
+    handshake::check_supported(msg)?;
+    x_ibc::msgs::validate_basic(msg).unwrap_or(Ok(()))?;
+    handshake::check_limits(msg)
+}
+
+#[cfg(test)]
+mod tests;

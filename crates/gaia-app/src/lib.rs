@@ -18,6 +18,7 @@ mod interchain;
 mod liquid;
 mod mint;
 mod multisend;
+mod params;
 mod ratelimit;
 mod router;
 mod slashing;

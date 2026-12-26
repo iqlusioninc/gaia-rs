@@ -1,20 +1,25 @@
 //! ibc-apps `x/ratelimit`: quotas for IBC transfers, reset by hourly epochs.
+//! Governance sets them.
 
 use celestia_proto::ibc::core::channel::v1::Packet;
 use math::Int;
-use prost::Message;
+use prost::{Message, Name};
 use protobuf_wkt::{Duration, Timestamp};
 use sdk::codec::{key, string_non_terminal};
 use sdk::coins::math_err;
 use sdk::context::prefix_end;
-use sdk::error::sdk as errors;
+use sdk::error::{go_panic, sdk as errors};
 use sdk::event::event;
 use sdk::{Context, Result, SdkError, time};
+use x_ibc::channel;
+use x_ibc::client::Status;
 use x_ibc::router::Acknowledgement;
+use x_transfer::relay::{PacketData, acc_address};
 
 use crate::mint::load;
 use crate::transfer::{self, Denom};
-use x_transfer::relay::PacketData;
+use crate::wasm::Contracts;
+use crate::{ibc, params};
 
 const STORE: &str = "ratelimit";
 const EPOCH_KEY: &[u8] = b"hour-epoch";
@@ -80,6 +85,257 @@ struct Flow {
     outflow: Vec<u8>,
     #[prost(bytes = "vec", tag = "3")]
     channel_value: Vec<u8>,
+}
+
+macro_rules! messages {
+    ($($name:ident { $($field:ident: $type:ty = $kind:tt $tag:literal,)* })*) => {
+        $(
+            #[derive(Clone, PartialEq, Message)]
+            pub(crate) struct $name {
+                $(#[prost($kind, tag = $tag)] $field: $type,)*
+            }
+
+            impl Name for $name {
+                const PACKAGE: &'static str = "ratelimit.v1";
+                const NAME: &'static str = stringify!($name);
+
+                fn type_url() -> String {
+                    format!("/{}", Self::full_name())
+                }
+            }
+        )*
+    };
+}
+
+messages! {
+    MsgAddRateLimit {
+        authority: String = string "1",
+        denom: String = string "2",
+        channel_or_client_id: String = string "3",
+        max_percent_send: String = string "4",
+        max_percent_recv: String = string "5",
+        duration_hours: u64 = uint64 "6",
+    }
+    MsgAddRateLimitResponse {}
+    MsgUpdateRateLimit {
+        authority: String = string "1",
+        denom: String = string "2",
+        channel_or_client_id: String = string "3",
+        max_percent_send: String = string "4",
+        max_percent_recv: String = string "5",
+        duration_hours: u64 = uint64 "6",
+    }
+    MsgUpdateRateLimitResponse {}
+    MsgRemoveRateLimit {
+        authority: String = string "1",
+        denom: String = string "2",
+        channel_or_client_id: String = string "3",
+    }
+    MsgRemoveRateLimitResponse {}
+    MsgResetRateLimit {
+        authority: String = string "1",
+        denom: String = string "2",
+        channel_or_client_id: String = string "3",
+    }
+    MsgResetRateLimitResponse {}
+}
+
+/// What a message that sets a limit has besides its authority.
+struct NewLimit<'a> {
+    path: [&'a str; 2],
+    percent: [&'a str; 2],
+    hours: u64,
+}
+
+impl<'a> From<&'a MsgAddRateLimit> for NewLimit<'a> {
+    fn from(msg: &'a MsgAddRateLimit) -> Self {
+        Self {
+            path: [&msg.denom, &msg.channel_or_client_id],
+            percent: [&msg.max_percent_send, &msg.max_percent_recv],
+            hours: msg.duration_hours,
+        }
+    }
+}
+
+impl<'a> From<&'a MsgUpdateRateLimit> for NewLimit<'a> {
+    fn from(msg: &'a MsgUpdateRateLimit) -> Self {
+        Self {
+            path: [&msg.denom, &msg.channel_or_client_id],
+            percent: [&msg.max_percent_send, &msg.max_percent_recv],
+            hours: msg.duration_hours,
+        }
+    }
+}
+
+impl NewLimit<'_> {
+    fn quota(&self) -> Result<Quota> {
+        let percent = |text: &str| Int::parse(text).map(|n| n.marshal()).map_err(math_err);
+        Ok(Quota {
+            max_percent_send: percent(self.percent[0])?,
+            max_percent_recv: percent(self.percent[1])?,
+            duration_hours: self.hours,
+        })
+    }
+}
+
+/// The part of `ValidateBasic` that all of these messages have in common.
+fn validate_path(authority: &str, [denom, channel]: [&str; 2]) -> Result<()> {
+    acc_address(authority)
+        .map_err(|e| errors::invalid_address(format!("invalid authority address ({})", e.log)))?;
+    if denom.is_empty() {
+        return Err(errors::invalid_request("invalid denom ()"));
+    }
+    let is_channel = channel
+        .strip_prefix("channel-")
+        .is_some_and(|number| !number.is_empty() && number.bytes().all(|c| c.is_ascii_digit()));
+    if !is_channel && ibc::client_type(channel).is_none() {
+        return Err(errors::invalid_request(format!(
+            "invalid channel or client-id ({channel}), must be of the format 'channel-{{N}}' or \
+             a valid client-id"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_limit(authority: &str, limit: &NewLimit<'_>) -> Result<()> {
+    validate_path(authority, limit.path)?;
+    let mut all_zero = true;
+    for (text, name) in limit.percent.iter().zip(["send", "recv"]) {
+        if text.is_empty() {
+            return Err(params::nil_pointer());
+        }
+        let percent = Int::parse(text).map_err(math_err)?;
+        if percent.is_negative() || percent > Int::from_u64(100) {
+            return Err(errors::invalid_request(format!(
+                "max-percent-{name} percent must be between 0 and 100 (inclusively), Provided: \
+                 {percent}"
+            )));
+        }
+        all_zero &= percent.is_zero();
+    }
+    if all_zero {
+        return Err(errors::invalid_request(
+            "either the max send or max receive threshold must be greater than 0",
+        ));
+    }
+    if limit.hours == 0 {
+        return Err(errors::invalid_request("duration can not be zero"));
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_add(msg: &MsgAddRateLimit) -> Result<()> {
+    validate_limit(&msg.authority, &msg.into())
+}
+
+pub(crate) fn validate_update(msg: &MsgUpdateRateLimit) -> Result<()> {
+    validate_limit(&msg.authority, &msg.into())
+}
+
+pub(crate) fn validate_remove(msg: &MsgRemoveRateLimit) -> Result<()> {
+    validate_path(&msg.authority, [&msg.denom, &msg.channel_or_client_id])
+}
+
+pub(crate) fn validate_reset(msg: &MsgResetRateLimit) -> Result<()> {
+    validate_path(&msg.authority, [&msg.denom, &msg.channel_or_client_id])
+}
+
+fn limit_key([denom, channel]: [&str; 2]) -> Vec<u8> {
+    key(&[RATE_LIMIT, denom.as_bytes(), channel.as_bytes()])
+}
+
+fn find(ctx: &mut Context<'_>, path: [&str; 2]) -> Result<Option<RateLimit>> {
+    let Some(limit) = ctx.get(STORE, &limit_key(path))?.filter(|v| !v.is_empty()) else {
+        return Ok(None);
+    };
+    let limit = RateLimit::decode(limit.as_slice());
+    limit.map(Some).map_err(|e| go_panic(e.to_string()))
+}
+
+fn not_found() -> SdkError {
+    SdkError::new(STORE, 2, "rate limit not found")
+}
+
+/// Stores a limit that nothing has counted toward yet.
+fn set_new(ctx: &mut Context<'_>, limit: &NewLimit<'_>, channel_value: &Int) -> Result<()> {
+    let [denom, channel] = limit.path;
+    let stored = RateLimit {
+        path: Some(PacketPath {
+            denom: denom.to_owned(),
+            channel_or_client_id: channel.to_owned(),
+        }),
+        quota: Some(limit.quota()?),
+        flow: Some(Flow {
+            inflow: Int::zero().marshal(),
+            outflow: Int::zero().marshal(),
+            channel_value: channel_value.marshal(),
+        }),
+    };
+    ctx.set(STORE, limit_key(limit.path), stored.encode_to_vec())
+}
+
+pub(crate) fn add(
+    ctx: &mut Context<'_>,
+    contracts: &Contracts,
+    msg: &MsgAddRateLimit,
+) -> Result<MsgAddRateLimitResponse> {
+    params::check_authority(&msg.authority)?;
+    let value = x_bank::get_supply(ctx, &msg.denom)?.amount;
+    if value.is_zero() {
+        return Err(SdkError::new(STORE, 3, "channel value is zero"));
+    }
+    let limit = NewLimit::from(msg);
+    if find(ctx, limit.path)?.is_some() {
+        return Err(SdkError::new(STORE, 1, "ratelimit key duplicated"));
+    }
+    let channel = &msg.channel_or_client_id;
+    // A client that does not exist is not unauthorized if its type is allowed.
+    if channel::get_channel(ctx, x_transfer::PORT_ID, channel)?.is_none()
+        && ibc::client_status(ctx, contracts, channel)? == Status::Unauthorized
+    {
+        return Err(SdkError::new(STORE, 6, "channel does not exist"));
+    }
+    set_new(ctx, &limit, &value)?;
+    Ok(MsgAddRateLimitResponse {})
+}
+
+/// Packets that are pending stay so, although they no longer count.
+pub(crate) fn update(
+    ctx: &mut Context<'_>,
+    msg: &MsgUpdateRateLimit,
+) -> Result<MsgUpdateRateLimitResponse> {
+    params::check_authority(&msg.authority)?;
+    let limit = NewLimit::from(msg);
+    if find(ctx, limit.path)?.is_none() {
+        return Err(not_found());
+    }
+    let value = x_bank::get_supply(ctx, &msg.denom)?.amount;
+    set_new(ctx, &limit, &value)?;
+    Ok(MsgUpdateRateLimitResponse {})
+}
+
+pub(crate) fn remove(
+    ctx: &mut Context<'_>,
+    msg: &MsgRemoveRateLimit,
+) -> Result<MsgRemoveRateLimitResponse> {
+    params::check_authority(&msg.authority)?;
+    let path = [msg.denom.as_str(), &msg.channel_or_client_id];
+    if find(ctx, path)?.is_none() {
+        return Err(not_found());
+    }
+    ctx.delete(STORE, &limit_key(path))?;
+    Ok(MsgRemoveRateLimitResponse {})
+}
+
+pub(crate) fn reset_now(
+    ctx: &mut Context<'_>,
+    msg: &MsgResetRateLimit,
+) -> Result<MsgResetRateLimitResponse> {
+    params::check_authority(&msg.authority)?;
+    let path = [msg.denom.as_str(), &msg.channel_or_client_id];
+    let limit = find(ctx, path)?.ok_or_else(not_found)?;
+    reset(ctx, limit)?;
+    Ok(MsgResetRateLimitResponse {})
 }
 
 /// Starts a new epoch when the current one is over, and resets the limits
@@ -351,8 +607,12 @@ fn reset(ctx: &mut Context<'_>, mut limit: RateLimit) -> Result<()> {
     let packets = pending_packets(&path.channel_or_client_id, &path.denom);
     for prefix in [PENDING_SENT, PENDING_RECEIVED] {
         let start = key(&[prefix, &packets]);
-        let packets = ctx.iterator(STORE, Some(&start), prefix_end(&start).as_deref())?;
-        for (key, _) in packets.into_items()? {
+        let mut packets = ctx.iterator(STORE, Some(&start), prefix_end(&start).as_deref())?;
+        let mut keys = vec![];
+        while let Some((key, _)) = packets.next(ctx)? {
+            keys.push(key);
+        }
+        for key in keys {
             ctx.delete(STORE, &key)?;
         }
     }
