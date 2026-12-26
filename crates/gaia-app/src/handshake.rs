@@ -356,7 +356,7 @@ fn confirm_connection(ctx: &mut Context<'_>, msg: &MsgConnectionOpenConfirm) -> 
 
 /// The modules that have ports.
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Module {
+pub(crate) enum Module {
     Controller,
     Host,
     Transfer,
@@ -364,7 +364,7 @@ enum Module {
 }
 
 /// `PortKeeper.Route`: any port that contains a module's name is its port.
-fn module_of(port: &str) -> Result<Module> {
+pub(crate) fn module_of(port: &str) -> Result<Module> {
     let modules = [
         ("icacontroller", Module::Controller),
         ("icahost", Module::Host),
@@ -738,4 +738,4 @@ pub(crate) fn channel_close_confirm(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

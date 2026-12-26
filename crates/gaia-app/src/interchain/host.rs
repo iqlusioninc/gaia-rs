@@ -1,13 +1,19 @@
-//! Interchain accounts on this chain that other chains control. They can be
-//! created, but their packets are not implemented yet.
+//! Interchain accounts on this chain that other chains control.
 
+use celestia_proto::Any;
 use celestia_proto::cosmos::auth::v1beta1::BaseAccount;
+use celestia_proto::cosmos::base::abci::v1beta1::TxMsgData;
 use celestia_proto::ibc::applications::interchain_accounts::v1::InterchainAccount;
+use sdk::event::event;
+use sdk::router::MsgRouter;
 use x_auth::Account;
+use x_ibc::router::Acknowledgement;
 use x_icahost::STORE_KEY;
-use x_icahost::host::generate_address;
+use x_icahost::host::{Registry, deserialize_cosmos_tx, generate_address, packet_data};
 
 use super::*;
+use crate::router::{Router, has_handler};
+use crate::tx;
 
 fn check_enabled(ctx: &mut Context<'_>) -> Result<()> {
     if !x_icahost::get_params(ctx)?.host_enabled {
@@ -99,4 +105,156 @@ pub(crate) fn open_confirm(ctx: &mut Context<'_>, port: &str, id: &str) -> Resul
     let hop = channel.connection_hops.first().map_or("", String::as_str);
     let owner = channel.counterparty.clone().unwrap_or_default().port_id;
     x_icahost::set_active_channel_id(ctx, hop, &owner, id)
+}
+
+/// Fails for the outcome of a packet, as the host does not send any.
+pub(crate) fn sends_nothing() -> SdkError {
+    error(5, "a host chain does not send a packet over the channel")
+}
+
+/// The host's `OnRecvPacket`: runs the messages in a packet for an account.
+pub(crate) fn receive_packet(
+    ctx: &mut Context<'_>,
+    router: Router<'_>,
+    packet: &Packet,
+) -> Result<Acknowledgement> {
+    let module = ("module", "interchainaccounts".to_owned());
+    let channel = ("host_channel_id", packet.destination_channel.clone());
+    let success = |success: bool| ("success", success.to_string());
+    if let Err(error) = check_enabled(ctx) {
+        let failed = ("error", error.log.clone());
+        ctx.events.emit(event(
+            "ics27_packet",
+            [module, channel, failed, success(false)],
+        ));
+        return Ok(Acknowledgement::error(&error));
+    }
+    match run_packet(ctx, router, packet) {
+        Ok(response) => {
+            ctx.events
+                .emit(event("ics27_packet", [module, channel, success(true)]));
+            Ok(Acknowledgement::result(&response))
+        }
+        Err(error) if error.is_panic() => Err(error),
+        Err(error) => {
+            let failed = ("error", error.log.clone());
+            ctx.events.emit(event(
+                "ics27_packet",
+                [module, channel, success(false), failed],
+            ));
+            Ok(Acknowledgement::error(&error))
+        }
+    }
+}
+
+/// The keeper's `OnRecvPacket`: the responses to the messages.
+fn run_packet(ctx: &mut Context<'_>, router: Router<'_>, packet: &Packet) -> Result<Vec<u8>> {
+    let (kind, data) = packet_data(&packet.data).ok_or_else(|| {
+        ibc_errors::invalid_type("cannot unmarshal ICS-27 interchain account packet data")
+    })?;
+    let (port, id) = (&packet.destination_port, &packet.destination_channel);
+    let channel = channel::get_channel(ctx, port, id)?.ok_or_else(|| {
+        ibc_errors::not_found(format!(
+            "app version not found for port {port} and channel {id}"
+        ))
+    })?;
+    let metadata = metadata_from_version(&channel.version)?;
+    if kind != EXECUTE {
+        return Err(error(2, "the type of the packet"));
+    }
+    let messages = read_messages(&data, &metadata.encoding)
+        .map_err(|e| e.wrap("failed to deserialize interchain account transaction"))?;
+    run_messages(ctx, router, packet, &messages)
+        .map_err(|e| e.wrap("failed to execute interchain account transaction"))
+}
+
+/// `DeserializeCosmosTx`.
+fn read_messages(data: &[u8], encoding: &str) -> Result<Vec<Any>> {
+    if encoding == ENCODINGS[1] {
+        return Err(unsupported("an interchain account's messages in JSON"));
+    }
+    let registry = Registry {
+        is_registered: has_handler,
+        is_msg: has_handler,
+    };
+    match deserialize_cosmos_tx(data, encoding, registry, false) {
+        // An empty message fails later in Go.
+        Ok(messages) => messages
+            .into_iter()
+            .collect::<Option<_>>()
+            .ok_or_else(|| unsupported("an interchain account's empty message")),
+        Err(error) if error.is_panic() || encoding != ENCODINGS[0] => Err(error),
+        // Gaia may know a type that is not known here.
+        Err(error) => Err(unsupported(&format!(
+            "an interchain account's messages ({})",
+            error.log
+        ))),
+    }
+}
+
+/// `executeTx`: runs all of the messages or none.
+fn run_messages(
+    ctx: &mut Context<'_>,
+    router: Router<'_>,
+    packet: &Packet,
+    messages: &[Any],
+) -> Result<Vec<u8>> {
+    let hop = hop_of(ctx, &packet.destination_port, &packet.destination_channel)?;
+    authenticate(ctx, messages, &hop, &packet.source_port)?;
+    let branch = ctx.branch();
+    let mut run = || -> Result<Vec<Any>> {
+        let mut responses = Vec::with_capacity(messages.len());
+        for message in messages {
+            router.validate_basic(message)?;
+            responses.push(router.handle(ctx, message)?);
+        }
+        Ok(responses)
+    };
+    match run() {
+        Ok(msg_responses) => {
+            ctx.write(branch);
+            let data = TxMsgData {
+                msg_responses,
+                ..TxMsgData::default()
+            };
+            Ok(data.encode_to_vec())
+        }
+        Err(error) => {
+            ctx.discard(branch);
+            Err(error)
+        }
+    }
+}
+
+/// `authenticateTx`: the account may only sign for itself.
+fn authenticate(ctx: &mut Context<'_>, messages: &[Any], hop: &str, owner: &str) -> Result<()> {
+    let key = x_icahost::key_owner_account(owner, hop);
+    let account = ctx.get(STORE_KEY, &key)?.unwrap_or_default();
+    if account.is_empty() {
+        let log = format!("failed to retrieve interchain account on port {owner}");
+        return Err(error(8, &log));
+    }
+    let allowed = x_icahost::get_params(ctx)?.allow_messages;
+    for message in messages {
+        let kind = &message.type_url;
+        if !x_icahost::contains_msg_type(&allowed, kind) {
+            let log = format!("message type not allowed: {kind}");
+            return Err(ibc_errors::unauthorized(log));
+        }
+        if tx::names_disputed_account(&message.value)?.is_some() {
+            return Err(unsupported(
+                "an interchain account that names a module account",
+            ));
+        }
+        let signers = x_ante::txview::msg_signers(message)
+            .map_err(|e| unsupported(&format!("an interchain account's signers ({})", e.log)))?;
+        for signer in signers {
+            let signer = x_auth::bech32(&signer)?;
+            if signer.as_bytes() != account {
+                let log = format!("unexpected signer address: got {signer}");
+                return Err(ibc_errors::unauthorized(log));
+            }
+        }
+    }
+    Ok(())
 }

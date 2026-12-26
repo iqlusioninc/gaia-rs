@@ -17,11 +17,6 @@ const PORT_PREFIX: &str = "wasm.";
 /// `AsyncAckKeyPrefix`: the packets that contracts will acknowledge later.
 const PENDING_KEY: u8 = 0x11;
 
-/// Whether the port is one of a contract.
-pub(crate) fn has_port(port: &str) -> bool {
-    port.starts_with(PORT_PREFIX)
-}
-
 /// `ContractFromPortID`.
 pub(super) fn contract_of(port: &str) -> Result<Vec<u8>> {
     let address = port

@@ -216,7 +216,7 @@ pub(crate) fn execute_failed(log: &str) -> SdkError {
 }
 
 /// Like Go's `json.Marshal`, which also escapes what is special in HTML.
-fn go_json(value: &impl Serialize) -> Result<Vec<u8>> {
+pub(crate) fn go_json(value: &impl Serialize) -> Result<Vec<u8>> {
     let json = serde_json::to_string(value).map_err(|e| errors::json_marshal(e.to_string()))?;
     Ok(escape_html(&json).into_bytes())
 }

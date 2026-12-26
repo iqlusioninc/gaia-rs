@@ -9,6 +9,7 @@ use celestia_proto::ibc::applications::interchain_accounts::v1::InterchainAccoun
 use celestia_proto::ibc::core::channel::v1::{Order, Packet};
 use celestia_proto::ibc::core::client::v1::Params;
 use celestia_proto::ibc::core::commitment::v1::MerkleRoot;
+use celestia_proto::ibc::core::connection::v1::Params as ConnectionParams;
 use celestia_proto::ibc::lightclients::tendermint::v1::{
     ClientState as TendermintState, ConsensusState,
 };
@@ -35,9 +36,21 @@ struct Consensus {
     time: [i64; 2],
 }
 
+/// The type and attributes.
+pub(crate) type EmittedEvent = (String, Vec<(String, String)>);
+
+/// What was emitted since the last time.
+pub(crate) fn take_events(ctx: &mut Context<'_>) -> Vec<EmittedEvent> {
+    let events = ctx.events.take().into_iter().map(|event| {
+        let attributes = event.attributes.into_iter().map(|a| (a.key, a.value));
+        (event.r#type, attributes.collect())
+    });
+    events.collect()
+}
+
 /// A message of mainnet.
 #[derive(Deserialize)]
-struct Step {
+pub(crate) struct Step {
     height: i64,
     time: [i64; 2],
     client: Option<Consensus>,
@@ -45,11 +58,12 @@ struct Step {
     value: Binary,
     /// What was stored, if other steps do not store it.
     before: Vec<(String, String, Binary)>,
-    event: (String, Vec<(String, String)>),
+    /// The first ones that it emitted.
+    events: Vec<EmittedEvent>,
 }
 
 impl Step {
-    fn message(&self) -> Any {
+    pub(crate) fn message(&self) -> Any {
         Any {
             type_url: self.r#type.clone(),
             value: self.value.to_vec(),
@@ -77,23 +91,34 @@ fn client_of_mainnet() -> TendermintState {
     TendermintState::decode(&*message.client_state.unwrap().value).unwrap()
 }
 
-fn with_chain(run: impl FnOnce(&mut Context<'_>, &Router<'_>)) {
+fn x_bank_params() -> celestia_proto::cosmos::bank::v1beta1::Params {
+    celestia_proto::cosmos::bank::v1beta1::Params {
+        default_send_enabled: true,
+        ..Default::default()
+    }
+}
+
+pub(crate) fn with_chain(run: impl FnOnce(&mut Context<'_>, &Router<'_>)) {
     crate::configure_shared_crates().unwrap();
     sdk::version::set_app_version(12);
     let mut stores = MultiStore::new();
-    for store in [STORE, "acc", "icahost", "icacontroller", "transfer"] {
+    for store in [STORE, "acc", "bank", "icahost", "icacontroller", "transfer"] {
         stores.mount(store, Kind::Iavl).unwrap();
     }
     let ctx = &mut Context::new(&mut stores, Header::default(), ExecMode::Finalize);
     let allowed_clients = vec![ibc::TENDERMINT.into()];
     client::set_params(ctx, &Params { allowed_clients }).unwrap();
+    let params = ConnectionParams {
+        max_expected_time_per_block: 30_000_000_000,
+    };
+    connection::set_params(ctx, &params).unwrap();
     client::set_next_client_sequence(ctx, 1526).unwrap();
     connection::set_next_connection_sequence(ctx, 1319).unwrap();
     channel::set_next_channel_sequence(ctx, 1946).unwrap();
     x_transfer::set_port(ctx, transfer::PORT).unwrap();
     let params = Host {
         host_enabled: true,
-        ..Host::default()
+        allow_messages: vec!["*".into()],
     };
     x_icahost::set_params(ctx, &params).unwrap();
     let params = Controller {
@@ -101,6 +126,8 @@ fn with_chain(run: impl FnOnce(&mut Context<'_>, &Router<'_>)) {
     };
     ctx.set("icacontroller", b"params".to_vec(), params.encode_to_vec())
         .unwrap();
+    let params = x_bank_params();
+    x_bank::set_params(ctx, params).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let contracts = Contracts::new(dir.path().to_owned());
     run(ctx, &Router::new(&contracts, Some(0), 0));
@@ -108,7 +135,7 @@ fn with_chain(run: impl FnOnce(&mut Context<'_>, &Router<'_>)) {
 }
 
 /// Prepares the state for a step's message.
-fn prepare(ctx: &mut Context<'_>, step: &Step) {
+pub(crate) fn prepare(ctx: &mut Context<'_>, step: &Step) {
     ctx.header.chain_id = "cosmoshub-4".into();
     ctx.header.height = step.height;
     ctx.header.time = timestamp(step.time);
@@ -141,18 +168,15 @@ fn prepare(ctx: &mut Context<'_>, step: &Step) {
 }
 
 /// Runs a step's message and compares its events with mainnet's.
-fn repeat(ctx: &mut Context<'_>, router: &Router<'_>, step: &Step) -> Any {
+pub(crate) fn repeat(ctx: &mut Context<'_>, router: &Router<'_>, step: &Step) -> Any {
     prepare(ctx, step);
     let response = router.handle(ctx, &step.message()).unwrap();
-    let events = ctx.events.take();
-    assert_eq!(events.len(), 2);
-    let attributes = events[0].attributes.iter();
-    let attributes = attributes.map(|a| (a.key.clone(), a.value.clone()));
-    assert_eq!((events[0].r#type.clone(), attributes.collect()), step.event);
+    let events = take_events(ctx);
+    assert_eq!(events[..step.events.len()], step.events);
     response
 }
 
-fn code_of(result: Result<Any>) -> (String, u32) {
+pub(crate) fn code_of(result: Result<Any>) -> (String, u32) {
     let error = result.unwrap_err();
     (error.codespace.to_string(), error.code)
 }
