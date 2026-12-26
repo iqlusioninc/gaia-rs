@@ -104,7 +104,7 @@ routes! {
         ibc_v2::time_out(ctx, router.contracts, msg)
     },
     interchain::MsgRegisterInterchainAccount => interchain::register,
-    transfer::MsgTransfer => transfer::transfer,
+    transfer::MsgTransfer => |ctx: &mut _, msg: &_| transfer::transfer(ctx, *router, msg),
     tokenfactory::MsgMint => tokenfactory::handle_mint,
     tokenfactory::MsgBurn => tokenfactory::handle_burn,
     tokenfactory::MsgCreateDenom => tokenfactory::handle_create_denom,
@@ -157,6 +157,7 @@ impl MsgRouter for Router<'_> {
             return checked;
         }
         if msg.type_url == transfer::MsgTransfer::type_url() {
+            transfer::check_encoding(&msg.value)?;
             return transfer::validate_message(&decode(msg)?);
         }
         if msg.type_url == tokenfactory::MsgMint::type_url() {
