@@ -373,12 +373,30 @@ fn pending_packets(channel: &str, denom: &str) -> Vec<u8> {
     [string_non_terminal(channel), string_non_terminal(denom)].concat()
 }
 
+/// The key of a pending packet, or why there cannot be one
+/// (`ValidatePendingPacketParts`). Go only checks that when it uses the key.
+pub(crate) type PendingKey = Result<Vec<u8>>;
+
+fn pending_key(prefix: &[u8], channel: &str, denom: &str, sequence: u64) -> PendingKey {
+    if denom.contains('\0') {
+        return Err(x_ibc::errors::unregistered(
+            "pending packet denom cannot contain 0x00",
+        ));
+    }
+    let key = [
+        prefix,
+        &pending_packets(channel, denom),
+        &sequence.to_be_bytes(),
+    ];
+    Ok(key.concat())
+}
+
 /// The denom, amount and pending key of a packet.
 fn packet_info(
     direction: Direction,
     packet: &Packet,
     data: &PacketData,
-) -> Result<(String, Int, Vec<u8>)> {
+) -> Result<(String, Int, PendingKey)> {
     let amount = Int::parse(&data.amount).map_err(|_| {
         errors::invalid_request(format!(
             "Unable to cast packet amount '{}' to sdkmath.Int",
@@ -390,12 +408,8 @@ fn packet_info(
         Direction::Receive => (PENDING_RECEIVED, Denom::received(packet, &data.denom)?.0),
     };
     let denom = denom.local_name();
-    let pending = [
-        prefix,
-        &pending_packets(own_channel(direction, packet), &denom),
-        &packet.sequence.to_be_bytes(),
-    ]
-    .concat();
+    let channel = own_channel(direction, packet);
+    let pending = pending_key(prefix, channel, &denom, packet.sequence);
     Ok((denom, amount, pending))
 }
 
@@ -413,24 +427,49 @@ pub(crate) fn receive_packet(
     router: crate::router::Router<'_>,
     packet: &Packet,
 ) -> Result<Option<Acknowledgement>> {
-    let direction = Direction::Receive;
     let data = transfer::packet_data(packet, &[])?;
-    if Int::parse(&data.amount).is_err() {
-        return Ok(Some(Acknowledgement::error(&errors::invalid_request(""))));
+    let pending = match admit(ctx, packet, &data)? {
+        Ok(pending) => pending,
+        Err(error) => return Ok(Some(Acknowledgement::error(&error))),
+    };
+    let ack = transfer::forward::receive_packet(ctx, router, packet)?;
+    if ack.is_some() {
+        forget(ctx, pending)?;
     }
-    let (denom, amount, pending) = packet_info(direction, packet, &data)?;
+    Ok(ack)
+}
+
+/// `ReceiveRateLimitedPacket`. Returns the key to [`forget`] once the packet is
+/// acknowledged, or why it cannot be received.
+pub(crate) fn admit(
+    ctx: &mut Context<'_>,
+    packet: &Packet,
+    data: &PacketData,
+) -> Result<Result<PendingKey>> {
+    let direction = Direction::Receive;
+    if Int::parse(&data.amount).is_err() {
+        return Ok(Err(errors::invalid_request("")));
+    }
+    let (denom, amount, pending) = packet_info(direction, packet, data)?;
     let parties = [data.sender.as_str(), data.receiver.as_str()];
     let channel = own_channel(direction, packet);
     match add_flow(ctx, direction, &denom, channel, &amount, parties) {
-        Ok(true) => ctx.set(STORE, pending.clone(), vec![])?,
+        Ok(true) => match &pending {
+            Ok(pending) => ctx.set(STORE, pending.clone(), vec![])?,
+            Err(error) => return Ok(Err(error.clone())),
+        },
         Ok(false) => {}
-        Err(error) => return Ok(Some(Acknowledgement::error(&error))),
+        Err(error) => return Ok(Err(error)),
     }
-    let ack = transfer::forward::receive_packet(ctx, router, packet)?;
-    if ack.is_some() {
-        ctx.delete(STORE, &pending)?;
+    Ok(Ok(pending))
+}
+
+/// `RemovePendingReceivePacket`, whose errors the middleware only logs.
+pub(crate) fn forget(ctx: &mut Context<'_>, pending: PendingKey) -> Result<()> {
+    match pending {
+        Ok(pending) => ctx.delete(STORE, &pending),
+        Err(_) => Ok(()),
     }
-    Ok(ack)
 }
 
 /// `SendRateLimitedPacket`, for a packet that was just sent.
@@ -440,7 +479,7 @@ pub(crate) fn send_packet(ctx: &mut Context<'_>, packet: &Packet, data: &PacketD
     let parties = [data.sender.as_str(), data.receiver.as_str()];
     let channel = own_channel(direction, packet);
     if add_flow(ctx, direction, &denom, channel, &amount, parties)? {
-        ctx.set(STORE, pending, vec![])?;
+        ctx.set(STORE, pending?, vec![])?;
     }
     Ok(())
 }
@@ -477,13 +516,14 @@ fn settle(
 ) -> Result<()> {
     let (denom, amount, pending) = packet_info(direction, packet, data)?;
     if was_received {
-        return ctx.delete(STORE, &pending);
+        return ctx.delete(STORE, &pending?);
     }
     let channel = own_channel(direction, packet).as_bytes();
     let limit_key = key(&[RATE_LIMIT, denom.as_bytes(), channel]);
     let Some(limit) = ctx.get(STORE, &limit_key)?.filter(|v| !v.is_empty()) else {
-        return ctx.delete(STORE, &pending);
+        return ctx.delete(STORE, &pending?);
     };
+    let pending = pending?;
     if !ctx.has(STORE, &pending)? {
         return Ok(());
     }
@@ -730,7 +770,7 @@ mod tests {
         for sequence in [1, 2] {
             packet.sequence = sequence;
             let (_, _, pending) = packet_info(Direction::Receive, &packet, &data).unwrap();
-            ctx.set(STORE, pending, vec![]).unwrap();
+            ctx.set(STORE, pending.unwrap(), vec![]).unwrap();
         }
         // Only the second fails, and is settled only once.
         for (sequence, was_received, inflow) in [

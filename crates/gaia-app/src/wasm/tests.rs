@@ -984,22 +984,41 @@ fn reported(ctx: &mut Context<'_>) -> (Vec<String>, String, Option<String>) {
 fn contracts_are_called_about_their_transfers() {
     with_callback(NOTED, SOURCE, |ctx, router, packet, data| {
         for ack in [Some(&b"1"[..]), None] {
-            callbacks::settle_packet(ctx, router, packet, data, ack, &bech32(&SENDER)).unwrap();
+            callbacks::settle_packet(
+                ctx,
+                router,
+                callbacks::Path::Channels,
+                packet,
+                data,
+                ack,
+                &bech32(&SENDER),
+            )
+            .unwrap();
             let (kinds, result, error) = reported(ctx);
             assert_eq!(kinds, ["wasm", "ibc_src_callback"]);
             assert_eq!((result.as_str(), error), ("success", None));
         }
 
         // Sending only checks who sends.
-        callbacks::send_packet(ctx, packet, data).unwrap();
+        callbacks::send_packet(ctx, callbacks::Path::Channels, packet, data).unwrap();
         assert_eq!(reported(ctx).0, ["ibc_src_callback"]);
         let mut others = data.clone();
         others.sender = bech32(&SENDER);
-        let error = callbacks::send_packet(ctx, packet, &others).unwrap_err();
+        let error =
+            callbacks::send_packet(ctx, callbacks::Path::Channels, packet, &others).unwrap_err();
         assert_eq!((error.codespace, error.code), ("wasm", 5));
     });
     with_callback(r#"{"error":"no"}"#, SOURCE, |ctx, router, packet, data| {
-        callbacks::settle_packet(ctx, router, packet, data, None, &bech32(&SENDER)).unwrap();
+        callbacks::settle_packet(
+            ctx,
+            router,
+            callbacks::Path::Channels,
+            packet,
+            data,
+            None,
+            &bech32(&SENDER),
+        )
+        .unwrap();
         let (kinds, result, error) = reported(ctx);
         assert_eq!(kinds, ["ibc_src_callback"]);
         assert_eq!(result, "failure");
@@ -1008,11 +1027,56 @@ fn contracts_are_called_about_their_transfers() {
     });
 }
 
+/// Transfers over IBC v2 have no channels that the middleware could read.
+#[test]
+fn contracts_are_called_without_channels() {
+    let path = callbacks::Path::Clients;
+    let with_response =
+        |response: &str,
+         memo: &str,
+         check: &dyn Fn(&mut Context<'_>, Router<'_>, &Packet, &PacketData)| {
+            with_contract(response, |ctx, router| {
+                let data = PacketData {
+                    sender: bech32(&CONTRACT),
+                    memo: memo.replace("ADDRESS", &bech32(&CONTRACT)),
+                    ..PacketData::default()
+                };
+                check(ctx, router, &packet(), &data);
+            });
+        };
+    with_response(NOTED, SOURCE, &|ctx, router, packet, data| {
+        for ack in [Some(&b"1"[..]), None] {
+            let relayer = &bech32(&SENDER);
+            callbacks::settle_packet(ctx, router, path, packet, data, ack, relayer).unwrap();
+            let (kinds, result, error) = reported(ctx);
+            assert_eq!(kinds, ["wasm", "ibc_src_callback"]);
+            assert_eq!((result.as_str(), error), ("success", None));
+        }
+        callbacks::send_packet(ctx, path, packet, data).unwrap();
+        assert_eq!(reported(ctx).0, ["ibc_src_callback"]);
+    });
+    for (response, is_accepted) in [(NOTED, true), (r#"{"error":"no"}"#, false)] {
+        with_response(response, DESTINATION, &|ctx, router, packet, data| {
+            let result = callbacks::receive_packet(ctx, router, path, packet, data, b"1");
+            assert_eq!(result.unwrap().is_ok(), is_accepted);
+            assert_eq!(reported(ctx).0.last().unwrap(), "ibc_dest_callback");
+        });
+    }
+}
+
 #[test]
 fn contracts_can_refuse_what_is_received_for_them() {
     let receive = |response: &str, expected: Option<u32>| {
         with_callback(response, DESTINATION, |ctx, router, packet, data| {
-            let result = callbacks::receive_packet(ctx, router, packet, data, b"1").unwrap();
+            let result = callbacks::receive_packet(
+                ctx,
+                router,
+                callbacks::Path::Channels,
+                packet,
+                data,
+                b"1",
+            )
+            .unwrap();
             assert_eq!(result.err().map(|e| e.code), expected);
             let (kinds, ..) = reported(ctx);
             assert_eq!(kinds.last().unwrap(), "ibc_dest_callback");
@@ -1022,7 +1086,9 @@ fn contracts_can_refuse_what_is_received_for_them() {
     receive(r#"{"error":"no"}"#, Some(5));
     let invalid = r#"{"dest_callback":{}}"#;
     with_callback(NOTED, invalid, |ctx, router, packet, data| {
-        let result = callbacks::receive_packet(ctx, router, packet, data, b"1").unwrap();
+        let result =
+            callbacks::receive_packet(ctx, router, callbacks::Path::Channels, packet, data, b"1")
+                .unwrap();
         assert_eq!(result.unwrap_err().code, 8);
         assert!(ctx.events.take().is_empty());
     });
@@ -1032,7 +1098,17 @@ fn contracts_can_refuse_what_is_received_for_them() {
 fn callbacks_have_their_own_gas_limit() {
     let settle = |ctx: &mut Context<'_>, router: Router<'_>, packet: &Packet, data: &PacketData| {
         let relayer = bech32(&SENDER);
-        unwind::scope(|| callbacks::settle_packet(ctx, router, packet, data, None, &relayer))
+        unwind::scope(|| {
+            callbacks::settle_packet(
+                ctx,
+                router,
+                callbacks::Path::Channels,
+                packet,
+                data,
+                None,
+                &relayer,
+            )
+        })
     };
     // Loading the contract costs 60000.
     let low = r#"{"src_callback":{"address":"ADDRESS","gas_limit":"50000"}}"#;

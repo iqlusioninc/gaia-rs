@@ -4,6 +4,7 @@
 //! amount of gas. Its light client, storage and proofs are the same.
 
 pub(crate) mod clients;
+pub(crate) mod light_clients;
 mod recover;
 mod upgrade;
 mod validate;
@@ -28,6 +29,7 @@ pub(crate) use celestia_proto::ibc::core::client::v1::{MsgSubmitMisbehaviour, Ms
 use celestia_proto::ibc::core::connection::v1::{ConnectionEnd, State as ConnectionState};
 use celestia_proto::ibc::lightclients::tendermint::v1::ClientState as TendermintState;
 use prost::Message;
+use sdk::context::Checkpoint;
 use sdk::error::go_panic;
 use sdk::event::event;
 use sdk::{Context, Result, SdkError};
@@ -363,11 +365,7 @@ pub(crate) fn verify_after(
     let path = commitment::apply_prefix(counterparty.prefix.as_ref(), &path)?;
 
     let id = connection.client_id.as_str();
-    let doing = match value {
-        Some(_) => "call verify membership on",
-        None => "call verify non membership on",
-    };
-    active_client(ctx, doing, id)?;
+    active_client(ctx, verifying(value), id)?;
     let state = client_state(ctx, id)?;
     tm::verify_membership(
         ctx,
@@ -380,6 +378,14 @@ pub(crate) fn verify_after(
         &path,
         value,
     )
+}
+
+/// What is done with a client that proves a value, or that there is none.
+pub(crate) fn verifying(value: Option<&[u8]>) -> &'static str {
+    match value {
+        Some(_) => "call verify membership on",
+        None => "call verify non membership on",
+    }
 }
 
 /// The events of a packet, with its data unless it is acknowledged.
@@ -971,21 +977,7 @@ pub(crate) fn recv_packet(
     if ack.as_ref().is_none_or(|ack| ack.success) {
         ctx.write(branch);
     } else {
-        // The state is as before, but the events are kept as errors.
-        let mut events = ctx
-            .events
-            .events()
-            .get(before..)
-            .unwrap_or_default()
-            .to_vec();
-        ctx.discard(branch);
-        for event in &mut events {
-            event.r#type.insert_str(0, "ibccallbackerror-");
-            for attribute in &mut event.attributes {
-                attribute.key.insert_str(0, "ibccallbackerror-");
-            }
-        }
-        ctx.events.emit_all(events);
+        discard_received(ctx, branch, before);
     }
     // Otherwise it is written once the forwarded packet is acknowledged.
     if let Some(ack) = ack {
@@ -994,6 +986,21 @@ pub(crate) fn recv_packet(
     Ok(MsgRecvPacketResponse {
         result: ResponseResultType::Success.into(),
     })
+}
+
+/// Undoes what the module of a packet did, other than its events after the
+/// first `before`, which are kept as errors: `ConvertToErrorEvents`.
+pub(crate) fn discard_received(ctx: &mut Context<'_>, branch: Checkpoint, before: usize) {
+    let events = ctx.events.events().get(before..);
+    let mut events = events.unwrap_or_default().to_vec();
+    ctx.discard(branch);
+    for event in &mut events {
+        event.r#type.insert_str(0, "ibccallbackerror-");
+        for attribute in &mut event.attributes {
+            attribute.key.insert_str(0, "ibccallbackerror-");
+        }
+    }
+    ctx.events.emit_all(events);
 }
 
 /// `ChannelKeeper.WriteAcknowledgement`.

@@ -159,9 +159,12 @@ routes! {
     handshake::MsgChannelCloseConfirm => |ctx: &mut _, msg: &_| {
         handshake::channel_close_confirm(ctx, router, msg)
     },
-    ibc_v2::MsgTimeout => |ctx: &mut _, msg: &_| {
-        ibc_v2::time_out(ctx, router.contracts, msg)
+    ibc_v2::MsgSendPacket => |ctx: &mut _, msg: &_| {
+        ibc_v2::send_packet(ctx, router.contracts, msg)
     },
+    ibc_v2::MsgRecvPacket => |ctx: &mut _, msg: &_| ibc_v2::receive_packet(ctx, router, msg),
+    ibc_v2::MsgAcknowledgement => |ctx: &mut _, msg: &_| ibc_v2::acknowledge(ctx, router, msg),
+    ibc_v2::MsgTimeout => |ctx: &mut _, msg: &_| ibc_v2::time_out(ctx, router, msg),
     interchain::MsgRegisterInterchainAccount => interchain::register,
     interchain::MsgSendTx => interchain::send,
     transfer::MsgTransfer => |ctx: &mut _, msg: &_| transfer::transfer(ctx, *router, msg),
@@ -204,11 +207,8 @@ impl<'a> Router<'a> {
 }
 
 /// Messages that Gaia has handlers for, but this program does not.
-const NOT_ROUTED: [&str; 7] = [
+const NOT_ROUTED: [&str; 4] = [
     "/ibc.applications.interchain_accounts.host.v1.MsgModuleQuerySafe",
-    "/ibc.core.channel.v2.MsgAcknowledgement",
-    "/ibc.core.channel.v2.MsgRecvPacket",
-    "/ibc.core.channel.v2.MsgSendPacket",
     "/ibc.lightclients.wasm.v1.MsgMigrateContract",
     "/ibc.lightclients.wasm.v1.MsgRemoveChecksum",
     "/ibc.lightclients.wasm.v1.MsgStoreCode",
@@ -221,9 +221,9 @@ pub(crate) fn has_handler(type_url: &str) -> bool {
     is_routed(type_url) || wasm::is_wasm_message(type_url)
 }
 
-/// `ValidateBasic` of messages that only governance may send, and a check for a
-/// message that Go does not know in full.
-fn validate_governed(msg: &Any) -> Option<Result<()>> {
+/// `ValidateBasic` of IBC v2's messages and those that only governance may send,
+/// and a check for a message that Go does not know in full.
+fn validate_others(msg: &Any) -> Option<Result<()>> {
     macro_rules! checks {
         ($($message:ty => $check:expr,)*) => {
             $(if msg.type_url == <$message>::type_url() {
@@ -239,6 +239,10 @@ fn validate_governed(msg: &Any) -> Option<Result<()>> {
         feemarket::MsgParams => |msg: &feemarket::MsgParams| {
             sdk::address::acc_from_bech32(&msg.authority).map(|_| ())
         },
+        ibc_v2::MsgSendPacket => ibc_v2::validate_send,
+        ibc_v2::MsgRecvPacket => ibc_v2::validate_receive,
+        ibc_v2::MsgAcknowledgement => ibc_v2::validate_acknowledgement,
+        ibc_v2::MsgTimeout => ibc_v2::validate_timeout,
         params::Clients => params::validate_clients,
         params::Transfer => params::validate_transfer,
         params::Host => params::validate_host,
@@ -327,11 +331,8 @@ fn validate(msg: &Any) -> Result<()> {
     if msg.type_url == interchain::MsgSendTx::type_url() {
         return interchain::validate_send(&decode(msg)?);
     }
-    if let Some(checked) = validate_governed(msg) {
+    if let Some(checked) = validate_others(msg) {
         return checked;
-    }
-    if msg.type_url == ibc_v2::MsgTimeout::type_url() {
-        return ibc_v2::validate_timeout(&decode(msg)?);
     }
     let update = if msg.type_url == ibc::MsgUpdateClient::type_url() {
         let msg: ibc::MsgUpdateClient = decode(msg)?;
