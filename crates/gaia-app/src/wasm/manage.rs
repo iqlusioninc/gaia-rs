@@ -1,10 +1,7 @@
 //! Stores contracts' code, and creates, migrates and hands over contracts.
 
-use std::io::Read;
-
 use celestia_proto::Any;
 use celestia_proto::cosmos::base::v1beta1::Coin;
-use flate2::read::GzDecoder;
 use prost::Message;
 use sdk::coins::Coins;
 use sdk::error::sdk as errors;
@@ -20,8 +17,8 @@ use super::administer::{
 };
 use super::messages::check_json;
 use super::{
-    CodeInfo, ContractInfo, Failure, GAS_MULTIPLIER, MsgExecuteContract, Result, STORE, charge,
-    code_key, consume_vm_gas, decode_stored, find_contract, get_code, go_json, is_unwinding,
+    COMPILE_COST, CodeInfo, ContractInfo, Failure, MsgExecuteContract, Result, STORE, charge,
+    code_key, consume_vm_gas, decode_stored, find_contract, get_code, go_json, gzip, is_unwinding,
     message_info, parse_address, setup_cost, transfer_coins, wasm_error,
 };
 use crate::router::{Router, decode};
@@ -33,10 +30,6 @@ const MAX_LABEL_SIZE: usize = 128;
 const MAX_SALT_SIZE: usize = 64;
 /// `MaxAddressCount`.
 const MAX_ADDRESSES: usize = 50;
-/// What storing a byte of code costs.
-const COMPILE_COST: u64 = 3 * GAS_MULTIPLIER;
-
-const GZIP_MAGIC: &[u8] = &[0x1f, 0x8b, 0x08];
 
 // The keys of what is stored, and what they start with.
 const CONTRACT: u8 = 2;
@@ -633,18 +626,13 @@ fn append_history(ctx: &mut Context<'_>, contract: &[u8], entry: &HistoryEntry) 
 
 /// `ioutils.Uncompress`.
 fn uncompress(code: &[u8]) -> Result<Vec<u8>> {
-    let mut uncompressed = vec![];
-    GzDecoder::new(code)
-        .take(MAX_CODE_SIZE as u64 + 1)
-        .read_to_end(&mut uncompressed)
-        .map_err(|e| wasm_error(2, &format!("uncompress wasm archive: {e}")))?;
-    if uncompressed.len() == MAX_CODE_SIZE {
-        // It depends on when Go's reader notices the end.
-        return Err(unsupported("code of exactly the maximum size").into());
-    }
-    if uncompressed.len() > MAX_CODE_SIZE {
-        return Err(wasm_error(2, "uncompress wasm archive: exceeds limit").into());
-    }
+    let uncompressed = gzip::unpack(code, MAX_CODE_SIZE)?.map_err(|failure| {
+        let reason = match failure {
+            gzip::Failure::TooLarge => "exceeds limit",
+            gzip::Failure::Reader(reason) => reason,
+        };
+        wasm_error(2, &format!("uncompress wasm archive: {reason}"))
+    })?;
     Ok(uncompressed)
 }
 
@@ -739,14 +727,13 @@ impl Router<'_> {
 
         let uncompressed;
         let mut code = code;
-        if code.starts_with(GZIP_MAGIC) {
-            let cost = code.len() as u64 * 15 / 100;
-            charge(ctx, cost, "Uncompress gzip bytecode")?;
+        if gzip::is_packed(code) {
+            charge(ctx, gzip::cost(code), gzip::REASON)?;
             uncompressed = uncompress(code)?;
             code = &uncompressed;
         }
         consume_vm_gas(ctx, COMPILE_COST * code.len() as u64)?;
-        let code_hash = (self.contracts.store(code)?).map_err(|e| wasm_error(2, &e.to_string()))?;
+        let code_hash = (self.contracts.store(STORE, code)?).map_err(|e| wasm_error(2, &e))?;
 
         let code_id = next_id(ctx, NEXT_CODE)?;
         let info = CodeInfo {

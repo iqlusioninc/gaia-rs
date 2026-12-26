@@ -12,6 +12,7 @@ use sdk::{Context, Result};
 use crate::ibc::clients;
 use crate::liquid::messages as liquid;
 use crate::transfer::send as transfer;
+use crate::wasm::light_client::code;
 use crate::wasm::{self, Contracts};
 use crate::{
     distribution as rewards, feemarket, gov as votes, handshake, ibc, ibc_v2, interchain, mint,
@@ -130,6 +131,9 @@ routes! {
     clients::MsgUpdateClientConfig => clients::update_config,
     clients::MsgDeleteClientCreator => clients::delete_creator,
     clients::MsgIbcSoftwareUpgrade => clients::software_upgrade,
+    code::MsgStoreCode => |ctx: &mut _, msg: &_| code::store(ctx, router.contracts, msg),
+    code::MsgRemoveChecksum => code::remove,
+    code::MsgMigrateContract => |ctx: &mut _, msg: &_| code::migrate(ctx, router.contracts, msg),
     ibc::MsgRecvPacket => |ctx: &mut _, msg: &_| ibc::recv_packet(ctx, router, msg),
     ibc::MsgAcknowledgement => |ctx: &mut _, msg: &_| ibc::acknowledge(ctx, router, msg),
     ibc::MsgTimeout => |ctx: &mut _, msg: &_| ibc::time_out(ctx, router, msg),
@@ -207,12 +211,7 @@ impl<'a> Router<'a> {
 }
 
 /// Messages that Gaia has handlers for, but this program does not.
-const NOT_ROUTED: [&str; 4] = [
-    "/ibc.applications.interchain_accounts.host.v1.MsgModuleQuerySafe",
-    "/ibc.lightclients.wasm.v1.MsgMigrateContract",
-    "/ibc.lightclients.wasm.v1.MsgRemoveChecksum",
-    "/ibc.lightclients.wasm.v1.MsgStoreCode",
-];
+const NOT_ROUTED: [&str; 1] = ["/ibc.applications.interchain_accounts.host.v1.MsgModuleQuerySafe"];
 
 pub(crate) fn has_handler(type_url: &str) -> bool {
     if NOT_ROUTED.contains(&type_url) {
@@ -236,6 +235,9 @@ fn validate_others(msg: &Any) -> Option<Result<()>> {
         clients::MsgUpdateClientConfig => clients::validate_config,
         clients::MsgDeleteClientCreator => clients::validate_delete_creator,
         clients::MsgIbcSoftwareUpgrade => clients::validate_software_upgrade,
+        code::MsgStoreCode => code::validate_store,
+        code::MsgRemoveChecksum => code::validate_remove,
+        code::MsgMigrateContract => code::validate_migrate,
         feemarket::MsgParams => |msg: &feemarket::MsgParams| {
             sdk::address::acc_from_bech32(&msg.authority).map(|_| ())
         },

@@ -53,7 +53,7 @@ fn or_none<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<Entry>, D::E
     Option::deserialize(from).map(Option::unwrap_or_default)
 }
 
-const STORES: [&str; 20] = [
+const STORES: [&str; 21] = [
     "acc",
     "bank",
     "consensus",
@@ -74,6 +74,7 @@ const STORES: [&str; 20] = [
     "upgrade",
     "evidence",
     "feemarket",
+    "08-wasm",
 ];
 
 /// Go's JSON has U+FFFD for each byte of a text that is not UTF-8.
@@ -105,7 +106,7 @@ pub(crate) fn repeat(fixtures: &str, seconds: i64) {
     sdk::version::set_app_version(SHARED_MODULE_RULES);
     let fixtures: Fixtures = serde_json::from_str(fixtures).unwrap();
     let mut stores = MultiStore::new();
-    for store in STORES.into_iter().chain(["08-wasm", "wasm"]) {
+    for store in STORES.into_iter().chain(["wasm"]) {
         stores.mount(store, Kind::Iavl).unwrap();
     }
     let header = Header {

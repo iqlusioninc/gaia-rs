@@ -21,7 +21,7 @@ use cosmwasm_std::{Binary, Checksum, ContractResult, Order, Record, SystemResult
 use cosmwasm_vm::internals::{Logger, check_wasm, compile_module, instance_from_module};
 use cosmwasm_vm::{
     Backend, BackendApi, BackendError, BackendResult, GasInfo, Instance, Querier, Size, Storage,
-    VmResult, WasmLimits,
+    VmError, VmResult, WasmLimits,
 };
 use kvstore::unwind::{self, Unwind};
 use sdk::context::Iter;
@@ -121,28 +121,32 @@ impl Contracts {
         modules.insert(checksum, module);
     }
 
-    /// wasmvm's `StoreCode`: checks and saves wasmd's code. The inner error is
+    /// wasmvm's `StoreCode`: checks and saves code of this kind. The inner error is
     /// about the code.
     ///
     /// A block that is not committed may leave a file. It does no harm, as its
     /// name says what is in it.
-    pub(super) fn store(&self, code: &[u8]) -> Result<VmResult<Checksum>> {
+    pub(super) fn store(
+        &self,
+        kind: &str,
+        code: &[u8],
+    ) -> Result<core::result::Result<Checksum, String>> {
         let capabilities = CAPABILITIES.map(String::from).into();
         let module = check_wasm(code, &capabilities, &WasmLimits::default(), Logger::Off)
             .and_then(|()| compile_module(code, Some(MEMORY_LIMIT)));
         let module = match module {
             Ok(module) => module,
-            Err(error) => return Ok(Err(error)),
+            Err(error) => return Ok(Err(describe(error))),
         };
         let checksum = Checksum::generate(code);
-        self.save(checksum, code)
+        self.save(kind, checksum, code)
             .map_err(|e| unsupported(&format!("saving code failed ({e})")))?;
         self.keep(checksum, module);
         Ok(Ok(checksum))
     }
 
-    fn save(&self, checksum: Checksum, code: &[u8]) -> io::Result<()> {
-        let dir = self.dir.join("wasm");
+    fn save(&self, kind: &str, checksum: Checksum, code: &[u8]) -> io::Result<()> {
+        let dir = self.dir.join(kind);
         std::fs::create_dir_all(&dir)?;
         let path = dir.join(checksum.to_hex());
         let unfinished = path.with_extension("tmp");
@@ -169,6 +173,14 @@ impl Contracts {
             has_ibc_entry_points: IBC_ENTRY_POINTS.iter().all(has),
             migrate_version,
         })
+    }
+}
+
+/// A failure of the VM as wasmvm reports it.
+fn describe(error: VmError) -> String {
+    match error {
+        VmError::GasDepletion { .. } => "Out of gas".to_owned(),
+        error => format!("Error calling the VM: {error}"),
     }
 }
 
@@ -232,7 +244,7 @@ impl<'a, 'c> Host<'a, 'c> {
             result,
             mut gas_used,
         } = outcome?;
-        let result = result.map_err(|e| e.to_string()).and_then(|data| {
+        let result = result.map_err(describe).and_then(|data| {
             let gas = gas_used.saturating_add(GAS_MULTIPLIER * data.len() as u64);
             if gas > gas_limit {
                 return Err(format!(
