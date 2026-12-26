@@ -1,8 +1,8 @@
 //! 08-wasm v10: light clients that are `CosmWasm` contracts.
 //!
 //! A contract keeps its client's state in the store of x/ibc. Clients can be
-//! updated, and prove what the other chain has; creating them and storing their
-//! code is not implemented.
+//! updated and moved to other code, and prove what the other chain has; creating
+//! them is not implemented.
 
 use blst::BLST_ERROR;
 use blst::min_pk::{AggregatePublicKey, PublicKey, Signature};
@@ -17,6 +17,8 @@ use serde_json::Value;
 use x_ibc::client::{self, Status};
 use x_ibc::errors::client as client_errors;
 use x_ibc::{height, host};
+
+pub(crate) mod code;
 
 use super::vm::{Contracts, Host, Owner};
 use super::{Env, PINNED_INSTANCE_COST, charge, go_json, query, vm_gas_left};
@@ -106,8 +108,13 @@ impl From<&Height> for JsonHeight {
     }
 }
 
-fn error(code: u32, log: &str) -> SdkError {
-    let description = match code {
+fn description(code: u32) -> &'static str {
+    match code {
+        4 => "invalid checksum",
+        7 => "empty wasm code",
+        8 => "wasm code too large",
+        9 => "wasm code already exists",
+        10 => "wasm checksum not found",
         11 => "execution of sub messages is not allowed",
         12 => "returning events from a contract is not allowed",
         13 => "returning attributes from a contract is not allowed",
@@ -116,8 +123,28 @@ fn error(code: u32, log: &str) -> SdkError {
         17 => "wasm VM error",
         3 => "invalid data",
         _ => "08-wasm",
-    };
-    SdkError::new(CLIENT_TYPE, code, format!("{log}: {description}"))
+    }
+}
+
+fn error(code: u32, log: &str) -> SdkError {
+    SdkError::new(CLIENT_TYPE, code, format!("{log}: {}", description(code)))
+}
+
+/// What a contract that may change its client returned: only data is allowed.
+fn check_response(result: &[u8], state: &ClientState) -> Result<Binary> {
+    let result: ContractResult<Response<Value>> = parse(result)?;
+    let response = result.into_result().map_err(|e| error(14, &e))?;
+    for (code, is_empty) in [
+        (11, response.messages.is_empty()),
+        (12, response.events.is_empty()),
+        (13, response.attributes.is_empty()),
+    ] {
+        if !is_empty {
+            let checksum = hex::encode(&state.checksum);
+            return Err(error(code, &format!("checksum ({checksum})")));
+        }
+    }
+    Ok(response.data.unwrap_or_default())
 }
 
 fn client_state(ctx: &mut Context<'_>, id: &str) -> Result<Option<ClientState>> {
@@ -154,21 +181,32 @@ impl WasmClient<'_> {
         ctx: &mut Context<'_>,
         state: &ClientState,
         message: &impl Serialize,
+        entry: (&'static str, Entry),
+    ) -> Called<Vec<u8>> {
+        let message = go_json(message).map_err(|failure| failure.error)?;
+        self.call_raw(ctx, state, &message, entry)
+    }
+
+    fn call_raw(
+        self,
+        ctx: &mut Context<'_>,
+        state: &ClientState,
+        message: &[u8],
         (reason, entry): (&'static str, Entry),
     ) -> Called<Vec<u8>> {
         // Unlike in wasmd, this is before the cost of loading the contract.
         let gas_limit = vm_gas_left(ctx);
         let env = Env::new(ctx, None, self.id.to_owned());
         let env = go_json(&env).map_err(|failure| failure.error)?;
-        let message = go_json(message).map_err(|failure| failure.error)?;
         charge(ctx, PINNED_INSTANCE_COST, reason)?;
         let prefix = host::client_store_prefix(self.id).as_bytes().to_vec();
         let result = Host::new(ctx, Owner::LightClient(self.contracts), prefix).run(
             &state.checksum,
             gas_limit,
             |vm| match entry {
-                Entry::Query => cosmwasm_vm::call_query_raw(vm, &env, &message),
-                Entry::Sudo => cosmwasm_vm::call_sudo_raw(vm, &env, &message),
+                Entry::Query => cosmwasm_vm::call_query_raw(vm, &env, message),
+                Entry::Sudo => cosmwasm_vm::call_sudo_raw(vm, &env, message),
+                Entry::Migrate => cosmwasm_vm::call_migrate_raw(vm, &env, message),
             },
         )?;
         Ok(result.map_err(|e| error(17, &e)))
@@ -199,41 +237,50 @@ impl WasmClient<'_> {
     ) -> Result<Binary> {
         const REASON: &str = "Loading CosmWasm module: sudo";
         let result = self.call(ctx, state, message, (REASON, Entry::Sudo))??;
-        let result: ContractResult<Response<Value>> = parse(&result)?;
-        let response = result.into_result().map_err(|e| error(14, &e))?;
-        let checksum = hex::encode(&state.checksum);
-        for (code, is_empty) in [
-            (11, response.messages.is_empty()),
-            (12, response.events.is_empty()),
-            (13, response.attributes.is_empty()),
-        ] {
-            if !is_empty {
-                return Err(error(code, &format!("checksum ({checksum})")));
-            }
-        }
-        // `validatePostExecutionClientState`
-        let any = client::get_client_state(ctx, self.id)?
-            .ok_or_else(|| error(16, "light client not found"))?;
-        if any.type_url != ClientState::type_url() {
-            return Err(error(16, "unexpected client state type"));
-        }
-        let after =
-            ClientState::decode(any.value.as_slice()).map_err(|e| error(16, &e.to_string()))?;
+        let data = check_response(&result, state)?;
+        let after = self.state_after_call(ctx)?;
         if after.checksum != state.checksum {
-            let after = hex::encode(&after.checksum);
-            return Err(error(
-                16,
-                &format!("expected checksum {checksum}, got {after}"),
-            ));
+            let [before, after] = [state, &after].map(|state| hex::encode(&state.checksum));
+            let log = format!("expected checksum {before}, got {after}");
+            return Err(error(16, &log));
         }
-        Ok(response.data.unwrap_or_default())
+        Ok(data)
+    }
+
+    /// `validatePostExecutionClientState`.
+    fn state_after_call(self, ctx: &mut Context<'_>) -> Result<ClientState> {
+        let key = host::full_client_state_key(self.id);
+        let state = ctx.get(x_ibc::STORE_KEY, &key)?.unwrap_or_default();
+        if state.is_empty() {
+            return Err(error(16, "light client not found"));
+        }
+        // Go's errors about these are not known.
+        let unreadable =
+            |e: prost::DecodeError| unsupported(&format!("a client that its contract broke ({e})"));
+        let any = celestia_proto::Any::decode(state.as_slice()).map_err(unreadable)?;
+        if any.type_url != ClientState::type_url() {
+            let expected = "expected client state type *types.ClientState, got";
+            let log = match any.type_url.as_str() {
+                "" => format!("{expected} <nil>"),
+                "/ibc.lightclients.tendermint.v1.ClientState" => {
+                    format!("{expected} *tendermint.ClientState")
+                }
+                // Gaia does not know solo machines either.
+                other => format!(
+                    "no concrete type registered for type URL {other} against interface \
+                     *exported.ClientState"
+                ),
+            };
+            return Err(error(16, &log));
+        }
+        ClientState::decode(any.value.as_slice()).map_err(unreadable)
     }
 
     pub(crate) fn status(self, ctx: &mut Context<'_>) -> Result<Status> {
         let Some(state) = client_state(ctx, self.id)? else {
             return Ok(Status::Unknown);
         };
-        if !ctx.has(STORE, &[&[0], state.checksum.as_slice()].concat())? {
+        if !code::is_stored(ctx, &state.checksum)? {
             return Ok(Status::Unauthorized);
         }
         let Ok(answer) = self.query(ctx, &state, &QueryMsg::Status {})? else {
@@ -354,6 +401,7 @@ impl WasmClient<'_> {
 enum Entry {
     Query,
     Sudo,
+    Migrate,
 }
 
 /// Go is more lenient, for instance with fields that are missing.

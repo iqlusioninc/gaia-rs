@@ -71,6 +71,9 @@ long range of blocks. This decides whether the later stages are worth doing.
    Packets that a client in CosmWasm proves, and contracts that are called back
    about these transfers, have only unit tests, other than the transfer and the
    timeout above.
+   And with 149 messages that store or remove the code of light clients in
+   CosmWasm, or move a client to other code, with contracts that do what they
+   may not.
    The other listed messages are not checked against mainnet's app hashes yet.
    Nor are x/wasm's messages other than those above, the other messages that
    only governance can send, calls that a grant with a limit on funds allows,
@@ -78,15 +81,17 @@ long range of blocks. This decides whether the later stages are worth doing.
    acknowledge later, coins that they burn, and tokenfactory's JSON messages
    other than minting and burning.
    Anything else stops the block:
-   - The 4 of Gaia's 122 messages that `router.rs` lists as not routed.
+   - The one of Gaia's 122 messages that `router.rs` lists as not routed: queries
+     by an interchain account.
    - The messages and queries of contracts that `wasm/messages.rs` and
      `wasm/query.rs` do not have, and information to verify the code of a
      contract that is stored and instantiated at once.
    - Grants for storing contracts' code.
    - An upgrade itself. Blocks between scheduling one and its height run.
    - Transactions while the fee market is off.
-   - Storing the code of light clients in CosmWasm, creating them, and
-     channels through them.
+   - Creating light clients in CosmWasm, and channels through them.
+   - Storing packed code that is corrupt, for which Go's error has where, or that
+     has exactly the maximum size.
    - Messages in JSON for this chain's interchain accounts, and any that cannot
      be read. No channel on mainnet used JSON at height 34394000.
    - Creating light clients other than Tendermint's, and upgrades to them.

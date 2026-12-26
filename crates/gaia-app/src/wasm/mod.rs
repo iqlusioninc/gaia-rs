@@ -10,6 +10,7 @@ mod authz;
 mod channels;
 mod distribution;
 mod grpc;
+mod gzip;
 pub(crate) mod light_client;
 mod manage;
 pub(crate) mod messages;
@@ -45,6 +46,8 @@ const STORE: &str = "wasm";
 const GAS_MULTIPLIER: u64 = 140_000;
 /// `DefaultInstanceCost`.
 const INSTANCE_COST: u64 = 60_000;
+/// What storing a byte of code costs in the VM.
+const COMPILE_COST: u64 = 3 * GAS_MULTIPLIER;
 /// `DefaultInstanceCostDiscount`, for pinned codes and replies. Gaia does not
 /// give it to a transaction's later calls of a contract.
 const PINNED_INSTANCE_COST: u64 = 2_000;

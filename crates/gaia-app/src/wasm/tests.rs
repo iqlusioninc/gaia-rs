@@ -111,7 +111,7 @@ fn execute<T>(
 /// A chain with a contract that always returns `response`.
 fn with_contract<T>(response: &str, run: impl FnOnce(&mut Context<'_>, Router<'_>) -> T) -> T {
     with_chain(|ctx, contracts| {
-        let hash = contracts.store(&code(response)).unwrap().unwrap();
+        let hash = contracts.store(STORE, &code(response)).unwrap().unwrap();
         for address in [&CONTRACT[..], &RECIPIENT] {
             let account = x_auth::new_account_with_address(ctx, address).unwrap();
             x_auth::set_account(ctx, &account).unwrap();

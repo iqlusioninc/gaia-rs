@@ -208,7 +208,7 @@ impl Denom {
 }
 
 /// `IsValidClientID`.
-fn is_client_id(id: &str) -> bool {
+pub(crate) fn is_client_id(id: &str) -> bool {
     let is_word = |c: char| c.is_ascii_alphanumeric() || c == '_';
     let Some((name, number)) = id.rsplit_once('-') else {
         return false;
