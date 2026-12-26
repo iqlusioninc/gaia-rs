@@ -11,9 +11,11 @@ use celestia_proto::cosmos::bank::v1beta1::Metadata;
 use celestia_proto::ibc::applications::transfer::v1::DenomTrace;
 use celestia_proto::ibc::core::channel::v1::Packet;
 use gojson::Kind;
+use kvstore::unwind::{self, Unwind};
 use math::Int;
 use prost::Message;
 use sdk::coins::{Coin, Coins};
+use sdk::error::go_panic;
 use sdk::event::event;
 use sdk::{Context, Result, SdkError};
 use sha2::{Digest, Sha256};
@@ -25,6 +27,7 @@ use x_transfer::relay::{self, PacketData, errors as transfer_errors};
 
 use crate::router::Router;
 use crate::unsupported;
+use crate::wasm::settle_out_of_gas;
 
 pub(crate) const PORT: &str = "transfer";
 pub(crate) const VERSION: &str = "ics20-1";
@@ -240,17 +243,47 @@ fn instruction(memo: &str, key: &str) -> Option<gojson::Value> {
     })
 }
 
-/// Packet data that Go's various decoders could read differently, or whose memo
-/// has one of the `instructions`, is not supported.
-pub(crate) fn packet_data(packet: &Packet, instructions: &[&str]) -> Result<PacketData> {
-    let data = PacketData::decode(&packet.data)
-        .map_err(|e| unsupported(&format!("transfer packet data ({e})")))?;
-    let has = |key: &&str| {
-        let found = instruction(&data.memo, key);
-        found.is_some_and(|value| matches!(value.kind, Kind::Object(_)))
+/// `FungibleTokenPacketData.UnmarshalJSON`: what `encoding/json` reads, but only
+/// with fields that it knows.
+pub(crate) fn packet_data(packet: &Packet) -> Result<PacketData> {
+    decode_packet_data(&packet.data).map_err(x_ibc::errors::unregistered)
+}
+
+fn held_by_go(text: &str) -> String {
+    gostr::from_go_bytes(text.as_bytes()).into_owned()
+}
+
+fn decode_packet_data(json: &[u8]) -> std::result::Result<PacketData, String> {
+    let parsed = gojson::on_large_stack(json.len(), || gojson::parse(json))?;
+    let mut data = PacketData::default();
+    let members = match &parsed.kind {
+        Kind::Object(members) => members.as_slice(),
+        Kind::Null => &[][..],
+        other => return Err(format!("json: cannot unmarshal {}", other.type_name())),
     };
-    if instructions.iter().any(has) {
-        return Err(unsupported("a transfer with instructions in its memo"));
+    for (name, value) in members {
+        let is = |field: &str| name == field || gostr::equal_fold(&held_by_go(name), field);
+        let field = if is("denom") {
+            &mut data.denom
+        } else if is("amount") {
+            &mut data.amount
+        } else if is("sender") {
+            &mut data.sender
+        } else if is("receiver") {
+            &mut data.receiver
+        } else if is("memo") {
+            &mut data.memo
+        } else {
+            return Err(format!("json: unknown field {name:?}"));
+        };
+        match &value.kind {
+            Kind::String(value) => *field = held_by_go(value),
+            Kind::Null => {}
+            other => {
+                let kind = other.type_name();
+                return Err(format!("json: cannot unmarshal {kind} into {name}"));
+            }
+        }
     }
     Ok(data)
 }
@@ -286,11 +319,22 @@ pub(crate) fn receive_packet(
     router: Router<'_>,
     packet: &Packet,
 ) -> Result<Acknowledgement> {
-    let packet_data = packet_data(packet, &[])?;
+    let packet_data = packet_data(packet)?;
     let data = packet_data.clone();
     let result = match validate(&data) {
         Ok(amount) => {
-            receive_tokens(ctx, packet, &data, amount).map_err(|error| (error, data.clone()))
+            let (received, unwound) = unwind::scope(|| receive_tokens(ctx, packet, &data, amount));
+            if let Some(unwound) = unwound {
+                // While Go unwinds, also because gas ran out, it reports the
+                // acknowledgement that there is not yet, and so panics again.
+                if matches!(unwound, Unwind::OutOfGas) {
+                    settle_out_of_gas(&mut ctx.gas);
+                }
+                return Err(go_panic(
+                    "runtime error: invalid memory address or nil pointer dereference",
+                ));
+            }
+            received.map_err(|error| (error, data.clone()))
         }
         // The event then has no packet data.
         Err(error) => Err((error.wrap("invalid packet data"), PacketData::default())),
@@ -342,6 +386,13 @@ fn receive_tokens(
     data: &PacketData,
     amount: Int,
 ) -> Result<()> {
+    if gostr::go_len(&data.memo) > relay::MAXIMUM_MEMO_LENGTH {
+        let log = format!(
+            "error validating ICS-20 transfer packet data: memo must not exceed {} bytes: invalid memo",
+            relay::MAXIMUM_MEMO_LENGTH
+        );
+        return Err(SdkError::new("transfer", 11, log));
+    }
     if !x_transfer::get_params(ctx)?.receive_enabled {
         return Err(transfer_errors::receive_disabled(""));
     }
@@ -417,6 +468,12 @@ fn mint(ctx: &mut Context<'_>, coin: &Coin, receiver: &[u8]) -> Result<()> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn receives_unusual_packets_as_go_does() {
+        let fixtures = include_str!("../../testdata/transfer_packets.json");
+        crate::go_cases::repeat(fixtures, 1_700_000_000);
+    }
+
     fn packet() -> Packet {
         Packet {
             source_port: "transfer".into(),
@@ -477,15 +534,10 @@ mod tests {
     }
 
     #[test]
-    fn stops_at_instructions_in_the_memo() {
-        let data = |memo: &str| {
-            let mut packet = packet();
-            packet.data = PacketData {
-                memo: memo.into(),
-                ..PacketData::default()
-            }
-            .marshal_unsorted();
-            packet_data(&packet, &["dest_callback"])
+    fn finds_instructions_in_the_memo() {
+        let has_one = |memo: &str| {
+            let found = instruction(memo, "dest_callback");
+            found.is_some_and(|value| matches!(value.kind, Kind::Object(_)))
         };
         let nested = |depth: usize, inner: &str| {
             format!(
@@ -505,14 +557,14 @@ mod tests {
             r#"{"DEST_CALLBACK":{}}"#,
             &nested(10_000, "{}"),
         ] {
-            assert!(data(memo).is_ok(), "{memo}");
+            assert!(!has_one(memo), "{memo}");
         }
         for memo in [
             r#"{"dest_callback":{}}"#,
             r#"{"dest_callback":null,"dest_callback":{},"a":"\ud800"}"#,
             &nested(9_999, "{}"),
         ] {
-            assert!(data(memo).is_err(), "{memo}");
+            assert!(has_one(memo), "{memo}");
         }
     }
 }

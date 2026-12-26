@@ -22,7 +22,7 @@ pub(crate) fn receive_packet(
     router: Router<'_>,
     packet: &Packet,
 ) -> Result<Option<Acknowledgement>> {
-    let data = packet_data(packet, &[])?;
+    let data = packet_data(packet)?;
     let metadata = match on_recv(&data.memo, Pfm::Upstream) {
         Recv::NotForward => return super::receive_packet(ctx, router, packet).map(Some),
         Recv::Forward(metadata) => metadata,

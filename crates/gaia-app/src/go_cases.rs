@@ -5,17 +5,17 @@
 use celestia_proto::Any;
 use cosmwasm_std::Binary;
 use kvstore::GasMeter;
+use kvstore::unwind::{self, Unwind};
 use protobuf_wkt::Timestamp;
-use sdk::error::recover;
 use sdk::router::MsgRouter;
 use sdk::store::{Kind, MultiStore};
-use sdk::{Context, ExecMode, Header};
+use sdk::{Context, ExecMode, Header, SdkError};
 use serde::Deserialize;
 
 use crate::SHARED_MODULE_RULES;
 use crate::handshake::tests::{EmittedEvent, take_events};
 use crate::router::Router;
-use crate::wasm::Contracts;
+use crate::wasm::{Contracts, settle_out_of_gas};
 
 #[derive(Deserialize)]
 struct Fixtures {
@@ -47,6 +47,9 @@ struct Case {
     /// Whether the state goes back to the start afterwards.
     #[serde(default)]
     reset: bool,
+    /// The gas that the message has, if there is a limit.
+    #[serde(default)]
+    limit: u64,
     /// The answer to queries.
     data: Option<Binary>,
 }
@@ -143,11 +146,23 @@ pub(crate) fn repeat(fixtures: &str, seconds: i64) {
             type_url: case.r#type.clone(),
             value: case.value.to_vec(),
         };
-        ctx.gas = GasMeter::infinite();
-        let result = recover(|| match message.type_url.as_str() {
+        ctx.gas = match case.limit {
+            0 => GasMeter::infinite(),
+            limit => GasMeter::new(limit),
+        };
+        let (result, unwound) = unwind::scope(|| match message.type_url.as_str() {
             "BeginBlock" => crate::ibc::clients::begin_block(ctx).map(|()| vec![]),
             _ => router.handle(ctx, &message).map(|answer| answer.value),
         });
+        let result = match (unwound, result) {
+            (Some(Unwind::OutOfGas), _) => {
+                let location = settle_out_of_gas(&mut ctx.gas).0;
+                Err(SdkError::new("sdk", 11, location))
+            }
+            (Some(Unwind::Panic(log)), Err(e)) if e.is_panic() && e.log.contains(&log) => Err(e),
+            (Some(Unwind::Panic(log)), _) => Err(SdkError::new("undefined", 111_222, log)),
+            (None, result) => result,
+        };
         let gas = ctx.gas.consumed();
         ctx.gas = GasMeter::infinite();
         let mut events = take_events(ctx);
@@ -212,8 +227,9 @@ pub(crate) fn repeat(fixtures: &str, seconds: i64) {
                 hex::encode(case.data.clone().unwrap_or_default())
             ));
         }
-        // Go's gas is not recorded if it panics.
-        if is_query && case.gas != 0 && case.error.is_some() && gas != case.gas {
+        // Go's gas is not recorded if it panics without a limit.
+        let is_recorded = is_query && case.gas != 0 || case.limit != 0;
+        if is_recorded && case.error.is_some() && gas != case.gas {
             differences.push(format!(
                 "{}: failed with gas {gas} instead of {}",
                 case.name, case.gas

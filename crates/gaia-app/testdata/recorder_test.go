@@ -44,6 +44,8 @@ type Recorder struct {
 	start, ctx sdk.Context
 	base       map[string][]byte
 	cases      []Case
+	// The gas that each message has, or zero for any amount
+	limit uint64
 }
 
 func setup(t *testing.T) (*gaia.GaiaApp, sdk.Context) {
@@ -104,11 +106,21 @@ func (r *Recorder) after(name string, msg proto.Message, change func(sdk.Context
 	before := r.dump(r.ctx)
 	c := Case{Name: name, Type: kind, Value: value, Events: [][]any{}, Before: kvs(previous, before)}
 	cached, write := r.ctx.CacheContext()
-	cached = cached.WithGasMeter(storetypes.NewInfiniteGasMeter()).WithEventManager(sdk.NewEventManager())
+	meter := storetypes.NewInfiniteGasMeter()
+	if c.Limit = r.limit; r.limit > 0 {
+		meter = storetypes.NewGasMeter(r.limit)
+	}
+	cached = cached.WithGasMeter(meter).WithEventManager(sdk.NewEventManager())
 	func() {
 		defer func() {
 			if caught := recover(); caught != nil {
 				c.Error = []any{"undefined", 111222, fmt.Sprint(caught)}
+				if r.limit > 0 {
+					c.Gas = meter.GasConsumed()
+				}
+				if out, ok := caught.(storetypes.ErrorOutOfGas); ok {
+					c.Error = []any{"sdk", 11, out.Descriptor}
+				}
 			}
 		}()
 		var decoded sdk.Msg

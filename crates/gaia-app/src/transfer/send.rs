@@ -259,7 +259,7 @@ fn send_packet(
     let packet = ibc::send_packet(ctx, contracts, packet)?;
     crate::ratelimit::send_packet(ctx, &packet, data)?;
     // As it is sent, so that a memo that Go could read differently stops.
-    let data = packet_data(&packet, &[])?;
+    let data = packet_data(&packet)?;
     callbacks::send_packet(ctx, callbacks::Path::Channels, &packet, &data)?;
     Ok(packet.sequence)
 }
@@ -292,7 +292,7 @@ pub(crate) fn acknowledge_packet(
     relayer: &str,
 ) -> Result<()> {
     let ack = decode_acknowledgement(acknowledgement)?;
-    let data = packet_data(packet, &[])?;
+    let data = packet_data(packet)?;
     let is_success = matches!(ack, AckResponse::Result(_));
     crate::ratelimit::settle_sent_packet(ctx, packet, &data, is_success)?;
     if forward::acknowledge_packet(ctx, packet, &data, &ack)? {
@@ -341,7 +341,7 @@ pub(crate) fn time_out_packet(
     packet: &Packet,
     relayer: &str,
 ) -> Result<()> {
-    let data = packet_data(packet, &[])?;
+    let data = packet_data(packet)?;
     crate::ratelimit::settle_sent_packet(ctx, packet, &data, false)?;
     forward::time_out_packet(ctx, router, packet, &data, relayer)
 }

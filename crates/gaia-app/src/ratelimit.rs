@@ -378,6 +378,11 @@ fn pending_packets(channel: &str, denom: &str) -> Vec<u8> {
 pub(crate) type PendingKey = Result<Vec<u8>>;
 
 fn pending_key(prefix: &[u8], channel: &str, denom: &str, sequence: u64) -> PendingKey {
+    if denom.is_empty() {
+        return Err(x_ibc::errors::unregistered(
+            "pending packet denom must be specified",
+        ));
+    }
     if denom.contains('\0') {
         return Err(x_ibc::errors::unregistered(
             "pending packet denom cannot contain 0x00",
@@ -404,13 +409,24 @@ fn packet_info(
         ))
     })?;
     let (prefix, denom) = match direction {
-        Direction::Send => (PENDING_SENT, Denom::parse(&data.denom)?),
-        Direction::Receive => (PENDING_RECEIVED, Denom::received(packet, &data.denom)?.0),
+        Direction::Send => (PENDING_SENT, Denom::parse(&data.denom)?.local_name()),
+        Direction::Receive => (PENDING_RECEIVED, received_denom(packet, &data.denom)?),
     };
-    let denom = denom.local_name();
     let channel = own_channel(direction, packet);
     let pending = pending_key(prefix, channel, &denom, packet.sequence);
     Ok((denom, amount, pending))
+}
+
+/// `ParseDenomFromRecvPacket`. It has another name than x/transfer for a token
+/// without a base, which that refuses.
+fn received_denom(packet: &Packet, path: &str) -> Result<String> {
+    let prefix = |port: &str, channel: &str| format!("{port}/{channel}/");
+    let theirs = prefix(&packet.source_port, &packet.source_channel);
+    if let Some(returned) = path.strip_prefix(&theirs) {
+        return Ok(Denom::parse(returned)?.local_name());
+    }
+    let ours = prefix(&packet.destination_port, &packet.destination_channel);
+    Ok(Denom::parse(&(ours + path))?.local_name())
 }
 
 /// The packet's channel on this chain.
@@ -427,7 +443,10 @@ pub(crate) fn receive_packet(
     router: crate::router::Router<'_>,
     packet: &Packet,
 ) -> Result<Option<Acknowledgement>> {
-    let data = transfer::packet_data(packet, &[])?;
+    let data = match transfer::packet_data(packet) {
+        Ok(data) => data,
+        Err(error) => return Ok(Some(Acknowledgement::error(&error))),
+    };
     let pending = match admit(ctx, packet, &data)? {
         Ok(pending) => pending,
         Err(error) => return Ok(Some(Acknowledgement::error(&error))),
@@ -501,7 +520,7 @@ pub(crate) fn settle_received_packet(
     packet: &Packet,
     was_received: bool,
 ) -> Result<()> {
-    let data = transfer::packet_data(packet, &[])?;
+    let data = transfer::packet_data(packet)?;
     settle(ctx, Direction::Receive, packet, &data, was_received)
 }
 

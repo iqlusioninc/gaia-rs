@@ -61,6 +61,8 @@ type Case struct {
 	Before  []KV    `json:"before,omitempty"`
 	Changes []KV    `json:"changes"`
 	Reset   bool    `json:"reset"`
+	// The gas that the message has, if there is a limit
+	Limit uint64 `json:"limit,omitempty"`
 	// What answers to queries are, only for these.
 	Data []byte `json:"data,omitempty"`
 }
