@@ -97,6 +97,11 @@ pub(crate) fn exec(
     router: &Router<'_>,
     msg: &MsgExec,
 ) -> Result<MsgExecResponse> {
+    if !msg.grantee.is_empty() && msg.msgs.iter().any(|m| m.type_url.is_empty()) {
+        address(&msg.grantee, "grantee")?;
+        let log = "messages contains *types.Any which is not a sdk.MsgRequest";
+        return Err(sdk::error::sdk::invalid_request(log));
+    }
     if !msg.msgs.iter().any(|m| is_wasm_message(&m.type_url)) {
         return x_authz::handle_exec(ctx, router, msg);
     }

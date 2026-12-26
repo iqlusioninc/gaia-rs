@@ -88,6 +88,8 @@ long range of blocks. This decides whether the later stages are worth doing.
    `MsgExec`.
    And with contracts that are called back about packets of their interchain
    accounts.
+   And with packets for this chain's interchain accounts, also ones that cannot be
+   read.
    The other listed messages are not checked against mainnet's app hashes yet.
    Nor are x/wasm's messages other than those above, the other messages that
    only governance can send, calls that a grant with a limit on funds allows,
@@ -104,8 +106,10 @@ long range of blocks. This decides whether the later stages are worth doing.
    - Transactions while the fee market is off.
    - Storing packed code that is corrupt, for which Go's error has where, or that
      has exactly the maximum size.
-   - Messages in JSON for this chain's interchain accounts, and any that cannot
-     be read. No channel on mainnet used JSON at height 34394000.
+   - Messages in JSON for this chain's interchain accounts. No channel on mainnet
+     used JSON at height 34394000.
+   - Messages of the removed interchain security module inside others for these
+     accounts.
 
 | Modules | Starting point |
 |---|---|

@@ -3,7 +3,7 @@
 use celestia_proto::Any;
 use celestia_proto::cosmos::auth::v1beta1::BaseAccount;
 use celestia_proto::cosmos::base::abci::v1beta1::TxMsgData;
-use celestia_proto::ibc::applications::interchain_accounts::v1::InterchainAccount;
+use celestia_proto::ibc::applications::interchain_accounts::v1::{CosmosTx, InterchainAccount};
 use sdk::event::event;
 use sdk::router::MsgRouter;
 use x_auth::Account;
@@ -13,6 +13,40 @@ use x_icahost::host::{Registry, deserialize_cosmos_tx, generate_address, packet_
 
 use super::*;
 use crate::router::{Router, has_handler};
+
+const COSMOS_TX: &str = "ibc.applications.interchain_accounts.v1.CosmosTx";
+
+/// Messages of contracts that Gaia can read, but has no handler for.
+const CONTRACT_MESSAGES: [&str; 2] = [
+    "/cosmwasm.wasm.v1.MsgIBCCloseChannel",
+    "/cosmwasm.wasm.v1.MsgIBCSend",
+];
+
+/// Messages and proposals of the interchain security that Gaia had until v29.
+/// It still knows their names, takes any bytes for them and then ignores these.
+const REMOVED: &str = "/interchain_security.ccv.provider.v1.";
+const REMOVED_MESSAGES: [&str; 14] = [
+    "MsgAssignConsumerKey",
+    "MsgChangeRewardDenoms",
+    "MsgConsumerAddition",
+    "MsgConsumerModification",
+    "MsgConsumerRemoval",
+    "MsgCreateConsumer",
+    "MsgOptIn",
+    "MsgOptOut",
+    "MsgRemoveConsumer",
+    "MsgSetConsumerCommissionRate",
+    "MsgSubmitConsumerDoubleVoting",
+    "MsgSubmitConsumerMisbehaviour",
+    "MsgUpdateConsumer",
+    "MsgUpdateParams",
+];
+
+fn is_removed(type_url: &str) -> bool {
+    type_url
+        .strip_prefix(REMOVED)
+        .is_some_and(|name| REMOVED_MESSAGES.contains(&name))
+}
 
 fn check_enabled(ctx: &mut Context<'_>) -> Result<()> {
     if !x_icahost::get_params(ctx)?.host_enabled {
@@ -159,7 +193,8 @@ fn run_packet(ctx: &mut Context<'_>, router: Router<'_>, packet: &Packet) -> Res
     })?;
     let metadata = metadata_from_version(&channel.version)?;
     if kind != EXECUTE {
-        return Err(error(2, "the type of the packet"));
+        let log = "unknown data type".to_owned();
+        return Err(SdkError::new("interchainaccounts", 2, log));
     }
     let messages = read_messages(&data, &metadata.encoding)
         .map_err(|e| e.wrap("failed to deserialize interchain account transaction"))?;
@@ -167,28 +202,61 @@ fn run_packet(ctx: &mut Context<'_>, router: Router<'_>, packet: &Packet) -> Res
         .map_err(|e| e.wrap("failed to execute interchain account transaction"))
 }
 
-/// `DeserializeCosmosTx`.
-fn read_messages(data: &[u8], encoding: &str) -> Result<Vec<Any>> {
+/// `DeserializeCosmosTx`. A message can be empty.
+fn read_messages(data: &[u8], encoding: &str) -> Result<Vec<Option<Any>>> {
     if encoding == ENCODINGS[1] {
         return Err(unsupported("an interchain account's messages in JSON"));
+    }
+    if encoding != ENCODINGS[0] {
+        let log = format!("unsupported encoding format {encoding}");
+        return Err(error(18, &log));
+    }
+    let data = txdecode::gogo_unmarshal(COSMOS_TX, data).map_err(|e| unreadable(&e))?;
+    let messages = CosmosTx::decode(data.as_slice())
+        .map_err(|e| unsupported(&format!("an interchain account's messages ({e})")))?
+        .messages;
+    messages.into_iter().map(read_message).collect()
+}
+
+/// `UnpackInterfaces` for one of the messages.
+fn read_message(message: Any) -> Result<Option<Any>> {
+    let kind = message.type_url.as_str();
+    if kind.is_empty() {
+        return Ok(None);
+    }
+    if is_removed(kind) {
+        let value = vec![];
+        return Ok(Some(Any { value, ..message }));
+    }
+    if CONTRACT_MESSAGES.contains(&kind) {
+        let name = kind.trim_start_matches('/');
+        txdecode::gogo_unmarshal(name, &message.value).map_err(|e| unreadable(&e))?;
+        return Ok(Some(message));
     }
     let registry = Registry {
         is_registered: has_handler,
         is_msg: has_handler,
     };
-    match deserialize_cosmos_tx(data, encoding, registry, false) {
-        // An empty message fails later in Go.
-        Ok(messages) => messages
-            .into_iter()
-            .collect::<Option<_>>()
-            .ok_or_else(|| unsupported("an interchain account's empty message")),
-        Err(error) if error.is_panic() || encoding != ENCODINGS[0] => Err(error),
-        // Gaia may know a type that is not known here.
-        Err(error) => Err(unsupported(&format!(
-            "an interchain account's messages ({})",
-            error.log
-        ))),
-    }
+    let alone = CosmosTx {
+        messages: vec![message],
+    };
+    deserialize_cosmos_tx(&alone.encode_to_vec(), ENCODINGS[0], registry, false)
+        .map(|mut messages| messages.pop().flatten())
+        .map_err(|error| {
+            if error.is_panic() {
+                return error;
+            }
+            // Go would know it if the message were not in another one.
+            if error.log.contains(&format!("type URL {REMOVED}")) {
+                return unsupported("a message in another of a removed module");
+            }
+            // ibc-go v10 has another code for this than v8.
+            ibc_errors::invalid_type(error.log)
+        })
+}
+
+fn unreadable(log: &str) -> SdkError {
+    ibc_errors::invalid_type(format!("cannot unmarshal CosmosTx with protobuf: {log}"))
 }
 
 /// `executeTx`: runs all of the messages or none.
@@ -196,14 +264,14 @@ fn run_messages(
     ctx: &mut Context<'_>,
     router: Router<'_>,
     packet: &Packet,
-    messages: &[Any],
+    messages: &[Option<Any>],
 ) -> Result<Vec<u8>> {
     let hop = hop_of(ctx, &packet.destination_port, &packet.destination_channel)?;
-    authenticate(ctx, messages, &hop, &packet.source_port)?;
+    let messages = authenticate(ctx, messages, &hop, &packet.source_port)?;
     let branch = ctx.branch();
     let mut run = || -> Result<Vec<Any>> {
         let mut responses = Vec::with_capacity(messages.len());
-        for message in messages {
+        for message in &messages {
             router.validate_basic(message)?;
             responses.push(router.handle(ctx, message)?);
         }
@@ -226,29 +294,67 @@ fn run_messages(
 }
 
 /// `authenticateTx`: the account may only sign for itself.
-fn authenticate(ctx: &mut Context<'_>, messages: &[Any], hop: &str, owner: &str) -> Result<()> {
+fn authenticate(
+    ctx: &mut Context<'_>,
+    messages: &[Option<Any>],
+    hop: &str,
+    owner: &str,
+) -> Result<Vec<Any>> {
     let key = x_icahost::key_owner_account(owner, hop);
     let account = ctx.get(STORE_KEY, &key)?.unwrap_or_default();
+    let account = String::from_utf8(account).map_err(|e| go_panic(e.to_string()))?;
     if account.is_empty() {
         let log = format!("failed to retrieve interchain account on port {owner}");
         return Err(error(8, &log));
     }
     let allowed = x_icahost::get_params(ctx)?.allow_messages;
+    let mut all = Vec::with_capacity(messages.len());
     for message in messages {
-        let kind = &message.type_url;
+        let kind = message.as_ref().map_or("/", |message| &message.type_url);
         if !x_icahost::contains_msg_type(&allowed, kind) {
             let log = format!("message type not allowed: {kind}");
             return Err(ibc_errors::unauthorized(log));
         }
-        let signers = x_ante::txview::msg_signers(message)
-            .map_err(|e| unsupported(&format!("an interchain account's signers ({})", e.log)))?;
+        let signers = signers(message.as_ref()).map_err(|e| {
+            e.wrap(format!(
+                "failed to obtain message signers for message type {kind}"
+            ))
+        })?;
         for signer in signers {
             let signer = x_auth::bech32(&signer)?;
-            if signer.as_bytes() != account {
-                let log = format!("unexpected signer address: got {signer}");
+            if signer != account {
+                let log = format!("unexpected signer address: expected {account}, got {signer}");
                 return Err(ibc_errors::unauthorized(log));
             }
         }
+        all.extend(message.clone());
     }
-    Ok(())
+    Ok(all)
+}
+
+/// `GetMsgV1Signers`: who has to sign a message, which Go encodes again first.
+fn signers(message: Option<&Any>) -> Result<Vec<Vec<u8>>> {
+    let plain = |log: String| x_ibc::errors::unregistered(log);
+    let Some(message) = message else {
+        let log =
+            "expecting non nil value to create a new Any, failed packing protobuf message to Any";
+        return Err(plain(log.to_owned()));
+    };
+    let kind = &message.type_url;
+    let message = txdecode::gogo_repack(message);
+    celestia_proto::signers::unpack_check(kind, &message.value)
+        .map_err(|e| plain(e.to_string()))?;
+    match celestia_proto::signers::get_signers(kind, &message.value) {
+        Some(signers) => {
+            let signers = signers.map_err(|e| plain(e.to_string()))?;
+            x_ante::txview::signer_bytes(kind, signers)
+        }
+        None if is_removed(kind) || CONTRACT_MESSAGES.contains(&kind.as_str()) => {
+            Err(plain(format!(
+                "no cosmos.msg.v1.signer option found for message {}; use DefineCustomGetSigners to specify a custom getter",
+                kind.trim_start_matches('/')
+            )))
+        }
+        None => Err(unsupported(&format!("the signers of {kind}"))),
+    }
 }
