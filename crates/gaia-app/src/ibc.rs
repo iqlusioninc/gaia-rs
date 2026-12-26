@@ -40,7 +40,9 @@ use x_ibc::errors::{
 use x_ibc::lightclients::tendermint as tm;
 use x_ibc::{channel, client, commitment, connection, height, host};
 
+use self::light_clients::LightClient;
 use crate::handshake::{Module, module_of};
+use crate::ibc_v2::go_bytes;
 use crate::router::Router;
 use crate::wasm::Contracts;
 use crate::wasm::light_client::{self, WasmClient};
@@ -49,6 +51,14 @@ use crate::{interchain, ratelimit, transfer, unsupported};
 const STORE: &str = x_ibc::STORE_KEY;
 pub(crate) const TENDERMINT: &str = "07-tendermint";
 const ACKNOWLEDGED: &str = "acknowledge_packet";
+const TIMEOUT: (&str, &str) = (
+    "timeout packet verification failed",
+    "timeout packet callback failed",
+);
+const TIMEOUT_ON_CLOSE: (&str, &str) = (
+    "timeout on close packet verification failed",
+    "timeout on close callback failed",
+);
 
 /// `ClientKeeper.Route`, for a client of the type `expected`.
 pub(crate) fn route_to(ctx: &mut Context<'_>, client_id: &str, expected: &str) -> Result<()> {
@@ -120,11 +130,10 @@ fn parse_identifier(id: &str) -> Result<&str> {
     Ok(name)
 }
 
-/// `GetClientStatus`, for a client of any type. It needs contracts for those of
-/// 08-wasm.
+/// `GetClientStatus`, for a client of any type.
 pub(crate) fn client_status(
     ctx: &mut Context<'_>,
-    contracts: Option<&Contracts>,
+    contracts: &Contracts,
     id: &str,
 ) -> Result<Status> {
     let Some(client_type) = client_type(id) else {
@@ -135,10 +144,7 @@ pub(crate) fn client_status(
     }
     match client_type {
         TENDERMINT => status(ctx, id),
-        light_client::CLIENT_TYPE => match contracts {
-            Some(contracts) => WasmClient { contracts, id }.status(ctx),
-            None => Err(unsupported(&format!("the light client {id}"))),
-        },
+        light_client::CLIENT_TYPE => WasmClient { contracts, id }.status(ctx),
         client::LOCALHOST_CLIENT_ID => Ok(Status::Active),
         _ => Ok(Status::Unauthorized),
     }
@@ -153,8 +159,12 @@ fn active_client(ctx: &mut Context<'_>, doing: &str, client_id: &str) -> Result<
 }
 
 /// The same for connections and channels, which have other errors.
-pub(crate) fn check_status(ctx: &mut Context<'_>, client_id: &str) -> Result<()> {
-    let status = client_status(ctx, None, client_id)?;
+pub(crate) fn check_status(
+    ctx: &mut Context<'_>,
+    contracts: &Contracts,
+    client_id: &str,
+) -> Result<()> {
+    let status = client_status(ctx, contracts, client_id)?;
     if status == Status::Active {
         return Ok(());
     }
@@ -309,75 +319,88 @@ fn update_tendermint(
     tm::update_state(ctx, id, &state, &message).map(Some)
 }
 
-/// Verifies that the other chain has a value at a key, or that it has none,
-/// for a packet.
+/// What the other chain has at a key, or that it has nothing there.
+#[derive(Clone, Copy)]
+pub(crate) struct Claim<'a> {
+    /// What it is about, for errors.
+    pub(crate) what: &'static str,
+    pub(crate) key: &'a [u8],
+    pub(crate) value: Option<&'a [u8]>,
+}
+
+/// Verifies a claim for a packet.
 fn verify(
     ctx: &mut Context<'_>,
+    contracts: &Contracts,
     connection: &ConnectionEnd,
-    entry: (&[u8], Option<&[u8]>),
-    proof: &[u8],
-    proof_height: &Height,
+    claim: Claim<'_>,
+    proof: (&[u8], &Height),
 ) -> Result<()> {
     let block_time = connection::get_params(ctx)?.max_expected_time_per_block;
     let delay = connection.delay_period;
-    let block_delay = if block_time == 0 {
-        0
-    } else {
-        delay.div_ceil(block_time)
-    };
-    verify_after(
-        ctx,
-        connection,
-        (delay, block_delay),
-        entry,
-        proof,
-        proof_height,
-    )
+    let delays = (delay, block_delay(delay, block_time));
+    verify_after(ctx, contracts, connection, delays, claim, proof)
+}
+
+/// `getBlockDelay`, which divides floating-point numbers.
+#[expect(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "as in Go"
+)]
+fn block_delay(delay: u64, block_time: u64) -> u64 {
+    const TOO_LARGE: f64 = 18_446_744_073_709_551_616.0;
+    if block_time == 0 {
+        return 0;
+    }
+    let blocks = (delay as f64 / block_time as f64).ceil();
+    // What amd64 makes of it in Go.
+    if blocks >= TOO_LARGE {
+        return 1 << 63;
+    }
+    blocks as u64
 }
 
 /// `VerifyChannelState`: that the other chain has this channel.
 pub(crate) fn verify_channel(
     ctx: &mut Context<'_>,
+    contracts: &Contracts,
     connection: &ConnectionEnd,
     (port, id): (&str, &str),
     expected: &Channel,
-    proof: &[u8],
-    proof_height: &Height,
+    proof: (&[u8], &Height),
 ) -> Result<()> {
-    let value = expected.encode_to_vec();
-    let entry = (&*host::channel_key(port, id), Some(&*value));
-    verify_after(ctx, connection, (0, 0), entry, proof, proof_height)
-        .map_err(|e| e.wrap("failed channel state verification"))
+    let claim = Claim {
+        what: "channel state",
+        key: &host::channel_key(port, id),
+        value: Some(&expected.encode_to_vec()),
+    };
+    verify_after(ctx, contracts, connection, (0, 0), claim, proof)
 }
 
 /// [`verify`] once a time and a number of blocks have passed since the client
 /// got the proof's height.
 pub(crate) fn verify_after(
     ctx: &mut Context<'_>,
+    contracts: &Contracts,
     connection: &ConnectionEnd,
-    (delay, block_delay): (u64, u64),
-    (key, value): (&[u8], Option<&[u8]>),
-    proof: &[u8],
-    proof_height: &Height,
+    delays: (u64, u64),
+    claim: Claim<'_>,
+    proof: (&[u8], &Height),
 ) -> Result<()> {
+    let Claim { what, key, value } = claim;
     let counterparty = connection.counterparty.clone().unwrap_or_default();
-    let path = [String::from_utf8_lossy(key).into_owned()];
-    let path = commitment::apply_prefix(counterparty.prefix.as_ref(), &path)?;
-
+    let prefix = commitment::apply_prefix(counterparty.prefix.as_ref(), &[])?.key_path;
+    let mut path: Vec<Vec<u8>> = prefix
+        .iter()
+        .map(|name| gostr::to_go_bytes(name).into_owned())
+        .collect();
+    path.push(key.to_vec());
     let id = connection.client_id.as_str();
-    active_client(ctx, verifying(value), id)?;
-    let state = client_state(ctx, id)?;
-    tm::verify_membership(
-        ctx,
-        id,
-        &state,
-        proof_height,
-        delay,
-        block_delay,
-        proof,
-        &path,
-        value,
-    )
+    LightClient { contracts, id }
+        .verify(ctx, delays, proof, path, value)
+        .map_err(|e| e.wrap(format!("failed {what} verification for client ({id})")))
 }
 
 /// What is done with a client that proves a value, or that there is none.
@@ -424,12 +447,7 @@ fn packet_event(name: &str, packet: &Packet, channel: &Channel, ack: Option<&[u8
 fn open_channel(ctx: &mut Context<'_>, port: &str, id: &str) -> Result<Channel> {
     let channel = channel::get_channel(ctx, port, id)?
         .ok_or_else(|| channel_errors::channel_not_found(id))?;
-    if channel.state != State::Open as i32 {
-        return Err(channel_errors::invalid_channel_state(format!(
-            "channel is not OPEN (got {})",
-            channel::state_name(channel.state)
-        )));
-    }
+    check_open(&channel)?;
     Ok(channel)
 }
 
@@ -439,18 +457,28 @@ pub(crate) fn connection_of(ctx: &mut Context<'_>, channel: &Channel) -> Result<
         .ok_or_else(|| connection_errors::connection_not_found(&hop))
 }
 
+pub(crate) fn check_connected(connection: &ConnectionEnd) -> Result<()> {
+    if connection.state != i32::from(ConnectionState::Open) {
+        return Err(connection_errors::invalid_connection_state(format!(
+            "connection state is not OPEN (got {})",
+            connection.state().as_str_name()
+        )));
+    }
+    Ok(())
+}
+
 pub(crate) fn open_connection(ctx: &mut Context<'_>, channel: &Channel) -> Result<ConnectionEnd> {
     let connection = connection_of(ctx, channel)?;
-    if connection.state != ConnectionState::Open as i32 {
-        return Err(connection_errors::invalid_connection_state(
-            "connection state is not OPEN",
-        ));
-    }
+    check_connected(&connection)?;
     Ok(connection)
 }
 
 /// `ChannelKeeper.SendPacket`. Completes the packet.
-pub(crate) fn send_packet(ctx: &mut Context<'_>, mut packet: Packet) -> Result<Packet> {
+pub(crate) fn send_packet(
+    ctx: &mut Context<'_>,
+    contracts: &Contracts,
+    mut packet: Packet,
+) -> Result<Packet> {
     let (port, id) = (packet.source_port.clone(), packet.source_channel.clone());
     let channel = open_channel(ctx, &port, &id)?;
     let sequence = channel::get_next_sequence_send(ctx, &port, &id)?.ok_or_else(|| {
@@ -466,20 +494,19 @@ pub(crate) fn send_packet(ctx: &mut Context<'_>, mut packet: Packet) -> Result<P
         .map_err(|e| e.wrap("constructed packet failed basic validation"))?;
 
     let client = connection_of(ctx, &channel)?.client_id;
-    let status = client_status(ctx, None, &client)?;
+    let light_client = LightClient {
+        contracts,
+        id: &client,
+    };
+    let status = light_client.status(ctx)?;
     check_active("send packet using", &client, status)?;
-    route(ctx, &client)?;
-    let latest = client_state(ctx, &client)?
-        .latest_height
-        .unwrap_or_default();
+    let latest = light_client.latest_height(ctx)?;
     if height::is_zero(&latest) {
         return Err(client_errors::invalid_height(format!(
             "cannot send packet using client ({client}) with zero height"
         )));
     }
-    route(ctx, &client)?;
-    client_state(ctx, &client)?;
-    let latest_time = tm::get_timestamp_at_height(ctx, &client, &latest)?;
+    let latest_time = light_client.timestamp_at_height(ctx, &latest)?;
     let timeout_height = packet.timeout_height.unwrap_or_default();
     if height::timeout_elapsed(
         &timeout_height,
@@ -487,7 +514,13 @@ pub(crate) fn send_packet(ctx: &mut Context<'_>, mut packet: Packet) -> Result<P
         &latest,
         latest_time,
     ) {
-        return Err(channel_errors::timeout_elapsed("invalid packet timeout"));
+        let error = elapsed_error(
+            &timeout_height,
+            packet.timeout_timestamp,
+            &latest,
+            latest_time,
+        );
+        return Err(error.wrap("invalid packet timeout"));
     }
 
     channel::set_next_sequence_send(ctx, &port, &id, sequence.wrapping_add(1))?;
@@ -506,28 +539,85 @@ fn check_version(channel: &Channel) -> Result<()> {
     Err(unsupported(&format!("the channel version {version}")))
 }
 
-/// Fails for a packet that is not the next one of an ordered channel.
-fn check_order(sequence: u64, next: u64) -> Result<()> {
+/// A timeout and where the other chain is, by height or by time.
+fn timeout_text(
+    by_height: bool,
+    (timeout, current): (&Height, &Height),
+    (timeout_time, now): (u64, u64),
+) -> String {
+    if by_height {
+        let [current, timeout] = [current, timeout].map(height::to_string);
+        return format!("current height: {current}, timeout height {timeout}");
+    }
+    format!("current timestamp: {now}, timeout timestamp {timeout_time}")
+}
+
+/// `ErrTimeoutElapsed`.
+fn elapsed_error(timeout: &Height, timeout_time: u64, current: &Height, now: u64) -> SdkError {
+    let by_height = height::timeout_elapsed(timeout, 0, current, 0);
+    let log = timeout_text(by_height, (timeout, current), (timeout_time, now));
+    channel_errors::timeout_elapsed(log)
+}
+
+/// Fails for a packet that is not the next one of an ordered channel. `what` is
+/// done with it.
+fn check_order(what: &str, sequence: u64, next: u64) -> Result<()> {
     if sequence != next {
         return Err(channel_errors::packet_sequence_out_of_order(format!(
-            "packet sequence {sequence} is not the next sequence {next}"
+            "packet sequence ≠ next {what} sequence ({sequence} ≠ {next})"
+        )));
+    }
+    Ok(())
+}
+
+/// Fails for a packet whose `side`, a port and a channel, is not the other end
+/// of our channel.
+fn check_side(side: &str, (port, id): (&str, &str), channel: &Channel) -> Result<()> {
+    let counterparty = channel.counterparty.clone().unwrap_or_default();
+    for (what, given, expected) in [
+        ("port", port, &counterparty.port_id),
+        ("channel", id, &counterparty.channel_id),
+    ] {
+        if given != expected {
+            return Err(channel_errors::invalid_packet(format!(
+                "packet {side} {what} doesn't match the counterparty's {what} \
+                 ({given} ≠ {expected})"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// The channel that a packet was sent through.
+fn source_channel(ctx: &mut Context<'_>, packet: &Packet) -> Result<Channel> {
+    let (port, id) = (&packet.source_port, &packet.source_channel);
+    channel::get_channel(ctx, port, id)?.ok_or_else(|| {
+        channel_errors::channel_not_found(format!("port ID ({port}) channel ID ({id})"))
+    })
+}
+
+fn check_open(channel: &Channel) -> Result<()> {
+    if channel.state != i32::from(State::Open) {
+        return Err(channel_errors::invalid_channel_state(format!(
+            "channel is not OPEN (got {})",
+            channel::state_name(channel.state)
         )));
     }
     Ok(())
 }
 
 /// `ChannelKeeper.AcknowledgePacket`: whether the packet was still pending.
-fn settle(ctx: &mut Context<'_>, packet: &Packet, msg: &MsgAcknowledgement) -> Result<bool> {
+fn settle(
+    ctx: &mut Context<'_>,
+    contracts: &Contracts,
+    packet: &Packet,
+    msg: &MsgAcknowledgement,
+) -> Result<bool> {
     let (port, id) = (&packet.source_port, &packet.source_channel);
-    let channel = open_channel(ctx, port, id)?;
-    let counterparty = channel.counterparty.clone().unwrap_or_default();
-    if (&packet.destination_port, &packet.destination_channel)
-        != (&counterparty.port_id, &counterparty.channel_id)
-    {
-        return Err(channel_errors::invalid_packet(
-            "packet destination doesn't match the counterparty",
-        ));
-    }
+    let channel = source_channel(ctx, packet)?;
+    check_open(&channel)?;
+    let destination = (&*packet.destination_port, &*packet.destination_channel);
+    check_side("destination", destination, &channel)?;
     let connection = open_connection(ctx, &channel)?;
     let commitment = channel::get_packet_commitment(ctx, port, id, packet.sequence)?;
     if commitment.is_empty() {
@@ -538,10 +628,12 @@ fn settle(ctx: &mut Context<'_>, packet: &Packet, msg: &MsgAcknowledgement) -> R
             "acknowledgement marshalling error",
         ));
     }
-    if commitment != channel::commit_packet(packet) {
-        return Err(channel_errors::invalid_packet(
-            "commitment bytes are not equal",
-        ));
+    let ours = channel::commit_packet(packet);
+    if commitment != ours {
+        let [ours, commitment] = [&ours, &commitment].map(|bytes| go_bytes(bytes));
+        return Err(channel_errors::invalid_packet(format!(
+            "commitment bytes are not equal: got ({ours}), expected ({commitment})"
+        )));
     }
     let key = host::packet_acknowledgement_key(
         &packet.destination_port,
@@ -550,21 +642,20 @@ fn settle(ctx: &mut Context<'_>, packet: &Packet, msg: &MsgAcknowledgement) -> R
     );
     let value = channel::commit_acknowledgement(&msg.acknowledgement);
     let proof_height = msg.proof_height.unwrap_or_default();
-    verify(
-        ctx,
-        &connection,
-        (&key, Some(&value)),
-        &msg.proof_acked,
-        &proof_height,
-    )
-    .map_err(|e| e.wrap("failed packet acknowledgement verification"))?;
+    let claim = Claim {
+        what: "packet acknowledgement",
+        key: &key,
+        value: Some(&value),
+    };
+    let proof = (&*msg.proof_acked, &proof_height);
+    verify(ctx, contracts, &connection, claim, proof)?;
     if channel.ordering() == Order::Ordered {
         let next = channel::get_next_sequence_ack(ctx, port, id)?.ok_or_else(|| {
             channel_errors::sequence_ack_not_found(format!(
                 "source port: {port}, source channel: {id}"
             ))
         })?;
-        check_order(packet.sequence, next)?;
+        check_order("ack", packet.sequence, next)?;
         channel::set_next_sequence_ack(ctx, port, id, next.wrapping_add(1))?;
     }
     ctx.delete(
@@ -586,8 +677,8 @@ pub(crate) fn acknowledge(
     let packet = msg.packet.clone().unwrap_or_default();
     let module = module_of(&packet.source_port)?;
     let branch = ctx.branch();
-    let was_pending =
-        settle(ctx, &packet, msg).map_err(|e| e.wrap("acknowledge packet verification failed"))?;
+    let was_pending = settle(ctx, router.contracts, &packet, msg)
+        .map_err(|e| e.wrap("acknowledge packet verification failed"))?;
     if !was_pending {
         ctx.discard(branch);
         return Ok(MsgAcknowledgementResponse {
@@ -665,17 +756,9 @@ fn closed_event(packet: &Packet, channel: &Channel) -> [Event; 2] {
 
 /// The channel that a packet was sent through, and its connection.
 fn source_of(ctx: &mut Context<'_>, packet: &Packet) -> Result<(Channel, ConnectionEnd)> {
-    let (port, id) = (&packet.source_port, &packet.source_channel);
-    let channel = channel::get_channel(ctx, port, id)?
-        .ok_or_else(|| channel_errors::channel_not_found(id))?;
-    let counterparty = channel.counterparty.clone().unwrap_or_default();
-    if (&packet.destination_port, &packet.destination_channel)
-        != (&counterparty.port_id, &counterparty.channel_id)
-    {
-        return Err(channel_errors::invalid_packet(
-            "packet destination doesn't match the counterparty",
-        ));
-    }
+    let channel = source_channel(ctx, packet)?;
+    let destination = (&*packet.destination_port, &*packet.destination_channel);
+    check_side("destination", destination, &channel)?;
     let connection = connection_of(ctx, &channel)?;
     Ok((channel, connection))
 }
@@ -687,10 +770,12 @@ fn is_pending(ctx: &mut Context<'_>, packet: &Packet) -> Result<bool> {
     if commitment.is_empty() {
         return Ok(false);
     }
-    if commitment != channel::commit_packet(packet) {
-        return Err(channel_errors::invalid_packet(
-            "packet commitment bytes are not equal",
-        ));
+    let ours = channel::commit_packet(packet);
+    if commitment != ours {
+        let [ours, commitment] = [&ours, &commitment].map(|bytes| go_bytes(bytes));
+        return Err(channel_errors::invalid_packet(format!(
+            "packet commitment bytes are not equal: got ({commitment}), expected ({ours})"
+        )));
     }
     Ok(true)
 }
@@ -699,22 +784,27 @@ fn is_pending(ctx: &mut Context<'_>, packet: &Packet) -> Result<bool> {
 /// ordered, did not receive a packet.
 fn verify_unreceived(
     ctx: &mut Context<'_>,
+    contracts: &Contracts,
     packet: &Packet,
     (channel, connection): (&Channel, &ConnectionEnd),
     next: u64,
-    proof: &[u8],
-    proof_height: &Height,
+    proof: (&[u8], &Height),
 ) -> Result<()> {
     let (port, id) = (&packet.destination_port, &packet.destination_channel);
     if channel.ordering() == Order::Ordered {
-        let key = host::next_sequence_recv_key(port, id);
-        let entry = (&*key, Some(&next.to_be_bytes()[..]));
-        return verify(ctx, connection, entry, proof, proof_height)
-            .map_err(|e| e.wrap("failed next sequence receive verification"));
+        let claim = Claim {
+            what: "next sequence receive",
+            key: &host::next_sequence_recv_key(port, id),
+            value: Some(&next.to_be_bytes()),
+        };
+        return verify(ctx, contracts, connection, claim, proof);
     }
-    let key = host::packet_receipt_key(port, id, packet.sequence);
-    verify(ctx, connection, (&key, None), proof, proof_height)
-        .map_err(|e| e.wrap("failed packet receipt absence verification"))
+    let claim = Claim {
+        what: "packet receipt absence",
+        key: &host::packet_receipt_key(port, id, packet.sequence),
+        value: None,
+    };
+    verify(ctx, contracts, connection, claim, proof)
 }
 
 /// Whether the other chain claims to have received a packet of an ordered
@@ -740,40 +830,51 @@ fn give_up(ctx: &mut Context<'_>, packet: &Packet, channel: &mut Channel) -> Res
 }
 
 /// `ChannelKeeper.TimeoutPacket`: whether the packet was still pending.
-fn expire(ctx: &mut Context<'_>, packet: &Packet, msg: &MsgTimeout) -> Result<bool> {
+fn expire(
+    ctx: &mut Context<'_>,
+    contracts: &Contracts,
+    packet: &Packet,
+    msg: &MsgTimeout,
+) -> Result<bool> {
     let (mut channel, connection) = source_of(ctx, packet)?;
-    let client = connection.client_id.as_str();
+    let id = connection.client_id.as_str();
     let proof_height = msg.proof_height.unwrap_or_default();
-    route(ctx, client)?;
-    client_state(ctx, client)?;
-    let proof_time = tm::get_timestamp_at_height(ctx, client, &proof_height)?;
+    let client = LightClient { contracts, id };
+    let proof_time = client.timestamp_at_height(ctx, &proof_height)?;
     let timeout_height = packet.timeout_height.unwrap_or_default();
     let timeout_time = packet.timeout_timestamp;
     if !height::timeout_elapsed(&timeout_height, timeout_time, &proof_height, proof_time) {
-        return Err(channel_errors::timeout_not_reached(format!(
-            "current height: {}, timeout height {}, current timestamp: {proof_time}, \
-             timeout timestamp {timeout_time}",
-            height::to_string(&proof_height),
-            height::to_string(&timeout_height),
-        ))
-        .wrap("packet timeout not reached"));
+        // It names the height if there is one, as it was not reached either.
+        let by_height = !height::is_zero(&timeout_height);
+        let heights = (&timeout_height, &proof_height);
+        let log = timeout_text(by_height, heights, (timeout_time, proof_time));
+        let error = channel_errors::timeout_not_reached(log);
+        return Err(error.wrap("packet timeout not reached"));
     }
     if !is_pending(ctx, packet)? {
         return Ok(false);
     }
     let next = msg.next_sequence_recv;
     if was_received(packet, &channel, next) {
-        return Err(channel_errors::packet_received("packet already received"));
+        return Err(channel_errors::packet_received(format!(
+            "packet already received, next sequence receive > packet sequence ({next} > {})",
+            packet.sequence
+        )));
     }
     let source = (&channel, &connection);
-    let proof = &msg.proof_unreceived;
-    verify_unreceived(ctx, packet, source, next, proof, &proof_height)?;
+    let proof = (&*msg.proof_unreceived, &proof_height);
+    verify_unreceived(ctx, contracts, packet, source, next, proof)?;
     give_up(ctx, packet, &mut channel)?;
     Ok(true)
 }
 
 /// `ChannelKeeper.TimeoutOnClose`: whether the packet was still pending.
-fn expire_closed(ctx: &mut Context<'_>, packet: &Packet, msg: &MsgTimeoutOnClose) -> Result<bool> {
+fn expire_closed(
+    ctx: &mut Context<'_>,
+    contracts: &Contracts,
+    packet: &Packet,
+    msg: &MsgTimeoutOnClose,
+) -> Result<bool> {
     let (mut channel, connection) = source_of(ctx, packet)?;
     if !is_pending(ctx, packet)? {
         return Ok(false);
@@ -791,22 +892,19 @@ fn expire_closed(ctx: &mut Context<'_>, packet: &Packet, msg: &MsgTimeoutOnClose
         upgrade_sequence: 0,
     };
     let destination = (&*packet.destination_port, &*packet.destination_channel);
-    let proof = &msg.proof_close;
-    verify_channel(
-        ctx,
-        &connection,
-        destination,
-        &expected,
-        proof,
-        &proof_height,
-    )?;
+    let proof = (&*msg.proof_close, &proof_height);
+    verify_channel(ctx, contracts, &connection, destination, &expected, proof)?;
     let next = msg.next_sequence_recv;
     if was_received(packet, &channel, next) {
-        return Err(channel_errors::invalid_packet("packet already received"));
+        // Go leaves out the last parenthesis.
+        return Err(channel_errors::invalid_packet(format!(
+            "packet already received, next sequence receive > packet sequence ({next} > {}",
+            packet.sequence
+        )));
     }
     let source = (&channel, &connection);
-    let proof = &msg.proof_unreceived;
-    verify_unreceived(ctx, packet, source, next, proof, &proof_height)?;
+    let proof = (&*msg.proof_unreceived, &proof_height);
+    verify_unreceived(ctx, contracts, packet, source, next, proof)?;
     give_up(ctx, packet, &mut channel)?;
     Ok(true)
 }
@@ -824,8 +922,8 @@ pub(crate) fn time_out(
     msg: &MsgTimeout,
 ) -> Result<MsgTimeoutResponse> {
     let packet = msg.packet.clone().unwrap_or_default();
-    let result = return_packet(ctx, router, &packet, &msg.signer, |ctx| {
-        expire(ctx, &packet, msg)
+    let result = return_packet(ctx, router, &packet, &msg.signer, TIMEOUT, |ctx| {
+        expire(ctx, router.contracts, &packet, msg)
     })?;
     Ok(MsgTimeoutResponse { result })
 }
@@ -838,26 +936,28 @@ pub(crate) fn time_out_on_close(
     msg: &MsgTimeoutOnClose,
 ) -> Result<MsgTimeoutOnCloseResponse> {
     let packet = msg.packet.clone().unwrap_or_default();
-    let result = return_packet(ctx, router, &packet, &msg.signer, |ctx| {
-        expire_closed(ctx, &packet, msg)
+    let result = return_packet(ctx, router, &packet, &msg.signer, TIMEOUT_ON_CLOSE, |ctx| {
+        expire_closed(ctx, router.contracts, &packet, msg)
     })?;
     Ok(MsgTimeoutOnCloseResponse { result })
 }
 
 /// Tells the sender of a packet that it was not received. `expire` verifies it
-/// and tells whether the packet was still pending.
+/// and tells whether the packet was still pending. The errors of both steps are
+/// given.
 fn return_packet(
     ctx: &mut Context<'_>,
     router: &Router<'_>,
     packet: &Packet,
     signer: &str,
+    (failed, callback_failed): (&str, &str),
     expire: impl FnOnce(&mut Context<'_>) -> Result<bool>,
 ) -> Result<i32> {
     let relayer = x_transfer::relay::acc_address(signer)
         .map_err(|e| e.wrap("Invalid address for msg Signer"))?;
     let module = module_of(&packet.source_port)?;
     let branch = ctx.branch();
-    let was_pending = expire(ctx).map_err(|e| e.wrap("timeout packet verification failed"))?;
+    let was_pending = expire(ctx).map_err(|e| e.wrap(failed))?;
     if !was_pending {
         ctx.discard(branch);
         return Ok(ResponseResultType::Noop.into());
@@ -870,7 +970,7 @@ fn return_packet(
         Module::Host => Err(interchain::host::sends_nothing()),
         Module::Transfer => transfer::send::time_out_packet(ctx, *router, packet, &relayer),
     }
-    .map_err(|e| e.wrap("timeout packet callback failed"))?;
+    .map_err(|e| e.wrap(callback_failed))?;
     Ok(ResponseResultType::Success.into())
 }
 
@@ -887,36 +987,36 @@ fn check_start_sequence(ctx: &mut Context<'_>, packet: &Packet) -> Result<()> {
 
 /// `ChannelKeeper.RecvPacket`: verifies a packet and marks it as received.
 /// `None` if it was received before.
-fn receive(ctx: &mut Context<'_>, packet: &Packet, msg: &MsgRecvPacket) -> Result<Option<Channel>> {
+fn receive(
+    ctx: &mut Context<'_>,
+    contracts: &Contracts,
+    packet: &Packet,
+    msg: &MsgRecvPacket,
+) -> Result<Option<Channel>> {
     let (port, id) = (&packet.destination_port, &packet.destination_channel);
     let channel = open_channel(ctx, port, id)?;
-    let counterparty = channel.counterparty.clone().unwrap_or_default();
-    if (&packet.source_port, &packet.source_channel)
-        != (&counterparty.port_id, &counterparty.channel_id)
-    {
-        return Err(channel_errors::invalid_packet(
-            "packet source doesn't match the counterparty",
-        ));
-    }
+    let source = (&*packet.source_port, &*packet.source_channel);
+    check_side("source", source, &channel)?;
     let connection = open_connection(ctx, &channel)?;
     let now = u64::try_from(tm::block_time(ctx)).map_err(|e| go_panic(e.to_string()))?;
     let own_height = client::get_self_height(ctx)?;
     let timeout_height = packet.timeout_height.unwrap_or_default();
     if height::timeout_elapsed(&timeout_height, packet.timeout_timestamp, &own_height, now) {
-        return Err(channel_errors::timeout_elapsed("packet timeout elapsed"));
+        let error = elapsed_error(&timeout_height, packet.timeout_timestamp, &own_height, now);
+        return Err(error.wrap("packet timeout elapsed"));
     }
     let proof_height = msg.proof_height.unwrap_or_default();
     let key =
         host::packet_commitment_key(&packet.source_port, &packet.source_channel, packet.sequence);
     let commitment = channel::commit_packet(packet);
-    verify(
-        ctx,
-        &connection,
-        (&key, Some(&commitment)),
-        &msg.proof_commitment,
-        &proof_height,
-    )
-    .map_err(|e| e.wrap("couldn't verify counterparty packet commitment"))?;
+    let claim = Claim {
+        what: "packet commitment",
+        key: &key,
+        value: Some(&commitment),
+    };
+    let proof = (&*msg.proof_commitment, &proof_height);
+    verify(ctx, contracts, &connection, claim, proof)
+        .map_err(|e| e.wrap("couldn't verify counterparty packet commitment"))?;
 
     check_start_sequence(ctx, packet)?;
     if channel.ordering() == Order::Ordered {
@@ -928,7 +1028,7 @@ fn receive(ctx: &mut Context<'_>, packet: &Packet, msg: &MsgRecvPacket) -> Resul
         if packet.sequence < next {
             return Ok(None);
         }
-        check_order(packet.sequence, next)?;
+        check_order("receive", packet.sequence, next)?;
         channel::set_next_sequence_recv(ctx, port, id, next.wrapping_add(1))?;
     } else {
         if channel::has_packet_receipt(ctx, port, id, packet.sequence)? {
@@ -952,8 +1052,8 @@ pub(crate) fn recv_packet(
     let module = module_of(&packet.destination_port)?;
 
     let branch = ctx.branch();
-    let channel =
-        receive(ctx, &packet, msg).map_err(|e| e.wrap("receive packet verification failed"))?;
+    let channel = receive(ctx, router.contracts, &packet, msg)
+        .map_err(|e| e.wrap("receive packet verification failed"))?;
     let Some(channel) = channel else {
         ctx.discard(branch);
         return Ok(MsgRecvPacketResponse {
@@ -1146,8 +1246,8 @@ mod tests {
         };
         assert!(!was_received(&packet, &channel, 3));
         assert!(was_received(&packet, &channel, 4));
-        check_order(3, 3).unwrap();
-        assert_eq!(check_order(3, 4).unwrap_err().code, 21);
+        check_order("ack", 3, 3).unwrap();
+        assert_eq!(check_order("ack", 3, 4).unwrap_err().code, 21);
 
         give_up(ctx, &packet, &mut channel).unwrap();
         let types: Vec<_> = ctx.events.take().into_iter().map(|e| e.r#type).collect();

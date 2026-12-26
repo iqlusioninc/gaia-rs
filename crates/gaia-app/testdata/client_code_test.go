@@ -3,7 +3,7 @@
 // code. In a checkout of Gaia v29.2.1, put this file into a directory of its own
 // below app/ and run
 //
-//	OUT=<path of client_code.json> CONTRACT=<path> go test ./app/<directory>/
+//	OUT=<path of client_code.json> CONTRACT=<path> go test -run Fixtures ./app/<directory>/
 //
 // The contract is the light client for Ethereum that the Cosmos Hub has with the
 // SHA-256 af84cccca3e746d9c4ea980c6d1b4511de0fa962ed5003dee8cb44eda10e4568. Its
@@ -67,7 +67,7 @@ var stores = []string{"acc", "bank", "distribution", "staking", "slashing", "ibc
 
 // Contract is a small contract in WebAssembly. Its entry points return the
 // response, but "query" the answer if there is one. "instantiate" and "migrate"
-// may write to its store first.
+// may write to its store first, and "sudo" may write its message there.
 type Contract struct {
 	response   string
 	answer     string
@@ -77,6 +77,7 @@ type Contract struct {
 	crashes    bool
 	migrate    string // Another name for the entry point
 	parameters int    // of the entry point, instead of two
+	records    string // Where "sudo" writes its message
 	extra      []byte // Sections at the end
 }
 
@@ -122,7 +123,7 @@ func (c Contract) code() []byte {
 		return join(sized([]byte("env")), sized([]byte(name)), []byte{0, kind})
 	}
 	body := func(code ...[]byte) []byte { return sized(join([]byte{0}, join(code...), []byte{0x0b})) }
-	const response, key, value, answer = 16, 32, 48, 64
+	const response, key, value, answer, records = 16, 32, 48, 64, 80
 	migrate := []byte{}
 	if c.crashes {
 		migrate = []byte{0}
@@ -153,10 +154,17 @@ func (c Contract) code() []byte {
 	export := func(name string, function byte) []byte { return append(sized([]byte(name)), 0, function) }
 	at := 1024
 	data := [][]byte{}
-	for _, part := range []struct {
+	type Part struct {
 		region int
 		bytes  []byte
-	}{{response, []byte(c.response)}, {key, []byte(c.key)}, {value, c.value}, {answer, []byte(c.answer)}} {
+	}
+	parts := []Part{{response, []byte(c.response)}, {key, []byte(c.key)}, {value, c.value}, {answer, []byte(c.answer)}}
+	record := []byte{}
+	if c.records != "" {
+		parts = append(parts, Part{records, []byte(c.records)})
+		record = join(i32(records), []byte{0x20, 1, 0x10, 0})
+	}
+	for _, part := range parts {
 		region := []byte{}
 		for _, n := range []int{at, len(part.bytes), len(part.bytes)} {
 			region = binary.LittleEndian.AppendUint32(region, uint32(n))
@@ -175,7 +183,7 @@ func (c Contract) code() []byte {
 		section(6, join([]byte{i, 1}, i32(65536), []byte{0x0b})),
 		section(7, append(sized([]byte("memory")), 2, 0), export("interface_version_8", 2), export("deallocate", 3),
 			export("allocate", 4), export("instantiate", 5), export(name, 6), export("query", 7), export("sudo", 8)),
-		section(10, body(), body(), allocate, body(migrate, i32(response)), body(migrate, i32(response)), body(reply), body(i32(response))),
+		section(10, body(), body(), allocate, body(migrate, i32(response)), body(migrate, i32(response)), body(reply), body(record, i32(response))),
 		section(11, data...),
 		c.extra)
 }

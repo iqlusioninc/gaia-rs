@@ -299,7 +299,9 @@ impl Router<'_> {
                 channel_id,
                 signer: sender,
             }),
-            CosmosMsg::Ibc(message) => return packets::dispatch(ctx, port, message),
+            CosmosMsg::Ibc(message) => {
+                return packets::dispatch(ctx, self.contracts, port, message);
+            }
             message => {
                 let message = serde_json::to_value(message).unwrap_or_default();
                 return Err(unsupported(&format!(

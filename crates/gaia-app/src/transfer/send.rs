@@ -5,6 +5,7 @@ use celestia_proto::ibc::applications::transfer::v1::MsgTransferResponse;
 
 use super::*;
 use crate::ibc_v2::{MsgSendPacket, Payload};
+use crate::wasm::Contracts;
 use crate::{ibc, ibc_v2};
 
 /// Stands for all that the sender has: 2^256 - 1.
@@ -65,7 +66,7 @@ pub(crate) fn transfer(
     router: Router<'_>,
     msg: &MsgTransfer,
 ) -> Result<MsgTransferResponse> {
-    transfer_with(ctx, msg, send_packet, |ctx, data| {
+    transfer_with(ctx, router.contracts, msg, send_packet, |ctx, data| {
         send_v2(ctx, router, msg, data)
     })
 }
@@ -102,15 +103,19 @@ pub(super) fn transfer_forwarded(
     router: Router<'_>,
     msg: &MsgTransfer,
 ) -> Result<MsgTransferResponse> {
-    let send =
-        |ctx: &mut Context<'_>, packet, _: &PacketData| Ok(ibc::send_packet(ctx, packet)?.sequence);
-    transfer_with(ctx, msg, send, |ctx, data| send_v2(ctx, router, msg, data))
+    let send = |ctx: &mut Context<'_>, contracts: &Contracts, packet, _: &PacketData| {
+        Ok(ibc::send_packet(ctx, contracts, packet)?.sequence)
+    };
+    transfer_with(ctx, router.contracts, msg, send, |ctx, data| {
+        send_v2(ctx, router, msg, data)
+    })
 }
 
 fn transfer_with(
     ctx: &mut Context<'_>,
+    contracts: &Contracts,
     msg: &MsgTransfer,
-    send: fn(&mut Context<'_>, Packet, &PacketData) -> Result<u64>,
+    send: fn(&mut Context<'_>, &Contracts, Packet, &PacketData) -> Result<u64>,
     send_v2: impl FnOnce(&mut Context<'_>, Vec<u8>) -> Result<u64>,
 ) -> Result<MsgTransferResponse> {
     if !x_transfer::get_params(ctx)?.send_enabled {
@@ -151,7 +156,7 @@ fn transfer_with(
         timeout_timestamp: msg.timeout_timestamp,
         ..Packet::default()
     };
-    let sequence = send(ctx, packet, &data)?;
+    let sequence = send(ctx, contracts, packet, &data)?;
     report_transfer(ctx, data);
     Ok(MsgTransferResponse { sequence })
 }
@@ -245,8 +250,13 @@ pub(super) fn take_tokens(
 
 /// Sends a packet through the callbacks and rate limit middlewares. The
 /// packet-forward middleware, which is between them, does nothing.
-fn send_packet(ctx: &mut Context<'_>, packet: Packet, data: &PacketData) -> Result<u64> {
-    let packet = ibc::send_packet(ctx, packet)?;
+fn send_packet(
+    ctx: &mut Context<'_>,
+    contracts: &Contracts,
+    packet: Packet,
+    data: &PacketData,
+) -> Result<u64> {
+    let packet = ibc::send_packet(ctx, contracts, packet)?;
     crate::ratelimit::send_packet(ctx, &packet, data)?;
     // As it is sent, so that a memo that Go could read differently stops.
     let data = packet_data(&packet, &[])?;

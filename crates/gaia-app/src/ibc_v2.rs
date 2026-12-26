@@ -527,7 +527,7 @@ fn send(ctx: &mut Context<'_>, contracts: &Contracts, msg: &MsgSendPacket) -> Re
 }
 
 /// Bytes as `%v` prints them.
-fn go_bytes(bytes: &[u8]) -> String {
+pub(crate) fn go_bytes(bytes: &[u8]) -> String {
     let bytes: Vec<String> = bytes.iter().map(u8::to_string).collect();
     format!("[{}]", bytes.join(" "))
 }
@@ -572,7 +572,7 @@ fn receive(
     let height = msg.proof_height.unwrap_or_default();
     let (proof, commitment) = (&msg.proof_commitment, commit(packet));
     LightClient { contracts, id }
-        .verify(ctx, &height, proof, path, Some(&commitment))
+        .verify(ctx, (0, 0), (proof, &height), path, Some(&commitment))
         .map_err(|e| {
             e.wrap(format!(
                 "failed packet commitment verification for client ({id})"
@@ -682,7 +682,7 @@ fn settle(
     let height = msg.proof_height.unwrap_or_default();
     let ack = commit_acknowledgement(&msg.acknowledgement.clone().unwrap_or_default());
     LightClient { contracts, id }
-        .verify(ctx, &height, &msg.proof_acked, path, Some(&ack))
+        .verify(ctx, (0, 0), (&msg.proof_acked, &height), path, Some(&ack))
         .map_err(|e| {
             e.wrap(format!(
                 "failed packet acknowledgement verification for client ({id})"
@@ -777,7 +777,13 @@ fn expire(
     let receipt = packet_key(&packet.destination_client, RECEIPT, packet.sequence);
     let path = merkle_path(counterparty, receipt)?;
     client
-        .verify(ctx, &proof_height, &msg.proof_unreceived, path, None)
+        .verify(
+            ctx,
+            (0, 0),
+            (&msg.proof_unreceived, &proof_height),
+            path,
+            None,
+        )
         .map_err(|e| {
             e.wrap(format!(
                 "failed packet receipt absence verification for client ({id})"

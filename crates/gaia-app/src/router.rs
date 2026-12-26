@@ -143,10 +143,18 @@ routes! {
     handshake::MsgCreateClient => |ctx: &mut _, msg: &_| {
         handshake::create_client(ctx, router.contracts, msg)
     },
-    handshake::MsgConnectionOpenInit => handshake::connection_open_init,
-    handshake::MsgConnectionOpenTry => handshake::connection_open_try,
-    handshake::MsgConnectionOpenAck => handshake::connection_open_ack,
-    handshake::MsgConnectionOpenConfirm => handshake::connection_open_confirm,
+    handshake::MsgConnectionOpenInit => |ctx: &mut _, msg: &_| {
+        handshake::connection_open_init(ctx, router.contracts, msg)
+    },
+    handshake::MsgConnectionOpenTry => |ctx: &mut _, msg: &_| {
+        handshake::connection_open_try(ctx, router.contracts, msg)
+    },
+    handshake::MsgConnectionOpenAck => |ctx: &mut _, msg: &_| {
+        handshake::connection_open_ack(ctx, router.contracts, msg)
+    },
+    handshake::MsgConnectionOpenConfirm => |ctx: &mut _, msg: &_| {
+        handshake::connection_open_confirm(ctx, router.contracts, msg)
+    },
     handshake::MsgChannelOpenInit => |ctx: &mut _, msg: &_| {
         handshake::channel_open_init(ctx, router, msg)
     },
@@ -171,8 +179,12 @@ routes! {
     ibc_v2::MsgRecvPacket => |ctx: &mut _, msg: &_| ibc_v2::receive_packet(ctx, router, msg),
     ibc_v2::MsgAcknowledgement => |ctx: &mut _, msg: &_| ibc_v2::acknowledge(ctx, router, msg),
     ibc_v2::MsgTimeout => |ctx: &mut _, msg: &_| ibc_v2::time_out(ctx, router, msg),
-    interchain::MsgRegisterInterchainAccount => interchain::register,
-    interchain::MsgSendTx => interchain::send,
+    interchain::MsgRegisterInterchainAccount => |ctx: &mut _, msg: &_| {
+        interchain::register(ctx, router.contracts, msg)
+    },
+    interchain::MsgSendTx => |ctx: &mut _, msg: &_| {
+        interchain::send(ctx, router.contracts, msg)
+    },
     transfer::MsgTransfer => |ctx: &mut _, msg: &_| transfer::transfer(ctx, *router, msg),
     tokenfactory::MsgMint => tokenfactory::handle_mint,
     tokenfactory::MsgBurn => tokenfactory::handle_burn,

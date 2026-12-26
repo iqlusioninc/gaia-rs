@@ -834,7 +834,8 @@ fn contracts_can_acknowledge_a_packet_later() {
                 packet_sequence: sequence,
                 ack: IbcAcknowledgement::new(b"done"),
             };
-            packets::dispatch(ctx, port, message).map_err(|e| (e.error.codespace, e.error.code))
+            packets::dispatch(ctx, router.contracts, port, message)
+                .map_err(|e| (e.error.codespace, e.error.code))
         };
         assert_eq!(write(ctx, 4).unwrap_err(), ("wasm", 14));
         assert_eq!(write(ctx, 3).unwrap_err().0, "channel");

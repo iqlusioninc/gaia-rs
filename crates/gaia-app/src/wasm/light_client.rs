@@ -360,12 +360,13 @@ impl WasmClient<'_> {
     }
 
     /// `ClientKeeper.VerifyMembership`: proves that the other chain has `value`
-    /// at `path`, or nothing (`VerifyNonMembership`).
+    /// at `path`, or nothing (`VerifyNonMembership`). The delays are for the
+    /// contract to check.
     pub(crate) fn verify(
         self,
         ctx: &mut Context<'_>,
-        height: &Height,
-        proof: &[u8],
+        (delay, block_delay): (u64, u64),
+        (proof, height): (&[u8], &Height),
         path: Vec<Vec<u8>>,
         value: Option<&[u8]>,
     ) -> Result<()> {
@@ -385,8 +386,8 @@ impl WasmClient<'_> {
         let is_present = value.is_some();
         let proof = Proof {
             height: height.into(),
-            delay_time_period: 0,
-            delay_block_period: 0,
+            delay_time_period: delay,
+            delay_block_period: block_delay,
             proof: Binary::from(proof),
             merkle_path: MerklePath {
                 key_path: path.into_iter().map(Binary::new).collect(),
