@@ -26,9 +26,9 @@ long range of blocks. This decides whether the later stages are worth doing.
    occurs in them, so those paths are not checked against mainnet yet.
 3. Execute transactions, one module at a time. **Started** (`gaia-app`): the
    ante and post handlers, and the messages listed in `router.rs`. Blocks
-   34394008 to 34428090 give mainnet's app hashes, gas, results and events.
+   34394008 to 34434229 give mainnet's app hashes, gas, results and events.
    Among their transactions are sends, delegations, reward withdrawals, authz,
-   a fee grant, IBC client updates (two of them of a client in CosmWasm),
+   fee grants, IBC client updates (two of them of a client in CosmWasm),
    transfers received, sent, forwarded and acknowledged, contracts stored,
    instantiated and called, a packet that a contract receives, tokenfactory
    mints and burns by contracts, a denom that a contract creates, describes and
@@ -95,5 +95,6 @@ these are upstream:
 - [celestia-rs#1156](https://github.com/celestiaorg/celestia-rs/pull/1156) reads
   bank balances stored before cosmos-sdk v0.46.
 - `celestia_proto::extension::register_known`, not proposed upstream yet, registers
-  types that Celestia only has the messages of. Neither is the change that lets
-  registered messages be extension options of transactions.
+  types that Celestia only has the messages of. Neither are the changes that let
+  registered messages be extension options of transactions, and that encode
+  messages inside others again, as cosmos-sdk v0.53 does.
