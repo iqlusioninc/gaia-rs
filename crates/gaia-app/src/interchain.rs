@@ -2,10 +2,12 @@
 
 pub(crate) mod host;
 
-use celestia_proto::ibc::applications::interchain_accounts::controller::v1::Params;
 pub(crate) use celestia_proto::ibc::applications::interchain_accounts::controller::v1::{
     MsgRegisterInterchainAccount, MsgRegisterInterchainAccountResponse, MsgSendTx,
-    MsgSendTxResponse,
+    MsgSendTxResponse, MsgUpdateParams,
+};
+use celestia_proto::ibc::applications::interchain_accounts::controller::v1::{
+    MsgUpdateParamsResponse, Params,
 };
 use celestia_proto::ibc::applications::interchain_accounts::v1::{
     InterchainAccountPacketData, Metadata,
@@ -25,7 +27,7 @@ use x_ibc::{channel, connection, host as identifiers};
 use x_icahost::host::{metadata_from_version, metadata_json};
 
 use crate::handshake::{self, Proposal};
-use crate::{ibc, unsupported, wasm};
+use crate::{ibc, params, unsupported, wasm};
 
 const STORE: &str = "icacontroller";
 const PARAMS: &[u8] = b"params";
@@ -288,6 +290,16 @@ fn already_active(id: &str, port: &str) -> SdkError {
 
 fn get_connection(ctx: &mut Context<'_>, id: &str) -> Result<ConnectionEnd> {
     connection::get_connection(ctx, id)?.ok_or_else(|| connection_errors::connection_not_found(id))
+}
+
+pub(crate) fn update_params(
+    ctx: &mut Context<'_>,
+    msg: &MsgUpdateParams,
+) -> Result<MsgUpdateParamsResponse> {
+    params::check_signer(&msg.signer)?;
+    let params = msg.params.unwrap_or_default();
+    ctx.set(STORE, PARAMS.to_vec(), params.encode_to_vec())?;
+    Ok(MsgUpdateParamsResponse {})
 }
 
 fn check_enabled(ctx: &mut Context<'_>) -> Result<()> {

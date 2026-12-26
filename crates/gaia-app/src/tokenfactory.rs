@@ -223,6 +223,17 @@ struct Params {
     denom_creation_gas_consume: u64,
 }
 
+#[derive(Clone, PartialEq, Message)]
+pub(crate) struct MsgUpdateParams {
+    #[prost(string, tag = "1")]
+    authority: String,
+    #[prost(message, optional, tag = "2")]
+    params: Option<Params>,
+}
+
+#[derive(Clone, PartialEq, Message)]
+pub(crate) struct MsgUpdateParamsResponse {}
+
 macro_rules! names {
     ($($name:ident)*) => {
         $(impl Name for $name {
@@ -243,6 +254,7 @@ names!(
     MsgChangeAdmin MsgChangeAdminResponse
     MsgSetDenomMetadata MsgSetDenomMetadataResponse
     MsgForceTransfer MsgForceTransferResponse
+    MsgUpdateParams MsgUpdateParamsResponse
 );
 
 fn error(code: u32, log: &str) -> SdkError {
@@ -554,6 +566,38 @@ pub(crate) fn handle_create_denom(
     Ok(MsgCreateDenomResponse {
         new_token_denom: denom,
     })
+}
+
+pub(crate) fn validate_update_params(msg: &MsgUpdateParams) -> Result<()> {
+    acc_address(&msg.authority).map_err(|e| e.wrap("invalid authority address"))?;
+    check_params(&msg.params.clone().unwrap_or_default()).map(|_| ())
+}
+
+/// `Params.Validate`.
+fn check_params(params: &Params) -> Result<Params> {
+    let fee = &params.denom_creation_fee;
+    if fee.iter().any(|coin| coin.amount.is_empty()) {
+        return Err(crate::params::nil_pointer());
+    }
+    let fee = Coins::from_proto(fee)?;
+    if !fee.is_valid() {
+        let log = format!("invalid denom creation fee: {fee}");
+        return Err(sdk::error::internal(log));
+    }
+    Ok(Params {
+        denom_creation_fee: fee.to_proto(),
+        denom_creation_gas_consume: params.denom_creation_gas_consume,
+    })
+}
+
+pub(crate) fn update_params(
+    ctx: &mut Context<'_>,
+    msg: &MsgUpdateParams,
+) -> Result<MsgUpdateParamsResponse> {
+    crate::params::check_authority(&msg.authority)?;
+    let params = check_params(&msg.params.clone().unwrap_or_default())?;
+    ctx.set(STORE, [PARAMS_KEY], params.encode_to_vec())?;
+    Ok(MsgUpdateParamsResponse {})
 }
 
 /// `chargeForCreateDenom`: in Gaia, the fee goes to the community pool.

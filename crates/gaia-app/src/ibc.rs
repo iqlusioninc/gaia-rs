@@ -60,6 +60,42 @@ pub(crate) fn client_state(ctx: &mut Context<'_>, client_id: &str) -> Result<Ten
     }
 }
 
+/// `ParseClientIdentifier`: the client's type, if the identifier is valid.
+pub(crate) fn client_type(id: &str) -> Option<&str> {
+    if id == client::LOCALHOST_CLIENT_ID {
+        return Some(id);
+    }
+    let is_word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let (name, sequence) = id.rsplit_once('-')?;
+    let is_valid = name.starts_with(is_word)
+        && name.ends_with(is_word)
+        && name.chars().all(|c| is_word(c) || c == '-')
+        && (1..=20).contains(&sequence.len())
+        && sequence.bytes().all(|c| c.is_ascii_digit())
+        && sequence.parse::<u64>().is_ok();
+    is_valid.then_some(name)
+}
+
+/// `GetClientStatus`, for a client of any type.
+pub(crate) fn client_status(
+    ctx: &mut Context<'_>,
+    contracts: &Contracts,
+    id: &str,
+) -> Result<Status> {
+    let Some(client_type) = client_type(id) else {
+        return Ok(Status::Unauthorized);
+    };
+    if !client::is_allowed_client(&client::get_params(ctx)?, client_type) {
+        return Ok(Status::Unauthorized);
+    }
+    match client_type {
+        TENDERMINT => status(ctx, id),
+        light_client::CLIENT_TYPE => WasmClient { contracts, id }.status(ctx),
+        client::LOCALHOST_CLIENT_ID => Ok(Status::Active),
+        _ => Ok(Status::Unauthorized),
+    }
+}
+
 /// Finds a client and checks that its status is active.
 pub(crate) fn active_client(ctx: &mut Context<'_>, client_id: &str) -> Result<()> {
     route(ctx, client_id)?;

@@ -3,7 +3,7 @@
 use math::{Int, LegacyDec};
 use prost::Message;
 use sdk::coins::math_err;
-use sdk::error::sdk as errors;
+use sdk::error::{internal, sdk as errors};
 use sdk::{Context, Result};
 use x_staking::store as staking;
 
@@ -18,6 +18,30 @@ pub(super) struct Params {
     pub(super) global_liquid_staking_cap: Vec<u8>,
     #[prost(bytes = "vec", tag = "9")]
     pub(super) validator_liquid_staking_cap: Vec<u8>,
+}
+
+/// Checks and stores the parameters.
+pub(super) fn set_params(ctx: &mut Context<'_>, params: &Params) -> Result<()> {
+    let checked = |cap: &[u8], whose: &str| {
+        if cap.is_empty() {
+            return Err(crate::params::nil_pointer());
+        }
+        let cap = dec(cap)?;
+        if cap.is_negative() {
+            let log = format!("{whose} liquid staking cap cannot be negative: {cap}");
+            return Err(internal(log));
+        }
+        if cap > LegacyDec::one() {
+            let log = format!("{whose} liquid staking cap cannot be greater than 100%: {cap}");
+            return Err(internal(log));
+        }
+        Ok(cap.marshal())
+    };
+    let params = Params {
+        global_liquid_staking_cap: checked(&params.global_liquid_staking_cap, "global")?,
+        validator_liquid_staking_cap: checked(&params.validator_liquid_staking_cap, "validator")?,
+    };
+    ctx.set(STORE, PARAMS.to_vec(), params.encode_to_vec())
 }
 
 fn params(ctx: &mut Context<'_>) -> Result<Params> {

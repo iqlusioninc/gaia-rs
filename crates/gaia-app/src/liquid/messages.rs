@@ -1,5 +1,4 @@
-//! The messages of `x/liquid`. The authority's `MsgUpdateParams` is not
-//! implemented.
+//! The messages of `x/liquid`.
 
 use celestia_proto::cosmos::base::v1beta1::Coin as ProtoCoin;
 use math::Int;
@@ -44,6 +43,12 @@ macro_rules! messages {
 }
 
 messages! {
+    /// Changes how much stake may be liquid.
+    MsgUpdateParams {
+        authority: String = string "1",
+        params: Option<cap::Params> = message "2",
+    }
+    MsgUpdateParamsResponse {}
     /// Turns a part of a delegation into tokens.
     MsgTokenizeShares {
         delegator_address: String = string "1",
@@ -129,6 +134,15 @@ fn delegate(
         true,
     )?;
     Ok(validator.operator_address)
+}
+
+pub(crate) fn update_params(
+    ctx: &mut Context<'_>,
+    msg: &MsgUpdateParams,
+) -> Result<MsgUpdateParamsResponse> {
+    crate::params::check_authority(&msg.authority)?;
+    cap::set_params(ctx, &msg.params.clone().unwrap_or_default())?;
+    Ok(MsgUpdateParamsResponse {})
 }
 
 pub(crate) fn tokenize(
