@@ -1,0 +1,228 @@
+// Writes contract_queries.json, which a test in src/wasm/request.rs repeats: how
+// Gaia answers the queries of contracts. In a checkout of Gaia v29.2.1, put this
+// file, recorder_test.go and client_code_test.go into a directory of their own
+// below app/ and run
+//
+//	OUT=<path of contract_queries.json> go test -run Asks ./app/<directory>/
+package clientcode
+
+import (
+	"bytes"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"testing"
+
+	"github.com/cosmos/gogoproto/proto"
+	"github.com/stretchr/testify/require"
+
+	wasmtypes "github.com/CosmWasm/wasmd/x/wasm/types"
+
+	sdk "github.com/cosmos/cosmos-sdk/types"
+	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
+	bank "github.com/cosmos/cosmos-sdk/x/bank/types"
+
+	channel "github.com/cosmos/ibc-go/v10/modules/core/04-channel/types"
+
+	factory "github.com/cosmos/tokenfactory/x/tokenfactory/types"
+)
+
+// asker assembles a contract that makes the query that it is executed with, and
+// stores the answer.
+func asker() []byte {
+	const i = 0x7f
+	kind := func(parameters int, results int) []byte {
+		return join([]byte{0x60}, sized(bytes.Repeat([]byte{i}, parameters)), sized(bytes.Repeat([]byte{i}, results)))
+	}
+	host := func(name string, kind byte) []byte {
+		return join(sized([]byte("env")), sized([]byte(name)), []byte{0, kind})
+	}
+	body := func(code ...[]byte) []byte {
+		return sized(join([]byte{1, 1, i}, join(code...), []byte{0x0b}))
+	}
+	// As in Contract
+	allocate := sized(join([]byte{1, 1, i, 0x23, 0, 0x21, 1},
+		[]byte{0x20, 1, 0x20, 1}, i32(12), []byte{0x6a, 0x36, 2, 0},
+		[]byte{0x20, 1, 0x20, 0, 0x36, 2, 4},
+		[]byte{0x20, 1, 0x20, 0, 0x6a}, i32(12), []byte{0x6a, 0x24, 0},
+		[]byte{0x20, 1, 0x0b}))
+	export := func(name string, function byte) []byte { return append(sized([]byte(name)), 0, function) }
+	texts := new(Code)
+	fine := texts.region(`{"ok":{"messages":[],"attributes":[],"events":[],"data":null}}`)
+	answer, key := texts.region(`{"ok":"eyJhIjoxfQ=="}`), texts.region("answer")
+	return join([]byte("\x00asm\x01\x00\x00\x00"),
+		section(1, kind(0, 0), kind(1, 0), kind(1, 1), kind(2, 1), kind(3, 1), kind(2, 0)),
+		section(2, host("db_write", 5), host("query_chain", 2)),
+		section(3, []byte{0}, []byte{1}, []byte{2}, []byte{4}, []byte{4}, []byte{3}),
+		section(5, []byte{0, 2}),
+		section(6, join([]byte{i, 1}, i32(65536), []byte{0x0b})),
+		section(7, append(sized([]byte("memory")), 2, 0), export("interface_version_8", 2), export("deallocate", 3),
+			export("allocate", 4), export("instantiate", 5), export("execute", 6), export("query", 7)),
+		section(10, body(), body(), allocate, body(fine),
+			body(key, []byte{0x20, 2, 0x10, 1, 0x10, 0}, fine), body(answer)),
+		section(11, texts.data...))
+}
+
+func TestAsks(t *testing.T) {
+	recorded = append(recorded, "wasm")
+	app, start := setup(t)
+	module := func(name string) sdk.AccAddress { return authtypes.NewModuleAddress(name) }
+	user := module("user").String()
+	denoms := []bank.Metadata{
+		{Description: `<"é" & more>`, Base: "abc", Display: "ABC", Name: "a b", Symbol: "S", URI: "https://a?b&c", URIHash: "ff", DenomUnits: []*bank.DenomUnit{{Denom: "abc"}, {Denom: "ABC", Exponent: 6, Aliases: []string{"x", "<y>"}}}},
+		{Base: "ibc/12"},
+		{Base: "stake", DenomUnits: []*bank.DenomUnit{{Denom: "stake", Exponent: 4294967295, Aliases: []string{""}}}},
+		{Base: "zzz", Name: "\u2028", DenomUnits: []*bank.DenomUnit{{}}},
+	}
+	for _, denom := range denoms {
+		app.BankKeeper.SetDenomMetaData(start, denom)
+	}
+	coins := sdk.NewCoins(sdk.NewInt64Coin("abc", 7), sdk.NewInt64Coin("stake", 1000000))
+	require.NoError(t, app.BankKeeper.MintCoins(start, "mint", coins))
+	require.NoError(t, app.BankKeeper.SendCoinsFromModuleToAccount(start, "mint", module("user"), coins))
+	for _, c := range []struct {
+		port, id string
+		channel.Channel
+	}{
+		{"transfer", "channel-0", channel.Channel{State: channel.OPEN, Ordering: channel.UNORDERED, Version: "ics20-1", Counterparty: channel.NewCounterparty("transfer", "channel-7"), ConnectionHops: []string{"connection-0"}}},
+		{"transfer", "channel-1", channel.Channel{State: channel.CLOSED, Ordering: channel.UNORDERED, Version: "ics20-1", ConnectionHops: []string{"connection-0"}}},
+		{"transfer", "channel-10", channel.Channel{State: channel.OPEN, Ordering: channel.ORDERED, Version: `{"a":"<b>"}`, Counterparty: channel.NewCounterparty("wasm.é", ""), ConnectionHops: []string{"connection-1", "connection-2"}}},
+		{"transfer", "channel-2", channel.Channel{State: channel.INIT, ConnectionHops: []string{"connection-0"}}},
+		{"transfer2", "channel-3", channel.Channel{State: channel.OPEN, ConnectionHops: []string{"connection-0"}}},
+		{"wasm.own", "channel-4", channel.Channel{State: channel.OPEN, Ordering: channel.ORDERED, Version: "v", Counterparty: channel.NewCounterparty("wasm.other", "channel-9"), ConnectionHops: []string{"connection-3"}}},
+		{"wasm.own", "channel-5", channel.Channel{State: channel.TRYOPEN, ConnectionHops: []string{"connection-3"}}},
+	} {
+		app.IBCKeeper.ChannelKeeper.SetChannel(start, c.port, c.id, c.Channel)
+	}
+
+	r := newRecorder(t, app, start)
+	nothing := func(sdk.Context) {}
+	r.after("store", &wasmtypes.MsgStoreCode{Sender: user, WASMByteCode: asker()}, nothing)
+	for _, label := range []string{"without a port", "with a port"} {
+		r.after(label, &wasmtypes.MsgInstantiateContract{Sender: user, CodeID: 1, Label: label, Msg: []byte("{}")}, nothing)
+	}
+	var contracts []string
+	app.WasmKeeper.IterateContractInfo(r.ctx, func(address sdk.AccAddress, info wasmtypes.ContractInfo) bool {
+		contracts = append(contracts, address.String())
+		return false
+	})
+	require.Len(t, contracts, 2)
+	r.after("give a port", &wasmtypes.MsgExecuteContract{Sender: user, Contract: contracts[1], Msg: []byte("{}")}, func(ctx sdk.Context) {
+		address, _ := sdk.AccAddressFromBech32(contracts[1])
+		info := app.WasmKeeper.GetContractInfo(ctx, address)
+		info.IBCPortID = "wasm.own"
+		bz, err := proto.Marshal(info)
+		require.NoError(t, err)
+		ctx.KVStore(app.GetKey("wasm")).Set(wasmtypes.GetContractAddressKey(address), bz)
+	})
+	for _, name := range []string{"one", "two"} {
+		r.after("denom "+name, factory.NewMsgCreateDenom(user, name), nothing)
+	}
+	one := "factory/" + user + "/one"
+	r.after("admin", factory.NewMsgChangeAdmin(user, "factory/"+user+"/two", contracts[0]), nothing)
+
+	ask := func(request string) {
+		for i, contract := range contracts {
+			if i == 1 && !bytes.Contains([]byte(request), []byte(`"ibc"`)) {
+				break
+			}
+			r.after(fmt.Sprintf("%d %s", i, request), &wasmtypes.MsgExecuteContract{Sender: user, Contract: contract, Msg: []byte(request)}, nothing)
+		}
+	}
+	text := func(s string) string { bz, _ := json.Marshal(s); return string(bz) }
+	key := func(s string) string { return text(base64.StdEncoding.EncodeToString([]byte(s))) }
+
+	for _, denom := range []string{"abc", "ibc/12", "stake", "zzz", "none", "", "ab", one, "<é>"} {
+		ask(`{"bank":{"denom_metadata":{"denom":` + text(denom) + `}}}`)
+		ask(`{"bank":{"supply":{"denom":` + text(denom) + `}}}`)
+		ask(`{"bank":{"balance":{"address":"` + user + `","denom":` + text(denom) + `}}}`)
+		ask(`{"custom":{"metadata":{"denom":` + text(denom) + `}}}`)
+		ask(`{"custom":{"admin":{"denom":` + text(denom) + `}}}`)
+	}
+	ask(`{"custom":{"admin":{"denom":"factory/` + user + `/two"}}}`)
+	ask(`{"bank":{"all_denom_metadata":{}}}`)
+	ask(`{"bank":{"all_denom_metadata":{"pagination":null}}}`)
+	for _, from := range []string{"null", `""`, key("abc"), key("ibc/12"), key("b"), key("zzz"), key("zzzz"), key("\x00"), key("\xff\xfe")} {
+		for _, limit := range []string{"0", "1", "2", "4294967295"} {
+			for _, reverse := range []string{"false", "true"} {
+				ask(`{"bank":{"all_denom_metadata":{"pagination":{"key":` + from + `,"limit":` + limit + `,"reverse":` + reverse + `}}}}`)
+			}
+		}
+	}
+	addresses := []string{user, contracts[0], contracts[1], module("nobody").String(), "", "cosmos1", "é"}
+	for _, address := range addresses {
+		ask(`{"bank":{"all_balances":{"address":` + text(address) + `}}}`)
+		ask(`{"custom":{"denoms_by_creator":{"creator":` + text(address) + `}}}`)
+		for _, name := range []string{"one", "", "a b", "a/b", string(bytes.Repeat([]byte("a"), 44)), string(bytes.Repeat([]byte("a"), 45))} {
+			ask(`{"custom":{"full_denom":{"creator_addr":` + text(address) + `,"subdenom":` + text(name) + `}}}`)
+		}
+		ask(`{"wasm":{"contract_info":{"contract_addr":` + text(address) + `}}}`)
+		ask(`{"wasm":{"smart":{"contract_addr":` + text(address) + `,"msg":` + key("{}") + `}}}`)
+		ask(`{"wasm":{"smart":{"contract_addr":` + text(address) + `,"msg":` + key("{") + `}}}`)
+		ask(`{"wasm":{"raw":{"contract_addr":` + text(address) + `,"key":` + key("answer") + `}}}`)
+		ask(`{"wasm":{"raw":{"contract_addr":` + text(address) + `,"key":""}}}`)
+	}
+	for _, code := range []string{"0", "1", "2"} {
+		ask(`{"wasm":{"code_info":{"code_id":` + code + `}}}`)
+	}
+
+	for _, query := range []string{
+		"null", "{}", `{"params":{}}`, `{"params":null}`, `{"params":[]}`, `{"params":{"a":1}}`, `{"params":1}`, `{"other":{}}`, `{"other":[]}`, `[]`, `"admin"`, "1", "true",
+		`{"admin":null}`, `{"admin":{}}`, `{"admin":{"denom":null}}`, `{"admin":{"denom":1}}`, `{"admin":["abc"]}`, `{"admin":{"denom":"abc","a":1}}`,
+		`{"metadata":{}}`, `{"full_denom":{}}`, `{"full_denom":{"creator_addr":"` + user + `"}}`, `{"full_denom":{"creator_addr":"` + user + `","subdenom":null}}`,
+		`{"denoms_by_creator":{}}`, `{"denoms_by_creator":{"creator":[]}}`, `{"params":{},"admin":{"denom":"abc"}}`, `{"params":{},"admin":1}`, `{"params":{},"admin":null}`,
+		`{"denoms_by_creator":{"creator":"` + user + `"},"metadata":{"denom":"abc"}}`,
+	} {
+		ask(`{"custom":` + query + `}`)
+	}
+	ports := []string{"", `"port_id":null`, `"port_id":""`, `"port_id":"transfer"`, `"port_id":"transfer2"`, `"port_id":"trans"`, `"port_id":" "`, `"port_id":"none"`, `"port_id":"transfer/"`, `"port_id":"wasm.own"`}
+	ask(`{"ibc":{"port_id":{}}}`)
+	for _, port := range ports {
+		ask(`{"ibc":{"list_channels":{` + port + `}}}`)
+		if port != "" {
+			port = "," + port
+		}
+		for _, id := range []string{"channel-0", "channel-1", "channel-10", "channel-2", "channel-3", "channel-4", "channel-5", "channel-9", ""} {
+			ask(`{"ibc":{"channel":{"channel_id":"` + id + `"` + port + `}}}`)
+		}
+	}
+
+	delegations, err := app.StakingKeeper.GetAllDelegations(r.ctx)
+	require.NoError(t, err)
+	require.NotEmpty(t, delegations)
+	delegator, validator := delegations[0].DelegatorAddress, delegations[0].ValidatorAddress
+	unknown := sdk.ValAddress(module("nobody")).String()
+	ask(`{"staking":{"bonded_denom":{}}}`)
+	ask(`{"staking":{"all_validators":{}}}`)
+	for _, validator := range []string{validator, unknown, "", user} {
+		ask(`{"staking":{"validator":{"address":` + text(validator) + `}}}`)
+		for _, delegator := range []string{delegator, user, "", "cosmos1"} {
+			ask(`{"staking":{"delegation":{"delegator":` + text(delegator) + `,"validator":` + text(validator) + `}}}`)
+			ask(`{"distribution":{"delegation_rewards":{"delegator_address":` + text(delegator) + `,"validator_address":` + text(validator) + `}}}`)
+		}
+	}
+	for _, delegator := range []string{delegator, user, "", "cosmos1"} {
+		ask(`{"staking":{"all_delegations":{"delegator":` + text(delegator) + `}}}`)
+		for _, query := range []string{"delegator_withdraw_address", "delegation_total_rewards", "delegator_validators"} {
+			ask(`{"distribution":{"` + query + `":{"delegator_address":` + text(delegator) + `}}}`)
+		}
+	}
+
+	for _, request := range []string{
+		"null", "{}", `{"other":{}}`, `{"gov":{"vote":{}}}`, `{"bank":null}`, `{"custom":{},"bank":{"other":{}}}`,
+		`{"bank":null,"other":1}`, `{"ibc":{"fee_enabled_channel":{"channel_id":"channel-0"}}}`, `{"wasm":{"raw_range":{"contract_addr":"a"}}}`,
+		`{"stargate":{"path":"/cosmos.bank.v1beta1.Query/Balance","data":""}}`, `{"grpc":{"path":"/cosmos.bank.v1beta1.Query/Balance","data":""}}`,
+		`{"grpc":{"path":"/cosmos.staking.v1beta1.Query/Validator","data":""}}`, `{"grpc":{"path":"/cosmos.gov.v1.Query/Proposal","data":"CAE="}}`,
+	} {
+		ask(request)
+	}
+	for _, kind := range []string{"bank", "ibc", "staking", "wasm", "distribution"} {
+		ask(`{"` + kind + `":{}}`)
+		ask(`{"` + kind + `":{"other":{"a":1}}}`)
+		ask(`{"` + kind + `":{"other":1}}`)
+	}
+	ask(`{"bank":{"denom_metadata":null}}`)
+	ask(`{"staking":{"bonded_denom":null}}`)
+	ask(`{"ibc":{"channel":null}}`)
+	r.save()
+}

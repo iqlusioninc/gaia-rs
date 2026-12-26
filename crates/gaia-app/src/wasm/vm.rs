@@ -208,7 +208,8 @@ struct Outcome {
 /// The module that a contract belongs to.
 #[derive(Clone, Copy)]
 pub(super) enum Owner<'a> {
-    Wasmd(Router<'a>),
+    /// And the address of the contract.
+    Wasmd(Router<'a>, &'a [u8]),
     LightClient(&'a Contracts),
 }
 
@@ -318,7 +319,7 @@ impl<'a, 'c> Host<'a, 'c> {
     /// `keys` says where its storage is.
     pub(super) fn new(ctx: &'a mut Context<'c>, owner: Owner<'a>, keys: Keys) -> Self {
         let store = match owner {
-            Owner::Wasmd(_) => STORE,
+            Owner::Wasmd(..) => STORE,
             Owner::LightClient(_) => x_ibc::STORE_KEY,
         };
         Self {
@@ -366,7 +367,7 @@ impl<'a, 'c> Host<'a, 'c> {
         entry: impl FnOnce(&mut ContractInstance) -> VmResult<Vec<u8>> + Send,
     ) -> (&'a mut Context<'c>, Result<Outcome>) {
         let (module, api) = match self.owner {
-            Owner::Wasmd(router) => (router.contracts.module("wasm", code_hash), Api::Wasmd),
+            Owner::Wasmd(router, _) => (router.contracts.module("wasm", code_hash), Api::Wasmd),
             Owner::LightClient(contracts) => (
                 contracts.module(light_client::STORE, code_hash),
                 Api::LightClient,
@@ -622,9 +623,9 @@ impl Querier for Bridge {
         let request = request.to_vec();
         self.ask(move |host| {
             host.metered(|host| match host.owner {
-                Owner::Wasmd(router) => {
+                Owner::Wasmd(router, contract) => {
                     query::sub_query(host.ctx, &request, gas_limit, |ctx, q| {
-                        router.answer(ctx, q)
+                        router.answer(ctx, contract, q)
                     })
                 }
                 Owner::LightClient(_) => query::sub_query(host.ctx, &request, gas_limit, |_, q| {

@@ -1,5 +1,5 @@
 // Runs messages in Gaia and writes down what they do. connections_test.go,
-// moves_test.go and queries_test.go use it.
+// moves_test.go, queries_test.go and contract_queries_test.go use it.
 package clientcode
 
 import (

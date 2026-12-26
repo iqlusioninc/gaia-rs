@@ -21,6 +21,7 @@ use x_ibc::{height, host};
 
 pub(crate) mod code;
 
+use super::request::Request;
 use super::vm::{Contracts, Host, Keys, Owner};
 use super::{Env, PINNED_INSTANCE_COST, charge, go_json, query, vm_gas_left};
 use crate::ibc::{self, MsgUpgradeClient, check_later, read_as};
@@ -577,15 +578,15 @@ enum CustomQuery {
 }
 
 /// `QueryPlugins.HandleQuery`, with Gaia's plugins.
-pub(super) fn answer(request: QueryRequest<Value>) -> super::Result<Vec<u8>> {
+pub(super) fn answer(request: Request) -> super::Result<Vec<u8>> {
     match request {
-        QueryRequest::Custom(request) => {
+        Ok(QueryRequest::Custom(request)) => {
             let query = serde_json::from_value(request)
                 .map_err(|e| unsupported(&format!("a light client's custom query ({e})")))?;
             verify_bls(&query)
         }
         #[expect(deprecated, reason = "wasmvm still names it so")]
-        QueryRequest::Stargate { path, .. } => {
+        Ok(QueryRequest::Stargate { path, .. }) => {
             let accepted = [
                 "/ibc.core.client.v1.Query/VerifyMembership",
                 "/ibc.core.client.v1.Query/ClientState",
@@ -670,7 +671,7 @@ pub(crate) mod tests {
     }
 
     fn ask(query: Value) -> super::super::Result<Vec<u8>> {
-        answer(QueryRequest::Custom(query))
+        answer(Ok(QueryRequest::Custom(query)))
     }
 
     #[test]
@@ -718,7 +719,7 @@ pub(crate) mod tests {
     #[test]
     fn refuses_other_queries() {
         let request = json!({"bank": {"supply": {"denom": "uatom"}}});
-        let failure = answer(serde_json::from_value(request).unwrap()).unwrap_err();
+        let failure = answer(Ok(serde_json::from_value(request).unwrap())).unwrap_err();
         let kind = "Unsupported query request".to_owned();
         assert!(matches!(
             failure.kind,
