@@ -77,11 +77,21 @@ struct Payload {
 
 /// The client on the other chain that a client's packets go to.
 #[derive(Clone, PartialEq, Message)]
-struct CounterpartyInfo {
+pub(crate) struct CounterpartyInfo {
     #[prost(bytes = "vec", repeated, tag = "1")]
-    merkle_prefix: Vec<Vec<u8>>,
+    pub(crate) merkle_prefix: Vec<Vec<u8>>,
     #[prost(string, tag = "2")]
-    client_id: String,
+    pub(crate) client_id: String,
+}
+
+impl CounterpartyInfo {
+    pub(crate) fn key(client: &str) -> Vec<u8> {
+        [
+            host::client_store_prefix(client).as_bytes(),
+            b"counterparty",
+        ]
+        .concat()
+    }
 }
 
 macro_rules! names {
@@ -112,7 +122,7 @@ fn error(code: u32, log: &str) -> SdkError {
     SdkError::new("channelv2", code, format!("{log}: {description}"))
 }
 
-fn client_error(code: u32, log: &str) -> SdkError {
+pub(crate) fn client_error(code: u32, log: &str) -> SdkError {
     let description = match code {
         34 => "invalid counterparty",
         _ => "counterparty not found",
@@ -209,8 +219,9 @@ fn commit(packet: &Packet) -> [u8; 32] {
 
 /// `GetClientCounterparty`.
 fn counterparty(ctx: &mut Context<'_>, id: &str) -> Result<CounterpartyInfo> {
-    let key = [host::client_store_prefix(id).as_bytes(), b"counterparty"].concat();
-    let counterparty = ctx.get(STORE, &key)?.unwrap_or_default();
+    let counterparty = ctx
+        .get(STORE, &CounterpartyInfo::key(id))?
+        .unwrap_or_default();
     if counterparty.is_empty() {
         let log = format!("counterparty not found for client: {id}");
         return Err(client_error(35, &log));

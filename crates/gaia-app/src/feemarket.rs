@@ -1,7 +1,7 @@
 //! skip-mev `x/feemarket`: a gas price that follows block utilization.
 
 use math::{Int, LegacyDec};
-use prost::Message;
+use prost::{Message, Name};
 use sdk::coins::{Coin, Coins, math_err};
 use sdk::error::sdk as errors;
 use sdk::event::event;
@@ -16,11 +16,13 @@ const STORE: &str = "feemarket";
 const PARAMS_KEY: &[u8] = &[1];
 const STATE_KEY: &[u8] = &[2];
 const ENABLED_HEIGHT_KEY: &[u8] = &[3];
+/// How many blocks are allowed for the price's window here. Go has no limit.
+const MAX_WINDOW: usize = 1_000_000;
 /// The module account that holds a transaction's fee while it runs.
 const FEE_COLLECTOR: &str = "feemarket-fee-collector";
 
 #[derive(Clone, PartialEq, Message)]
-struct Params {
+pub(crate) struct Params {
     #[prost(bytes = "vec", tag = "1")]
     alpha: Vec<u8>,
     #[prost(bytes = "vec", tag = "2")]
@@ -37,6 +39,8 @@ struct Params {
     max_learning_rate: Vec<u8>,
     #[prost(uint64, tag = "8")]
     max_block_utilization: u64,
+    #[prost(uint64, tag = "9")]
+    window: u64,
     #[prost(string, tag = "10")]
     fee_denom: String,
     #[prost(bool, tag = "11")]
@@ -55,6 +59,74 @@ struct State {
     window: Vec<u64>,
     #[prost(uint64, tag = "4")]
     index: u64,
+}
+
+#[derive(Clone, PartialEq, Message)]
+pub(crate) struct MsgParams {
+    #[prost(message, optional, tag = "1")]
+    params: Option<Params>,
+    #[prost(string, tag = "2")]
+    pub(crate) authority: String,
+}
+
+#[derive(Clone, PartialEq, Message)]
+pub(crate) struct MsgParamsResponse {}
+
+macro_rules! names {
+    ($($name:ident)*) => {
+        $(impl Name for $name {
+            const PACKAGE: &'static str = "feemarket.feemarket.v1";
+            const NAME: &'static str = stringify!($name);
+
+            fn type_url() -> String {
+                format!("/{}", Self::full_name())
+            }
+        })*
+    };
+}
+
+names!(MsgParams MsgParamsResponse);
+
+/// The message server's `Params`, which does not validate them.
+pub(crate) fn update_params(ctx: &mut Context<'_>, msg: &MsgParams) -> Result<MsgParamsResponse> {
+    if msg.authority != x_staking::msgs::gov_authority()? {
+        return Err(sdk::error::internal("invalid authority to execute message"));
+    }
+    let mut new = msg.params.clone().unwrap_or_default();
+    for number in [
+        &mut new.alpha,
+        &mut new.beta,
+        &mut new.gamma,
+        &mut new.delta,
+        &mut new.min_base_gas_price,
+        &mut new.min_learning_rate,
+        &mut new.max_learning_rate,
+    ] {
+        // Go writes a number that is not there as zero.
+        *number = if number.is_empty() {
+            LegacyDec::zero().marshal()
+        } else {
+            dec(number).map_err(math_err)?.marshal()
+        };
+    }
+    let window = usize::try_from(new.window)
+        .ok()
+        .filter(|window| *window <= MAX_WINDOW)
+        .ok_or_else(|| unsupported("a very long window of the fee market"))?;
+    let old: Params = load(ctx, STORE, PARAMS_KEY)?;
+    if !old.enabled && new.enabled {
+        let height = ctx.height().to_string().into_bytes();
+        ctx.set(STORE, ENABLED_HEIGHT_KEY.to_vec(), height)?;
+    }
+    ctx.set(STORE, PARAMS_KEY.to_vec(), new.encode_to_vec())?;
+    let state = State {
+        base_gas_price: new.min_base_gas_price,
+        learning_rate: new.min_learning_rate,
+        window: vec![0; window],
+        index: 0,
+    };
+    ctx.set(STORE, STATE_KEY.to_vec(), state.encode_to_vec())?;
+    Ok(MsgParamsResponse {})
 }
 
 fn dec(bytes: &[u8]) -> math::Result<LegacyDec> {
@@ -302,6 +374,7 @@ mod tests {
             min_learning_rate: d("0.1"),
             max_learning_rate: d("0.4"),
             max_block_utilization: 100,
+            window: 2,
             fee_denom: "uatom".into(),
             distribute_fees: false,
             enabled: true,

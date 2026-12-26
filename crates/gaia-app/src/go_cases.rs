@@ -53,7 +53,7 @@ fn or_none<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<Entry>, D::E
     Option::deserialize(from).map(Option::unwrap_or_default)
 }
 
-const STORES: [&str; 19] = [
+const STORES: [&str; 20] = [
     "acc",
     "bank",
     "consensus",
@@ -73,6 +73,7 @@ const STORES: [&str; 19] = [
     "mint",
     "upgrade",
     "evidence",
+    "feemarket",
 ];
 
 /// Go's JSON has U+FFFD for each byte of a text that is not UTF-8.
@@ -110,6 +111,7 @@ pub(crate) fn repeat(fixtures: &str, seconds: i64) {
     let header = Header {
         height: 100,
         time: Timestamp { seconds, nanos: 0 },
+        next_validators_hash: vec![7; 32],
         ..Header::default()
     };
     let ctx = &mut Context::new(&mut stores, header, ExecMode::Finalize);
@@ -135,7 +137,10 @@ pub(crate) fn repeat(fixtures: &str, seconds: i64) {
             value: case.value.to_vec(),
         };
         let gas = ctx.gas.consumed();
-        let result = recover(|| router.handle(ctx, &message));
+        let result = recover(|| match message.type_url.as_str() {
+            "BeginBlock" => crate::ibc::clients::begin_block(ctx),
+            _ => router.handle(ctx, &message).map(|_| ()),
+        });
         let gas = ctx.gas.consumed() - gas;
         let events = take_events(ctx);
         let after = state(ctx);

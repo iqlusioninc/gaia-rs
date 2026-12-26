@@ -7,7 +7,7 @@ use crate::unsupported;
 /// The upgrade that Gaia v29.2 has a handler for (`app/upgrades`).
 const HANDLED: &str = "v29.1.0";
 
-/// x/upgrade's pre-blocker and x/ibc's begin blocker.
+/// x/upgrade's pre-blocker.
 ///
 /// # Errors
 ///
@@ -23,10 +23,6 @@ pub(crate) fn begin_block(ctx: &mut Context<'_>) -> Result<()> {
     }
     if plan.name == HANDLED {
         return Err(unsupported("an upgrade to this version"));
-    }
-    let client = x_upgrade::upgraded_client_key(plan.height);
-    if ctx.get(x_upgrade::STORE_KEY, &client)?.is_some() {
-        return Err(unsupported("an upgrade of this chain's IBC clients"));
     }
     Ok(())
 }
@@ -128,9 +124,6 @@ mod tests {
             assert!(begin_block(ctx).is_err());
             router.handle(ctx, &schedule("v30.0.0", 7)).unwrap();
             begin_block(ctx).unwrap();
-            let client = x_upgrade::upgraded_client_key(7);
-            ctx.set(x_upgrade::STORE_KEY, client, vec![1]).unwrap();
-            assert!(begin_block(ctx).is_err());
         });
     }
 }

@@ -3,6 +3,7 @@
 //! The shared `x/ibc` ports v8, which reads other keys and so uses another
 //! amount of gas. Its light client, storage and proofs are the same.
 
+pub(crate) mod clients;
 mod recover;
 mod upgrade;
 mod validate;
@@ -251,10 +252,15 @@ struct Config {
     allowed_relayers: Vec<String>,
 }
 
+impl Config {
+    fn key(client: &str) -> Vec<u8> {
+        [host::client_store_prefix(client).as_bytes(), b"config"].concat()
+    }
+}
+
 /// `Config.IsAllowedRelayer`: a client can have a list of who may update it.
 pub(crate) fn check_relayer(ctx: &mut Context<'_>, id: &str, signer: &str) -> Result<()> {
-    let key = [host::client_store_prefix(id).as_bytes(), b"config"].concat();
-    let config = ctx.get(STORE, &key)?.unwrap_or_default();
+    let config = ctx.get(STORE, &Config::key(id))?.unwrap_or_default();
     let config = Config::decode(config.as_slice()).map_err(|e| go_panic(e.to_string()))?;
     if config.allowed_relayers.is_empty() {
         return Ok(());
