@@ -60,6 +60,9 @@ long range of blocks. This decides whether the later stages are worth doing.
    And with 432 that create accounts whose tokens are released over time, or
    use such accounts. Celestia changed one of the three messages for these, and
    disabled the others.
+   And with 496 messages of the Cosmos SDK that the shared crates handle: those
+   of bank, staking, slashing, distribution, mint, gov, authz, feegrant, upgrade
+   and evidence.
    The other listed messages are not checked against mainnet's app hashes yet.
    Nor are x/wasm's messages other than those above, the other messages that
    only governance can send, calls that a grant with a limit on funds allows,
@@ -67,13 +70,13 @@ long range of blocks. This decides whether the later stages are worth doing.
    acknowledge later, coins that they burn, and tokenfactory's JSON messages
    other than minting and burning.
    Anything else stops the block:
+   - The 12 of Gaia's 122 messages that `router.rs` lists as not routed.
    - The messages and queries of contracts that `wasm/messages.rs` and
      `wasm/query.rs` do not have, and information to verify the code of a
      contract that is stored and instantiated at once.
    - Grants for storing contracts' code.
    - An upgrade itself, and the block before one that also upgrades this chain's
      IBC clients. Blocks between scheduling an upgrade and its height run.
-   - Validators with a commission over 60%, which the shared x/staking rejects.
    - Light clients in CosmWasm beyond updating them and proving with them that a
      packet was not received: storing their code, creating clients, and
      verifying other packets.

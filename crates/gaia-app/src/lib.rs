@@ -24,12 +24,12 @@ mod multisend;
 mod params;
 mod ratelimit;
 mod router;
+mod sdk_messages;
 mod slashing;
 mod tokenfactory;
 mod transfer;
 mod tx;
 mod upgrade;
-mod validators;
 mod vesting;
 mod wasm;
 
@@ -268,6 +268,9 @@ static KNOWN_TYPES: &[(&str, &str)] = &[
     ),
 ];
 
+/// `MaxMetadataLen` of x/gov, which Gaia sets in `NewAppKeeper`.
+const MAX_METADATA_LEN: usize = 10_200;
+
 /// The shared crates use Celestia's messages and address prefixes unless told
 /// otherwise.
 fn configure_shared_crates() -> Result<()> {
@@ -280,7 +283,11 @@ fn configure_shared_crates() -> Result<()> {
     })
     .map_err(|_| errors::logic("other address prefixes are in use"))?;
     x_auth::set_module_accounts(accounts::MODULE_ACCOUNTS)
-        .map_err(|_| errors::logic("other module accounts are in use"))
+        .map_err(|_| errors::logic("other module accounts are in use"))?;
+    x_gov::keeper::set_max_metadata_len(MAX_METADATA_LEN)
+        .map_err(|_| errors::logic("another limit for metadata is in use"))?;
+    x_staking::msgs::set_unlimited_commission(true)
+        .map_err(|_| errors::logic("commissions are limited"))
 }
 
 /// `StakingKeeper.SetHooks` in Gaia's order.

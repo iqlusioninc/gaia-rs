@@ -53,7 +53,7 @@ fn or_none<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<Entry>, D::E
     Option::deserialize(from).map(Option::unwrap_or_default)
 }
 
-const STORES: [&str; 15] = [
+const STORES: [&str; 19] = [
     "acc",
     "bank",
     "consensus",
@@ -69,7 +69,21 @@ const STORES: [&str; 15] = [
     "slashing",
     "authz",
     "feegrant",
+    "gov",
+    "mint",
+    "upgrade",
+    "evidence",
 ];
+
+/// Go's JSON has U+FFFD for each byte of a text that is not UTF-8.
+fn as_json_has_it(text: &str) -> String {
+    let mut out = String::new();
+    for chunk in gostr::to_go_bytes(text).utf8_chunks() {
+        out.push_str(chunk.valid());
+        out.extend(chunk.invalid().iter().map(|_| char::REPLACEMENT_CHARACTER));
+    }
+    out
+}
 
 type State = Vec<(&'static str, Vec<u8>, Vec<u8>)>;
 
@@ -139,7 +153,7 @@ pub(crate) fn repeat(fixtures: &str, seconds: i64) {
         let expected = state(ctx);
         let error = result
             .err()
-            .map(|e| (e.codespace.to_string(), e.code, e.log));
+            .map(|e| (e.codespace.to_string(), e.code, as_json_has_it(&e.log)));
         // The shared crates describe proofs that fail in other words.
         let is_same = match (&error, &case.error) {
             (Some(ours), Some(gos)) if gos.0 == "commitment" => {
@@ -161,7 +175,9 @@ pub(crate) fn repeat(fixtures: &str, seconds: i64) {
                 case.name, case.events, case.gas
             ));
         }
-        assert!(crate::UNSUPPORTED.take().is_none(), "{}", case.name);
+        if let Some(what) = crate::UNSUPPORTED.take() {
+            differences.push(format!("{}: stopped at {what}", case.name));
+        }
         if case.reset {
             for (store, key, _) in state(ctx) {
                 ctx.delete(store, &key).unwrap();

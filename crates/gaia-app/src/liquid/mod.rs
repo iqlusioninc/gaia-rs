@@ -72,7 +72,7 @@ pub(crate) struct Hooks;
 impl StakingHooks for Hooks {
     fn after_validator_created(&self, ctx: &mut Context<'_>, validator: &[u8]) -> Result<()> {
         let record = LiquidValidator {
-            operator_address: x_staking::addr::val_to_string(validator)?,
+            operator_address: x_staking::store::validator(ctx, validator)?.operator_address,
             liquid_shares: LegacyDec::zero().marshal(),
         };
         let key = address_key(LIQUID_VALIDATOR, validator);
