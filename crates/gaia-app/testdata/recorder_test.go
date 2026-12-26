@@ -101,7 +101,12 @@ func kvs(from, to map[string][]byte) []KV {
 func (r *Recorder) after(name string, msg proto.Message, change func(sdk.Context)) {
 	value, err := proto.Marshal(msg)
 	require.NoError(r.t, err)
-	kind := "/" + proto.MessageName(msg)
+	r.bytes(name, "/"+proto.MessageName(msg), value, false, change)
+}
+
+// bytes is the same for a message with any encoding. If it is from a
+// transaction, Go looks for who has to sign it first, which can change it.
+func (r *Recorder) bytes(name, kind string, value []byte, isSigned bool, change func(sdk.Context)) {
 	previous := r.dump(r.ctx)
 	change(r.ctx)
 	before := r.dump(r.ctx)
@@ -109,6 +114,10 @@ func (r *Recorder) after(name string, msg proto.Message, change func(sdk.Context
 	handle := func(ctx sdk.Context) (*sdk.Result, error) {
 		var decoded sdk.Msg
 		require.NoError(r.t, r.app.InterfaceRegistry().UnpackAny(&codectypes.Any{TypeUrl: kind, Value: value}, &decoded), name)
+		if isSigned {
+			_, _, err := r.app.AppCodec().GetMsgV1Signers(decoded)
+			require.NoError(r.t, err, name)
+		}
 		return r.app.MsgServiceRouter().Handler(decoded)(ctx, decoded)
 	}
 	only := func(ctx sdk.Context) error {

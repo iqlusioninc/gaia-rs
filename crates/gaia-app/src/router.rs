@@ -299,10 +299,21 @@ impl MsgRouter for Router<'_> {
                 .any(|field| x_staking::msgs::empty_field(&msg.value, *field))
         {
             // Go tells it from one that is not there.
-            return Err(unsupported("an empty field in a MsgEditValidator"));
+            validate(msg)?;
+            let response = x_staking::handle_edit_validator_wire(ctx, &decode(msg)?, &msg.value)?;
+            return Ok(Any::pack(&response));
         }
         validate(msg)?;
         route(self, ctx, msg)
+    }
+}
+
+#[cfg(test)]
+mod edited_validators {
+    #[test]
+    fn edits_validators_as_gaia_does() {
+        let fixtures = include_str!("../testdata/validator_edits.json");
+        crate::go_cases::repeat(fixtures, 1_700_000_000);
     }
 }
 
