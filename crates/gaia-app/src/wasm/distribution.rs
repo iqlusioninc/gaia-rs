@@ -3,10 +3,9 @@
 use cosmwasm_std::DistributionQuery;
 use sdk::Context;
 use sdk::dec_coins::DecCoins;
-use sdk::error::sdk as errors;
 use serde::Serialize;
 use x_distribution::{keeper, store};
-use x_staking::types::Delegation;
+use x_staking::types::{Delegation, Validator};
 
 use super::{Result, go_json, staking};
 use crate::unsupported;
@@ -65,10 +64,13 @@ pub(super) fn answer(ctx: &mut Context<'_>, query: DistributionQuery) -> Result<
             delegator_address,
             validator_address,
         } => {
+            check_present(&delegator_address, "delegator")?;
+            check_present(&validator_address, "validator")?;
             let operator = sdk::address::val_codec_to_bytes(&validator_address)?;
+            let validator = x_staking::store::validator(ctx, &operator)?;
             let delegator = parse_delegator(&delegator_address)?;
             go_json(&Rewards {
-                rewards: json(&rewards(ctx, &delegator, &operator)?),
+                rewards: json(&rewards_of(ctx, &delegator, &operator, &validator)?),
             })
         }
         DistributionQuery::DelegationTotalRewards { delegator_address } => {
@@ -106,10 +108,17 @@ pub(super) fn answer(ctx: &mut Context<'_>, query: DistributionQuery) -> Result<
 }
 
 fn parse_delegator(address: &str) -> sdk::Result<Vec<u8>> {
-    if address.is_empty() {
-        return Err(errors::invalid_request("empty delegator address"));
-    }
+    check_present(address, "delegator")?;
     sdk::address::acc_codec_to_bytes(address)
+}
+
+/// Go's error is a gRPC status, which has no code of the SDK.
+fn check_present(address: &str, whose: &str) -> sdk::Result<()> {
+    if address.is_empty() {
+        let log = format!("rpc error: code = InvalidArgument desc = empty {whose} address");
+        return Err(sdk::error::internal(log));
+    }
+    Ok(())
 }
 
 /// `Querier.DelegationRewards`. Its changes are dropped with the query's.
@@ -119,10 +128,19 @@ pub(super) fn rewards(
     operator: &[u8],
 ) -> sdk::Result<DecCoins> {
     let validator = x_staking::store::validator(ctx, operator)?;
+    rewards_of(ctx, delegator, operator, &validator)
+}
+
+fn rewards_of(
+    ctx: &mut Context<'_>,
+    delegator: &[u8],
+    operator: &[u8],
+    validator: &Validator,
+) -> sdk::Result<DecCoins> {
     let delegation = x_staking::store::get_delegation(ctx, delegator, operator)?
         .ok_or_else(x_staking::errors::no_delegation)?;
-    let period = keeper::increment_validator_period(ctx, &validator)?;
-    keeper::calculate_delegation_rewards(ctx, &validator, &delegation, period)
+    let period = keeper::increment_validator_period(ctx, validator)?;
+    keeper::calculate_delegation_rewards(ctx, validator, &delegation, period)
 }
 
 fn delegation_rewards(ctx: &mut Context<'_>, delegation: &Delegation) -> sdk::Result<DecCoins> {

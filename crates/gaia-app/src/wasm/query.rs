@@ -9,16 +9,16 @@ use kvstore::unwind::{self, Unwind};
 use sdk::Context;
 use sdk::error::sdk as errors;
 use serde::Serialize;
-use serde_json::Value;
 
 use super::json::check_json;
+use super::request::{Request, parse};
 use super::{
-    Failure, FailureKind, GAS_MULTIPLIER, JsonCoin, Result, STORE, charge, distribution, get_code,
-    get_contract, go_json, grpc, instance, is_pinned, messages, settle_out_of_gas, setup_cost,
-    staking, storage_prefix, wasm_error,
+    Failure, FailureKind, GAS_MULTIPLIER, JsonCoin, Result, STORE, bank, charge, distribution,
+    get_code, get_contract, go_json, grpc, instance, is_pinned, messages, ports, settle_out_of_gas,
+    setup_cost, staking, storage_prefix, wasm_error,
 };
 use crate::router::Router;
-use crate::unsupported;
+use crate::{tokenfactory, unsupported};
 
 const MAX_QUERY_DEPTH: u32 = 10;
 
@@ -51,11 +51,9 @@ pub(super) fn sub_query(
     ctx: &mut Context<'_>,
     request: &[u8],
     gas_limit: u64,
-    answer: impl FnOnce(&mut Context<'_>, QueryRequest<Value>) -> Result<Vec<u8>>,
+    answer: impl FnOnce(&mut Context<'_>, Request) -> Result<Vec<u8>>,
 ) -> core::result::Result<SystemResult<ContractResult<Binary>>, BackendError> {
-    let request: QueryRequest<Value> = serde_json::from_slice(request).map_err(|e| {
-        BackendError::user_err(unsupported(&format!("a contract's query ({e})")).log)
-    })?;
+    let request = parse(request).map_err(|e| BackendError::user_err(e.log))?;
 
     let limit = GasMeter::new(gas_limit / GAS_MULTIPLIER);
     let outer = std::mem::replace(&mut ctx.gas, limit);
@@ -93,12 +91,15 @@ impl Router<'_> {
     pub(super) fn answer(
         self,
         ctx: &mut Context<'_>,
-        request: QueryRequest<Value>,
+        contract: &[u8],
+        request: Request,
     ) -> Result<Vec<u8>> {
+        let request = request.map_err(system_error)?;
         match request {
             QueryRequest::Bank(BankQuery::Balance { address, denom }) => {
                 let address = parse_address(&address)?;
                 let coin = x_bank::get_balance(ctx, &address, &denom)?;
+                check_denom(&denom)?;
                 go_json(&Amount {
                     amount: JsonCoin::from(&coin),
                 })
@@ -113,10 +114,18 @@ impl Router<'_> {
             }
             QueryRequest::Bank(BankQuery::Supply { denom }) => {
                 let coin = x_bank::get_supply(ctx, &denom)?;
+                check_denom(&denom)?;
                 go_json(&Amount {
                     amount: JsonCoin::from(&coin),
                 })
             }
+            QueryRequest::Bank(BankQuery::DenomMetadata { denom }) => bank::metadata(ctx, &denom),
+            QueryRequest::Bank(BankQuery::AllDenomMetadata { pagination }) => {
+                bank::all_metadata(ctx, pagination)
+            }
+            QueryRequest::Custom(query) => tokenfactory::answer(ctx, query)?
+                .ok_or_else(|| not_allowed("unknown token query variant".into())),
+            QueryRequest::Ibc(query) => ports::answer(ctx, contract, query),
             QueryRequest::Distribution(query) => distribution::answer(ctx, query),
             QueryRequest::Staking(query) => staking::answer(ctx, query),
             QueryRequest::Wasm(WasmQuery::Smart { contract_addr, msg }) => {
@@ -193,11 +202,28 @@ impl Router<'_> {
     }
 }
 
+/// `sdk.NewCoin`
+fn check_denom(denom: &str) -> sdk::Result<()> {
+    if sdk::coins::is_valid_denom(denom) {
+        Ok(())
+    } else {
+        Err(sdk::error::go_panic(format!("invalid denom: {denom}")))
+    }
+}
+
 /// wasmvm's `UnsupportedRequest`, which the contract is told about.
 pub(super) fn not_allowed(kind: String) -> Failure {
+    system_error(SystemError::UnsupportedRequest { kind })
+}
+
+fn system_error(error: SystemError) -> Failure {
+    let log = match &error {
+        SystemError::UnsupportedRequest { kind } => format!("unsupported request: {kind}"),
+        _ => "unknown request".to_owned(),
+    };
     Failure {
-        error: sdk::error::internal(format!("unsupported request: {kind}")),
-        kind: FailureKind::System(SystemError::UnsupportedRequest { kind }),
+        error: sdk::error::internal(log),
+        kind: FailureKind::System(error),
     }
 }
 

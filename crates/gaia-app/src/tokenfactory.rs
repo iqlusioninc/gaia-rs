@@ -11,7 +11,7 @@ use sdk::coins::{Coin, Coins};
 use sdk::error::sdk as errors;
 use sdk::event::event;
 use sdk::{Context, Result, SdkError};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use x_transfer::relay::acc_address;
 
@@ -293,6 +293,196 @@ pub(crate) fn dispatch(ctx: &mut Context<'_>, contract: &[u8], message: Value) -
         }
     }?;
     Ok(vec![])
+}
+
+/// The `TokenFactoryQuery` of the module's bindings. Of several, Go answers the
+/// first. It takes `null` for something that is missing.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct ContractQuery {
+    full_denom: Option<FullDenom>,
+    admin: Option<OfDenom>,
+    metadata: Option<OfDenom>,
+    denoms_by_creator: Option<DenomsByCreator>,
+    params: Option<Empty>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct FullDenom {
+    creator_addr: Option<String>,
+    subdenom: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct OfDenom {
+    denom: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct DenomsByCreator {
+    creator: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Empty {}
+
+/// What a contract gets for a query, in Go's order.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Answer {
+    FullDenom {
+        denom: String,
+    },
+    Admin {
+        admin: String,
+    },
+    Metadata {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        metadata: Option<MetadataAnswer>,
+    },
+    Denoms {
+        denoms: Vec<String>,
+    },
+    Params {
+        params: ParamsAnswer,
+    },
+}
+
+#[derive(Serialize)]
+struct MetadataAnswer {
+    description: String,
+    denom_units: Vec<UnitAnswer>,
+    base: String,
+    display: String,
+    name: String,
+    symbol: String,
+}
+
+#[derive(Serialize)]
+struct UnitAnswer {
+    denom: String,
+    exponent: u32,
+    /// `null` if there are none, like below.
+    aliases: Option<Vec<String>>,
+}
+
+#[derive(Serialize)]
+struct ParamsAnswer {
+    denom_creation_fee: Option<Vec<CoinAnswer>>,
+}
+
+#[derive(Serialize)]
+struct CoinAnswer {
+    denom: String,
+    amount: String,
+}
+
+/// Something, unless it is empty.
+fn filled<T>(all: Vec<T>) -> Option<Vec<T>> {
+    Some(all).filter(|all| !all.is_empty())
+}
+
+fn is_asked(name: &str) -> bool {
+    [
+        "full_denom",
+        "admin",
+        "metadata",
+        "denoms_by_creator",
+        "params",
+    ]
+    .contains(&name)
+}
+
+/// Answers a contract's `custom` query. `None` if it asks nothing.
+pub(crate) fn answer(ctx: &mut Context<'_>, query: Value) -> Result<Option<Vec<u8>>> {
+    if query.is_null() {
+        return Ok(None);
+    }
+    // serde also takes a list for a struct.
+    let is_list = query.is_array()
+        || query.as_object().is_some_and(|query| {
+            query
+                .iter()
+                .any(|(name, of)| of.is_array() && is_asked(name))
+        });
+    if is_list {
+        return Err(plain("osmosis query: a list"));
+    }
+    // The contract sees no more of an error than that there is one.
+    let query: ContractQuery =
+        serde_json::from_value(query).map_err(|e| plain(format!("osmosis query: {e}")))?;
+    let answer = if let Some(query) = query.full_denom {
+        let creator = query.creator_addr.unwrap_or_default();
+        acc_address(&creator)?;
+        Answer::FullDenom {
+            denom: token_denom(&creator, &query.subdenom.unwrap_or_default())?,
+        }
+    } else if let Some(query) = query.admin {
+        Answer::Admin {
+            admin: get_admin(ctx, &query.denom.unwrap_or_default())?,
+        }
+    } else if let Some(query) = query.metadata {
+        let metadata = get_metadata(ctx, &query.denom.unwrap_or_default())?;
+        Answer::Metadata {
+            metadata: metadata.map(Into::into),
+        }
+    } else if let Some(query) = query.denoms_by_creator {
+        let prefix = format!("creator|{}|", query.creator.unwrap_or_default());
+        let mut denoms = vec![];
+        let mut stored = ctx.prefix_iter(STORE, prefix.as_bytes())?;
+        while let Some((key, _)) = stored.next(ctx)? {
+            denoms.push(gostr::from_go_bytes(&key[prefix.len()..]).into_owned());
+        }
+        Answer::Denoms { denoms }
+    } else if query.params.is_some() {
+        let fee = get_params(ctx)?.denom_creation_fee.into_iter();
+        let fee = fee.map(|coin| CoinAnswer {
+            denom: coin.denom,
+            amount: coin.amount,
+        });
+        Answer::Params {
+            params: ParamsAnswer {
+                denom_creation_fee: filled(fee.collect()),
+            },
+        }
+    } else {
+        return Ok(None);
+    };
+    crate::wasm::go_json(&answer)
+        .map(Some)
+        .map_err(|e| plain(e.into_text()))
+}
+
+impl From<Metadata> for MetadataAnswer {
+    fn from(metadata: Metadata) -> Self {
+        let units = metadata.denom_units.into_iter().map(|unit| UnitAnswer {
+            denom: unit.denom,
+            exponent: unit.exponent,
+            aliases: filled(unit.aliases),
+        });
+        Self {
+            description: metadata.description,
+            denom_units: units.collect(),
+            base: metadata.base,
+            display: metadata.display,
+            name: metadata.name,
+            symbol: metadata.symbol,
+        }
+    }
+}
+
+/// `GetDenomMetaData` of x/bank.
+pub(crate) fn get_metadata(ctx: &mut Context<'_>, denom: &str) -> Result<Option<Metadata>> {
+    let stored = ctx.get(x_bank::STORE_KEY, &metadata_key(denom))?;
+    Ok(stored.and_then(|stored| Metadata::decode(stored.as_slice()).ok()))
+}
+
+fn get_params(ctx: &mut Context<'_>) -> Result<Params> {
+    let params = ctx.get(STORE, &[PARAMS_KEY])?.unwrap_or_default();
+    Params::decode(params.as_slice()).map_err(|e| sdk::error::go_panic(e.to_string()))
 }
 
 /// `PerformCreateDenom`.
@@ -598,9 +788,7 @@ pub(crate) fn update_params(
 
 /// `chargeForCreateDenom`: in Gaia, the fee goes to the community pool.
 fn charge(ctx: &mut Context<'_>, creator: &str) -> Result<()> {
-    let params = ctx.get(STORE, &[PARAMS_KEY])?.unwrap_or_default();
-    let params =
-        Params::decode(params.as_slice()).map_err(|e| sdk::error::go_panic(e.to_string()))?;
+    let params = get_params(ctx)?;
     if !params.denom_creation_fee.is_empty() {
         let creator = acc_address(creator)?;
         let fee = Coins::from_proto(&params.denom_creation_fee)?;

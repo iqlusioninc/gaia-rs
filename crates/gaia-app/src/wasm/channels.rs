@@ -11,7 +11,7 @@ use crate::handshake::Proposal;
 
 /// `IBCChannel`, in Go's order like the types below.
 #[derive(Serialize)]
-struct JsonChannel<'a> {
+pub(super) struct JsonChannel<'a> {
     endpoint: Endpoint<'a>,
     counterparty_endpoint: Endpoint<'a>,
     order: String,
@@ -20,7 +20,7 @@ struct JsonChannel<'a> {
 }
 
 impl<'a> JsonChannel<'a> {
-    fn new(
+    pub(super) fn new(
         endpoint: Endpoint<'a>,
         counterparty: &'a Counterparty,
         ordering: i32,

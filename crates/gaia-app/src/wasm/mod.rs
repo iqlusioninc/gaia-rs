@@ -7,6 +7,7 @@
 
 mod administer;
 mod authz;
+mod bank;
 mod channels;
 mod distribution;
 mod grpc;
@@ -16,8 +17,10 @@ pub(crate) mod light_client;
 mod manage;
 pub(crate) mod messages;
 pub(crate) mod packets;
+mod ports;
 pub(crate) mod queries;
 mod query;
+pub(crate) mod request;
 mod staking;
 mod vm;
 
@@ -172,7 +175,7 @@ impl Failure {
     }
 
     /// `redactError`.
-    fn into_text(self) -> String {
+    pub(crate) fn into_text(self) -> String {
         match self.kind {
             FailureKind::Deterministic => self.error.log,
             FailureKind::Redacted | FailureKind::System(_) => format!(
@@ -549,7 +552,7 @@ impl Router<'_> {
         let gas_limit = vm_gas_left(ctx);
         let host = Host::new(
             ctx,
-            Owner::Wasmd(self),
+            Owner::Wasmd(self, contract),
             Keys::Prefixed(storage_prefix(contract)),
         );
         Ok(host.run(&code.code_hash, gas_limit, entry)?)
