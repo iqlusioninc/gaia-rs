@@ -30,6 +30,7 @@ mod transfer;
 mod tx;
 mod upgrade;
 mod validators;
+mod vesting;
 mod wasm;
 
 use std::cell::RefCell;

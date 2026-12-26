@@ -57,6 +57,9 @@ long range of blocks. This decides whether the later stages are worth doing.
    compare the answers to 698 with those of Gaia v29.2.1.
    They do the same with 368 messages that name accounts of modules, or have
    rewards that cannot go where their owner wants.
+   And with 432 that create accounts whose tokens are released over time, or
+   use such accounts. Celestia changed one of the three messages for these, and
+   disabled the others.
    The other listed messages are not checked against mainnet's app hashes yet.
    Nor are x/wasm's messages other than those above, the other messages that
    only governance can send, calls that a grant with a limit on funds allows,
