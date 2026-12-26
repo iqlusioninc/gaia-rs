@@ -95,7 +95,7 @@ impl AccessConfig {
         }
     }
 
-    fn is_subset(&self, of: &Self) -> bool {
+    pub(super) fn is_subset(&self, of: &Self) -> bool {
         match of.permission {
             EVERYBODY => self.permission != UNSPECIFIED,
             NOBODY => self.permission == NOBODY,

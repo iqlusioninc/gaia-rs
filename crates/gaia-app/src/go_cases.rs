@@ -178,6 +178,10 @@ pub(crate) fn repeat(fixtures: &str, seconds: i64) {
             (Some(ours), Some(gos)) if gos.0 == "commitment" => {
                 (&ours.0, ours.1) == (&gos.0, gos.1)
             }
+            // Go's has the message as text. No other node sees it.
+            (Some(ours), Some(gos)) if gos.2.starts_with("failed to execute message; ") => {
+                (&ours.0, ours.1) == (&gos.0, gos.1)
+            }
             // What a failed message stored is dropped with its transaction.
             (Some(ours), Some(gos)) => ours == gos,
             (ours, gos) => ours == gos && after == expected,
