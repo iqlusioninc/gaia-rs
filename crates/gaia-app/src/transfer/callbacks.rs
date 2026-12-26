@@ -1,5 +1,6 @@
-//! ibc-go's callbacks middleware: calls the contract that a transfer's memo
-//! names when its packet is sent, acknowledged, timed out or received.
+//! ibc-go's callbacks middleware: calls the contract that the memo of a transfer,
+//! or of an interchain account's packet, names when the packet is sent,
+//! acknowledged, timed out or received.
 
 use gojson::Kind;
 use kvstore::GasMeter;
@@ -151,11 +152,11 @@ impl Callback {
     }
 
     /// `validateSender`: only the contract that sent the packet is called.
-    fn sender(&self, data: &PacketData) -> Result<Vec<u8>> {
+    fn sender(&self, sender: &str) -> Result<Vec<u8>> {
         let contract =
             sdk::address::acc_from_bech32(&self.address).map_err(|e| e.wrap("contract address"))?;
-        let sender = sdk::address::acc_from_bech32(&data.sender)
-            .map_err(|e| e.wrap("packet sender address"))?;
+        let sender =
+            sdk::address::acc_from_bech32(sender).map_err(|e| e.wrap("packet sender address"))?;
         if contract != sender {
             return Err(wasm::execute_failed(&format!(
                 "contract address {} does not match packet sender {}",
@@ -164,6 +165,39 @@ impl Callback {
             )));
         }
         Ok(contract)
+    }
+
+    fn sent(
+        self,
+        ctx: &mut Context<'_>,
+        packet: &Packet,
+        sender: &str,
+        version: &str,
+    ) -> Result<()> {
+        self.sender(sender)?;
+        self.report(ctx, packet, version, "send_packet", &Ok(()));
+        Ok(())
+    }
+
+    fn settled(
+        self,
+        ctx: &mut Context<'_>,
+        router: Router<'_>,
+        packet: &Packet,
+        (sender, version): (&str, &str),
+        acknowledgement: Option<&[u8]>,
+        relayer: &str,
+    ) -> Result<()> {
+        let kind = match acknowledgement {
+            Some(_) => "acknowledgement_packet",
+            None => "timeout_packet",
+        };
+        let result = self.process(ctx, kind, |ctx| {
+            let contract = self.sender(sender)?;
+            router.source_callback(ctx, &contract, packet, acknowledgement, relayer)
+        })?;
+        self.report(ctx, packet, version, kind, &result);
+        Ok(())
     }
 
     /// `ProcessCallback`, other than when a packet is sent. The inner error is
@@ -223,8 +257,15 @@ impl Callback {
         Ok(result)
     }
 
-    /// `EmitCallbackEvent`.
-    fn report(self, ctx: &mut Context<'_>, packet: &Packet, kind: &str, result: &Result<()>) {
+    /// `EmitCallbackEvent`. `version` is the channel's.
+    fn report(
+        self,
+        ctx: &mut Context<'_>,
+        packet: &Packet,
+        version: &str,
+        kind: &str,
+        result: &Result<()>,
+    ) {
         let mut attributes = vec![
             ("module", "ibccallbacks".to_owned()),
             ("callback_type", kind.to_owned()),
@@ -232,7 +273,7 @@ impl Callback {
             ("callback_exec_gas_limit", self.gas_limit.to_string()),
             ("callback_commit_gas_limit", self.full_gas_limit.to_string()),
             ("packet_sequence", packet.sequence.to_string()),
-            ("callback_base_application_version", VERSION.to_owned()),
+            ("callback_base_application_version", version.to_owned()),
         ];
         let outcome = match result {
             Ok(()) => "success",
@@ -268,9 +309,7 @@ pub(crate) fn send_packet(
     let Some(callback) = Callback::find_source(ctx, path, packet, data)? else {
         return Ok(());
     };
-    callback.sender(data)?;
-    callback.report(ctx, packet, "send_packet", &Ok(()));
-    Ok(())
+    callback.sent(ctx, packet, &data.sender, VERSION)
 }
 
 /// `OnAcknowledgementPacket` with an acknowledgement, and `OnTimeoutPacket`
@@ -288,16 +327,47 @@ pub(crate) fn settle_packet(
     let Some(callback) = Callback::find_source(ctx, path, packet, data)? else {
         return Ok(());
     };
-    let kind = match acknowledgement {
-        Some(_) => "acknowledgement_packet",
-        None => "timeout_packet",
-    };
-    let result = callback.process(ctx, kind, |ctx| {
-        let contract = callback.sender(data)?;
-        router.source_callback(ctx, &contract, packet, acknowledgement, relayer)
-    })?;
-    callback.report(ctx, packet, kind, &result);
-    Ok(())
+    let source = (&*data.sender, VERSION);
+    callback.settled(ctx, router, packet, source, acknowledgement, relayer)
+}
+
+/// The packet of an interchain account that is controlled here.
+pub(crate) struct AccountPacket<'a> {
+    pub(crate) packet: &'a Packet,
+    pub(crate) memo: &'a str,
+    pub(crate) owner: &'a str,
+    /// The channel's.
+    pub(crate) version: &'a str,
+}
+
+impl AccountPacket<'_> {
+    fn callback(&self, ctx: &Context<'_>) -> Result<Option<Callback>> {
+        let gas_left = ctx.gas.remaining().unwrap_or(u64::MAX);
+        find(self.memo, "src_callback", gas_left)
+    }
+
+    /// As for transfers.
+    pub(crate) fn send(&self, ctx: &mut Context<'_>) -> Result<()> {
+        match self.callback(ctx)? {
+            Some(callback) => callback.sent(ctx, self.packet, self.owner, self.version),
+            None => Ok(()),
+        }
+    }
+
+    /// As for transfers.
+    pub(crate) fn settle(
+        &self,
+        ctx: &mut Context<'_>,
+        router: Router<'_>,
+        acknowledgement: Option<&[u8]>,
+        relayer: &str,
+    ) -> Result<()> {
+        let Some(callback) = self.callback(ctx)? else {
+            return Ok(());
+        };
+        let source = (self.owner, self.version);
+        callback.settled(ctx, router, self.packet, source, acknowledgement, relayer)
+    }
 }
 
 /// `OnRecvPacket`, after the tokens were received. An error is for the other
@@ -321,7 +391,7 @@ pub(crate) fn receive_packet(
         let contract = sdk::address::acc_from_bech32(&callback.address)?;
         router.destination_callback(ctx, &contract, packet, acknowledgement)
     })?;
-    callback.report(ctx, packet, RECEIVED, &result);
+    callback.report(ctx, packet, VERSION, RECEIVED, &result);
     Ok(result)
 }
 

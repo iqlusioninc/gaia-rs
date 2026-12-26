@@ -86,6 +86,8 @@ long range of blocks. This decides whether the later stages are worth doing.
    refuses, and with 374 queries of a light client.
    And with grants for storing code and with contract messages among others in a
    `MsgExec`.
+   And with contracts that are called back about packets of their interchain
+   accounts.
    The other listed messages are not checked against mainnet's app hashes yet.
    Nor are x/wasm's messages other than those above, the other messages that
    only governance can send, calls that a grant with a limit on funds allows,
@@ -104,7 +106,6 @@ long range of blocks. This decides whether the later stages are worth doing.
      has exactly the maximum size.
    - Messages in JSON for this chain's interchain accounts, and any that cannot
      be read. No channel on mainnet used JSON at height 34394000.
-   - Callbacks from interchain accounts.
 
 | Modules | Starting point |
 |---|---|

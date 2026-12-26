@@ -246,27 +246,7 @@ fn checks_what_an_account_sends() {
 }
 
 #[test]
-fn stops_at_a_memo_that_may_ask_for_a_callback() {
-    with_chain(|ctx, _| {
-        for (memo, stops) in [
-            ("", false),
-            ("hello <there>", false),
-            (r#"{"src_callback":{"address":"a"}}"#, true),
-            (r#"{"src\u005fcallback":{"address":"a"}}"#, true),
-        ] {
-            let data = InterchainAccountPacketData {
-                r#type: EXECUTE,
-                data: vec![1],
-                memo: memo.into(),
-            };
-            let packet = Packet {
-                source_port: "icacontroller-a".into(),
-                source_channel: "channel-0".into(),
-                data: encode_data(&data).unwrap(),
-                ..Packet::default()
-            };
-            assert_eq!(check_callback(ctx, &packet).is_err(), stops);
-            assert_eq!(crate::UNSUPPORTED.take().is_some(), stops);
-        }
-    });
+fn calls_contracts_back_as_go_does() {
+    let fixtures = include_str!("../../testdata/callbacks.json");
+    crate::go_cases::repeat(fixtures, 1_700_000_000);
 }
