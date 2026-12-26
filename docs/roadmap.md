@@ -26,18 +26,19 @@ long range of blocks. This decides whether the later stages are worth doing.
    occurs in them, so those paths are not checked against mainnet yet.
 3. Execute transactions, one module at a time. **Started** (`gaia-app`): the
    ante and post handlers, and the messages listed in `router.rs`. Blocks
-   34394008 to 34414941 give mainnet's app hashes, gas, results and events.
+   34394008 to 34418941 give mainnet's app hashes, gas, results and events.
    Among their transactions are sends, delegations, reward withdrawals, authz,
    a fee grant, IBC client updates (two of them of a client in CosmWasm),
    transfers received, sent, forwarded and acknowledged, contracts stored,
    instantiated and called, a packet that a contract receives, tokenfactory
    mints and burns by contracts, a denom that a contract creates, describes and
-   gives to another admin, governance votes, a delegation that becomes tokenized
+   gives to another admin, a contract that is migrated, a transfer that is
+   refunded after a timeout, an inscription, governance votes, a delegation that becomes tokenized
    shares and shares that become one again, and a withdrawal and transfers of
    such shares' rewards.
-   The other listed messages, such as migrating contracts, IBC timeouts (of
-   both versions) and editing validators, are not checked against mainnet's app hashes yet, nor are
-   transfers that are refunded or return a token to its chain, packets that
+   The other listed messages, such as timeouts of IBC v2, editing validators and
+   registering interchain accounts, are not checked against mainnet's app hashes
+   yet, nor are transfers that return a token to its chain, packets that
    contracts send or acknowledge later, coins that they burn, and tokenfactory's
    JSON messages other than minting and burning.
    Anything else stops the block:
@@ -51,7 +52,8 @@ long range of blocks. This decides whether the later stages are worth doing.
      packet was not received: storing their code, creating clients, and
      verifying other packets.
    - IBC v2 other than timeouts of transfers sent through such a light client.
-   - IBC handshakes (also of contracts), `MsgTimeoutOnClose`, ordered channels,
+   - Interchain accounts beyond registering them.
+   - Other IBC handshakes (also of contracts), `MsgTimeoutOnClose`, ordered channels,
      memos that call a contract, and invalid memos to forward a packet.
    - The messages of `ratelimit`, and `MsgUpdateParams` of `tokenfactory`.
 
@@ -59,7 +61,7 @@ long range of blocks. This decides whether the later stages are worth doing.
 |---|---|
 | auth, bank, staking, distribution, slashing, mint, gov, evidence, authz, feegrant, params, upgrade, consensus | celestia-rs, which ports Celestia's v0.50-based SDK fork. Needs the v0.53 changes, and Celestia's rules and hardcoded names removed |
 | ibc, transfer, icahost, packet forwarding | celestia-rs, which ports ibc-go v8. Needs v10 |
-| icacontroller, ratelimit, 08-wasm | New |
+| icacontroller, ratelimit, 08-wasm | New, started |
 | feemarket, liquid, tokenfactory, Gaia's own ante, gov and bank changes | New |
 | wasm | New, around the CosmWasm VM, which is already Rust. wasmd's gas accounting and keeper must match Go exactly |
 
@@ -92,4 +94,5 @@ these are upstream:
 - [celestia-rs#1156](https://github.com/celestiaorg/celestia-rs/pull/1156) reads
   bank balances stored before cosmos-sdk v0.46.
 - `celestia_proto::extension::register_known`, not proposed upstream yet, registers
-  types that Celestia only has the messages of.
+  types that Celestia only has the messages of. Neither is the change that lets
+  registered messages be extension options of transactions.
