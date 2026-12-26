@@ -25,39 +25,40 @@ panic = "warn"
 # `celestia_proto::extension` (celestiaorg/celestia-rs#1146), a fix for
 # balances that x/bank stored before cosmos-sdk v0.46,
 # `celestia_proto::extension::register_known`, registered messages as
-# extension options of transactions, and `txdecode::prost_compatible_repacked`.
+# extension options of transactions, `txdecode::prost_compatible_repacked`, and
+# `x_auth::set_module_accounts`.
 [workspace.dependencies]
-celestia-core-proto = { git = "https://github.com/zmanian/celestia-rs", rev = "91157fe67cacea7273286ce246f49b7f05010c38" }
-celestia-proto = { git = "https://github.com/zmanian/celestia-rs", rev = "91157fe67cacea7273286ce246f49b7f05010c38" }
-gojson = { git = "https://github.com/zmanian/celestia-rs", rev = "91157fe67cacea7273286ce246f49b7f05010c38" }
-gostr = { git = "https://github.com/zmanian/celestia-rs", rev = "91157fe67cacea7273286ce246f49b7f05010c38" }
-math = { git = "https://github.com/zmanian/celestia-rs", rev = "91157fe67cacea7273286ce246f49b7f05010c38" }
-protobuf-wkt = { git = "https://github.com/zmanian/celestia-rs", rev = "91157fe67cacea7273286ce246f49b7f05010c38" }
-ctypes = { git = "https://github.com/zmanian/celestia-rs", rev = "91157fe67cacea7273286ce246f49b7f05010c38" }
-iavl = { git = "https://github.com/zmanian/celestia-rs", rev = "91157fe67cacea7273286ce246f49b7f05010c38" }
-ics23-proofs = { git = "https://github.com/zmanian/celestia-rs", rev = "91157fe67cacea7273286ce246f49b7f05010c38" }
-kvdb = { git = "https://github.com/zmanian/celestia-rs", rev = "91157fe67cacea7273286ce246f49b7f05010c38", features = ["rocksdb"] }
-light = { git = "https://github.com/zmanian/celestia-rs", rev = "91157fe67cacea7273286ce246f49b7f05010c38" }
-multistore = { git = "https://github.com/zmanian/celestia-rs", rev = "91157fe67cacea7273286ce246f49b7f05010c38" }
-sdk = { git = "https://github.com/zmanian/celestia-rs", rev = "91157fe67cacea7273286ce246f49b7f05010c38" }
-kvstore = { git = "https://github.com/zmanian/celestia-rs", rev = "91157fe67cacea7273286ce246f49b7f05010c38" }
-snapshots = { git = "https://github.com/zmanian/celestia-rs", rev = "91157fe67cacea7273286ce246f49b7f05010c38" }
-txdecode = { git = "https://github.com/zmanian/celestia-rs", rev = "91157fe67cacea7273286ce246f49b7f05010c38" }
-x-ante = { git = "https://github.com/zmanian/celestia-rs", rev = "91157fe67cacea7273286ce246f49b7f05010c38" }
-x-auth = { git = "https://github.com/zmanian/celestia-rs", rev = "91157fe67cacea7273286ce246f49b7f05010c38" }
-x-authz = { git = "https://github.com/zmanian/celestia-rs", rev = "91157fe67cacea7273286ce246f49b7f05010c38" }
-x-bank = { git = "https://github.com/zmanian/celestia-rs", rev = "91157fe67cacea7273286ce246f49b7f05010c38" }
-x-consensus = { git = "https://github.com/zmanian/celestia-rs", rev = "91157fe67cacea7273286ce246f49b7f05010c38" }
-x-distribution = { git = "https://github.com/zmanian/celestia-rs", rev = "91157fe67cacea7273286ce246f49b7f05010c38" }
-x-feegrant = { git = "https://github.com/zmanian/celestia-rs", rev = "91157fe67cacea7273286ce246f49b7f05010c38" }
-x-gov = { git = "https://github.com/zmanian/celestia-rs", rev = "91157fe67cacea7273286ce246f49b7f05010c38" }
-x-ibc = { git = "https://github.com/zmanian/celestia-rs", rev = "91157fe67cacea7273286ce246f49b7f05010c38" }
-x-icahost = { git = "https://github.com/zmanian/celestia-rs", rev = "91157fe67cacea7273286ce246f49b7f05010c38" }
-x-packetforward = { git = "https://github.com/zmanian/celestia-rs", rev = "91157fe67cacea7273286ce246f49b7f05010c38" }
-x-slashing = { git = "https://github.com/zmanian/celestia-rs", rev = "91157fe67cacea7273286ce246f49b7f05010c38" }
-x-staking = { git = "https://github.com/zmanian/celestia-rs", rev = "91157fe67cacea7273286ce246f49b7f05010c38" }
-x-transfer = { git = "https://github.com/zmanian/celestia-rs", rev = "91157fe67cacea7273286ce246f49b7f05010c38" }
-x-upgrade = { git = "https://github.com/zmanian/celestia-rs", rev = "91157fe67cacea7273286ce246f49b7f05010c38" }
+celestia-core-proto = { git = "https://github.com/zmanian/celestia-rs", rev = "560062048217b27fb028b3db374c76900bea7dcd" }
+celestia-proto = { git = "https://github.com/zmanian/celestia-rs", rev = "560062048217b27fb028b3db374c76900bea7dcd" }
+gojson = { git = "https://github.com/zmanian/celestia-rs", rev = "560062048217b27fb028b3db374c76900bea7dcd" }
+gostr = { git = "https://github.com/zmanian/celestia-rs", rev = "560062048217b27fb028b3db374c76900bea7dcd" }
+math = { git = "https://github.com/zmanian/celestia-rs", rev = "560062048217b27fb028b3db374c76900bea7dcd" }
+protobuf-wkt = { git = "https://github.com/zmanian/celestia-rs", rev = "560062048217b27fb028b3db374c76900bea7dcd" }
+ctypes = { git = "https://github.com/zmanian/celestia-rs", rev = "560062048217b27fb028b3db374c76900bea7dcd" }
+iavl = { git = "https://github.com/zmanian/celestia-rs", rev = "560062048217b27fb028b3db374c76900bea7dcd" }
+ics23-proofs = { git = "https://github.com/zmanian/celestia-rs", rev = "560062048217b27fb028b3db374c76900bea7dcd" }
+kvdb = { git = "https://github.com/zmanian/celestia-rs", rev = "560062048217b27fb028b3db374c76900bea7dcd", features = ["rocksdb"] }
+light = { git = "https://github.com/zmanian/celestia-rs", rev = "560062048217b27fb028b3db374c76900bea7dcd" }
+multistore = { git = "https://github.com/zmanian/celestia-rs", rev = "560062048217b27fb028b3db374c76900bea7dcd" }
+sdk = { git = "https://github.com/zmanian/celestia-rs", rev = "560062048217b27fb028b3db374c76900bea7dcd" }
+kvstore = { git = "https://github.com/zmanian/celestia-rs", rev = "560062048217b27fb028b3db374c76900bea7dcd" }
+snapshots = { git = "https://github.com/zmanian/celestia-rs", rev = "560062048217b27fb028b3db374c76900bea7dcd" }
+txdecode = { git = "https://github.com/zmanian/celestia-rs", rev = "560062048217b27fb028b3db374c76900bea7dcd" }
+x-ante = { git = "https://github.com/zmanian/celestia-rs", rev = "560062048217b27fb028b3db374c76900bea7dcd" }
+x-auth = { git = "https://github.com/zmanian/celestia-rs", rev = "560062048217b27fb028b3db374c76900bea7dcd" }
+x-authz = { git = "https://github.com/zmanian/celestia-rs", rev = "560062048217b27fb028b3db374c76900bea7dcd" }
+x-bank = { git = "https://github.com/zmanian/celestia-rs", rev = "560062048217b27fb028b3db374c76900bea7dcd" }
+x-consensus = { git = "https://github.com/zmanian/celestia-rs", rev = "560062048217b27fb028b3db374c76900bea7dcd" }
+x-distribution = { git = "https://github.com/zmanian/celestia-rs", rev = "560062048217b27fb028b3db374c76900bea7dcd" }
+x-feegrant = { git = "https://github.com/zmanian/celestia-rs", rev = "560062048217b27fb028b3db374c76900bea7dcd" }
+x-gov = { git = "https://github.com/zmanian/celestia-rs", rev = "560062048217b27fb028b3db374c76900bea7dcd" }
+x-ibc = { git = "https://github.com/zmanian/celestia-rs", rev = "560062048217b27fb028b3db374c76900bea7dcd" }
+x-icahost = { git = "https://github.com/zmanian/celestia-rs", rev = "560062048217b27fb028b3db374c76900bea7dcd" }
+x-packetforward = { git = "https://github.com/zmanian/celestia-rs", rev = "560062048217b27fb028b3db374c76900bea7dcd" }
+x-slashing = { git = "https://github.com/zmanian/celestia-rs", rev = "560062048217b27fb028b3db374c76900bea7dcd" }
+x-staking = { git = "https://github.com/zmanian/celestia-rs", rev = "560062048217b27fb028b3db374c76900bea7dcd" }
+x-transfer = { git = "https://github.com/zmanian/celestia-rs", rev = "560062048217b27fb028b3db374c76900bea7dcd" }
+x-upgrade = { git = "https://github.com/zmanian/celestia-rs", rev = "560062048217b27fb028b3db374c76900bea7dcd" }
 gaia-app = { path = "crates/gaia-app" }
 gaia-state = { path = "crates/gaia-state" }
 gaia-verify = { path = "crates/gaia-verify" }

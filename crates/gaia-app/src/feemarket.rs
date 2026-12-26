@@ -207,13 +207,7 @@ pub(crate) fn escrow_fee(ctx: &mut Context<'_>, tx: &Tx) -> Result<()> {
     if x_auth::get_account(ctx, &payer)?.is_none() {
         return Err(errors::unknown_address("the fee payer does not exist"));
     }
-    // SendCoinsFromAccountToModule. The shared x/auth does not know this
-    // module account.
-    let collector = x_auth::module_address(FEE_COLLECTOR);
-    if x_auth::get_account(ctx, &collector)?.is_none() {
-        return Err(unsupported("creating the fee market's account"));
-    }
-    x_bank::send_coins(ctx, &payer, &collector, &coins(&fee))
+    x_bank::send_from_account_to_module(ctx, &payer, FEE_COLLECTOR, &coins(&fee))
         .map_err(|e| e.wrap("error escrowing funds"))?;
     // The priority of the transaction, which only matters in the mempool.
     min_gas_price(ctx)?;

@@ -8,14 +8,11 @@ use sdk::{Context, Result};
 use x_staking::store as staking;
 
 use super::{error, records};
-use crate::{distribution, tx, unsupported};
+use crate::distribution;
 
 /// Module accounts must not get rewards. `external` is a word that Go's error
 /// has in one place.
 pub(super) fn check_receiver(address: &[u8], external: &str) -> Result<()> {
-    if tx::is_disputed(address) {
-        return Err(unsupported("a module account that owns tokenized shares"));
-    }
     if x_bank::is_blocked(address) {
         return Err(errors::unauthorized(format!(
             "{} is not allowed to receive {external}funds",

@@ -16,39 +16,6 @@ use crate::router::Router;
 use crate::wasm::{self, Contracts};
 use crate::{feemarket, gov, unsupported};
 
-/// Module accounts that Gaia and the shared modules disagree about: only one
-/// of them stops transfers to these.
-const DISPUTED_ACCOUNTS: [&str; 9] = [
-    "wasm",
-    "feemarket",
-    "feemarket-fee-collector",
-    "tokenfactory",
-    "consumer_rewards_pool",
-    "hyperlane",
-    "warp",
-    "forwarding",
-    "fibre",
-];
-
-/// The disputed account whose address is in `bytes`, if any.
-pub(crate) fn names_disputed_account(bytes: &[u8]) -> Result<Option<&'static str>> {
-    for name in DISPUTED_ACCOUNTS {
-        let address = x_auth::bech32(&x_auth::module_address(name))?;
-        if bytes
-            .windows(address.len())
-            .any(|part| part.eq_ignore_ascii_case(address.as_bytes()))
-        {
-            return Ok(Some(name));
-        }
-    }
-    Ok(None)
-}
-
-pub(crate) fn is_disputed(address: &[u8]) -> bool {
-    let mut names = DISPUTED_ACCOUNTS.iter();
-    names.any(|name| x_auth::module_address(name) == address)
-}
-
 /// The gas that a block's transactions may use.
 #[derive(Debug)]
 pub(crate) struct BlockGas {
@@ -231,11 +198,6 @@ fn prepare(
     let no_gas = |error| (error, 0);
     // getContextForTx, with the infinite meter that a failure below reports.
     x_consensus::get_params(ctx).map_err(no_gas)?;
-    if let Some(name) = names_disputed_account(tx).map_err(no_gas)? {
-        return Err(no_gas(unsupported(&format!(
-            "a transaction that names {name}"
-        ))));
-    }
     let tx = decode(tx).map_err(no_gas)?;
     if tx.gogo_msgs().is_empty() {
         return Err(no_gas(errors::invalid_request(

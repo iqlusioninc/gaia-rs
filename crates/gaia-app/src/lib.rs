@@ -8,6 +8,7 @@
 //! fork. They run with the rules of celestia-app v12, the first version on
 //! upstream cosmos-sdk v0.53, which Gaia v29 uses as well.
 
+mod accounts;
 mod distribution;
 mod feemarket;
 #[cfg(test)]
@@ -276,7 +277,9 @@ fn configure_shared_crates() -> Result<()> {
         valoper: "cosmosvaloper",
         valcons: "cosmosvalcons",
     })
-    .map_err(|_| errors::logic("other address prefixes are in use"))
+    .map_err(|_| errors::logic("other address prefixes are in use"))?;
+    x_auth::set_module_accounts(accounts::MODULE_ACCOUNTS)
+        .map_err(|_| errors::logic("other module accounts are in use"))
 }
 
 /// `StakingKeeper.SetHooks` in Gaia's order.

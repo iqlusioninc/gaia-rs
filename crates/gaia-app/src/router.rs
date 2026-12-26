@@ -43,11 +43,14 @@ routes! {
     bank::v1beta1::MsgMultiSend => multisend::multi_send,
     staking::v1beta1::MsgCreateValidator => validators::create,
     staking::v1beta1::MsgEditValidator => validators::edit,
-    staking::v1beta1::MsgDelegate => x_staking::handle_delegate,
-    staking::v1beta1::MsgBeginRedelegate => x_staking::handle_begin_redelegate,
-    staking::v1beta1::MsgUndelegate => x_staking::handle_undelegate,
+    staking::v1beta1::MsgDelegate =>
+        |ctx, msg| rewards::strictly(ctx, msg, x_staking::handle_delegate),
+    staking::v1beta1::MsgBeginRedelegate =>
+        |ctx, msg| rewards::strictly(ctx, msg, x_staking::handle_begin_redelegate),
+    staking::v1beta1::MsgUndelegate =>
+        |ctx, msg| rewards::strictly(ctx, msg, x_staking::handle_undelegate),
     staking::v1beta1::MsgCancelUnbondingDelegation =>
-        x_staking::handle_cancel_unbonding_delegation,
+        |ctx, msg| rewards::strictly(ctx, msg, x_staking::handle_cancel_unbonding_delegation),
     distribution::v1beta1::MsgSetWithdrawAddress => rewards::set_withdraw_address,
     distribution::v1beta1::MsgWithdrawDelegatorReward =>
         rewards::withdraw_delegator_reward,
