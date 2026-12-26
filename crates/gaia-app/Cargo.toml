@@ -40,6 +40,7 @@ x-authz.workspace = true
 x-bank.workspace = true
 x-consensus.workspace = true
 x-distribution.workspace = true
+x-evidence.workspace = true
 x-feegrant.workspace = true
 x-gov.workspace = true
 x-ibc.workspace = true

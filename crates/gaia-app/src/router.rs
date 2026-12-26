@@ -2,7 +2,7 @@
 
 use celestia_proto::Any;
 use celestia_proto::cosmos::{
-    authz, bank, distribution, feegrant, gov, slashing, staking, upgrade, vesting,
+    authz, bank, distribution, evidence, feegrant, gov, slashing, staking, upgrade, vesting,
 };
 use prost::{Message, Name};
 use sdk::error::sdk as errors;
@@ -14,7 +14,7 @@ use crate::transfer::send as transfer;
 use crate::wasm::{self, Contracts};
 use crate::{
     distribution as rewards, gov as votes, handshake, ibc, ibc_v2, interchain, mint, multisend,
-    params, ratelimit, tokenfactory, unsupported, validators,
+    params, ratelimit, sdk_messages, tokenfactory, unsupported,
 };
 
 pub(crate) fn decode<M: Message + Default>(msg: &Any) -> Result<M> {
@@ -41,8 +41,8 @@ routes! {
     router;
     bank::v1beta1::MsgSend => x_bank::msgs::handle_send,
     bank::v1beta1::MsgMultiSend => multisend::multi_send,
-    staking::v1beta1::MsgCreateValidator => validators::create,
-    staking::v1beta1::MsgEditValidator => validators::edit,
+    staking::v1beta1::MsgCreateValidator => x_staking::handle_create_validator,
+    staking::v1beta1::MsgEditValidator => x_staking::handle_edit_validator,
     staking::v1beta1::MsgDelegate =>
         |ctx, msg| rewards::strictly(ctx, msg, x_staking::handle_delegate),
     staking::v1beta1::MsgBeginRedelegate =>
@@ -58,10 +58,17 @@ routes! {
         rewards::withdraw_validator_commission,
     distribution::v1beta1::MsgFundCommunityPool => x_distribution::handle_fund_community_pool,
     distribution::v1beta1::MsgCommunityPoolSpend => x_distribution::handle_community_pool_spend,
+    distribution::v1beta1::MsgDepositValidatorRewardsPool =>
+        x_distribution::handle_deposit_validator_rewards_pool,
+    evidence::v1beta1::MsgSubmitEvidence => x_evidence::handle_submit_evidence,
     slashing::v1beta1::MsgUnjail => x_slashing::handle_unjail,
     gov::v1::MsgSubmitProposal => |ctx: &mut _, msg: &_| {
         x_gov::msgs::submit_proposal(ctx, router, msg)
     },
+    gov::v1beta1::MsgSubmitProposal => |ctx: &mut _, msg: &_| {
+        sdk_messages::submit_legacy_proposal(ctx, router, msg)
+    },
+    gov::v1::MsgExecLegacyContent => sdk_messages::exec_legacy_content,
     gov::v1::MsgDeposit => x_gov::msgs::deposit,
     gov::v1::MsgCancelProposal => x_gov::msgs::cancel_proposal,
     gov::v1beta1::MsgDeposit => x_gov::msgs::legacy_deposit,
@@ -79,6 +86,7 @@ routes! {
     vesting::v1beta1::MsgCreatePermanentLockedAccount => crate::vesting::create_locked,
     vesting::v1beta1::MsgCreatePeriodicVestingAccount => crate::vesting::create_periodic,
     bank::v1beta1::MsgUpdateParams => x_bank::msgs::handle_update_params,
+    bank::v1beta1::MsgSetSendEnabled => x_bank::msgs::handle_set_send_enabled,
     staking::v1beta1::MsgUpdateParams => x_staking::msgs::handle_update_params,
     slashing::v1beta1::MsgUpdateParams => x_slashing::handle_update_params,
     distribution::v1beta1::MsgUpdateParams => x_distribution::msgs::handle_update_params,
@@ -189,12 +197,27 @@ impl<'a> Router<'a> {
     }
 }
 
+/// Messages that Gaia has handlers for, but this program does not.
+const NOT_ROUTED: [&str; 12] = [
+    "/feemarket.feemarket.v1.MsgParams",
+    "/ibc.applications.interchain_accounts.host.v1.MsgModuleQuerySafe",
+    "/ibc.core.channel.v2.MsgAcknowledgement",
+    "/ibc.core.channel.v2.MsgRecvPacket",
+    "/ibc.core.channel.v2.MsgSendPacket",
+    "/ibc.core.client.v1.MsgDeleteClientCreator",
+    "/ibc.core.client.v1.MsgIBCSoftwareUpgrade",
+    "/ibc.core.client.v2.MsgRegisterCounterparty",
+    "/ibc.core.client.v2.MsgUpdateClientConfig",
+    "/ibc.lightclients.wasm.v1.MsgMigrateContract",
+    "/ibc.lightclients.wasm.v1.MsgRemoveChecksum",
+    "/ibc.lightclients.wasm.v1.MsgStoreCode",
+];
+
 pub(crate) fn has_handler(type_url: &str) -> bool {
-    // Gaia may well know a message that is not routed here.
-    is_routed(type_url) || wasm::is_wasm_message(type_url) || {
+    if NOT_ROUTED.contains(&type_url) {
         unsupported(type_url);
-        false
     }
+    is_routed(type_url) || wasm::is_wasm_message(type_url)
 }
 
 /// `ValidateBasic` of messages that only governance may send, and a check for a
