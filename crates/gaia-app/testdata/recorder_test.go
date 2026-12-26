@@ -1,5 +1,6 @@
 // Runs messages in Gaia and writes down what they do. connections_test.go,
 // moves_test.go, queries_test.go and contract_queries_test.go use it.
+// With GAS_STEPS, it also tries less gas than a message takes.
 package clientcode
 
 import (
@@ -105,6 +106,15 @@ func (r *Recorder) after(name string, msg proto.Message, change func(sdk.Context
 	change(r.ctx)
 	before := r.dump(r.ctx)
 	c := Case{Name: name, Type: kind, Value: value, Events: [][]any{}, Before: kvs(previous, before)}
+	handle := func(ctx sdk.Context) (*sdk.Result, error) {
+		var decoded sdk.Msg
+		require.NoError(r.t, r.app.InterfaceRegistry().UnpackAny(&codectypes.Any{TypeUrl: kind, Value: value}, &decoded), name)
+		return r.app.MsgServiceRouter().Handler(decoded)(ctx, decoded)
+	}
+	only := func(ctx sdk.Context) error {
+		_, err := handle(ctx)
+		return err
+	}
 	cached, write := r.ctx.CacheContext()
 	meter := storetypes.NewInfiniteGasMeter()
 	if c.Limit = r.limit; r.limit > 0 {
@@ -116,17 +126,13 @@ func (r *Recorder) after(name string, msg proto.Message, change func(sdk.Context
 			if caught := recover(); caught != nil {
 				c.Error = []any{"undefined", 111222, fmt.Sprint(caught)}
 				if r.limit > 0 {
-					c.Gas = meter.GasConsumed()
-				}
-				if out, ok := caught.(storetypes.ErrorOutOfGas); ok {
-					c.Error = []any{"sdk", 11, out.Descriptor}
+					l := limited(r.ctx, r.limit, only)
+					c.Error, c.Gas = l.Error, l.Gas
 				}
 			}
 		}()
-		var decoded sdk.Msg
-		require.NoError(r.t, r.app.InterfaceRegistry().UnpackAny(&codectypes.Any{TypeUrl: kind, Value: value}, &decoded), name)
-		res, err := r.app.MsgServiceRouter().Handler(decoded)(cached, decoded)
-		c.Gas = cached.GasMeter().GasConsumed()
+		res, err := handle(cached)
+		c.Gas = meter.GasConsumed()
 		if err != nil {
 			space, code, _ := errorsmod.ABCIInfo(err, true)
 			c.Error = []any{space, code, err.Error()}
@@ -141,6 +147,9 @@ func (r *Recorder) after(name string, msg proto.Message, change func(sdk.Context
 				attributes = append(attributes, []string{a.Key, a.Value})
 			}
 			c.Events = append(c.Events, []any{e.Type, attributes})
+		}
+		if r.limit == 0 {
+			c.Limits = limits(r.ctx, c.Gas, only)
 		}
 		write()
 	}()

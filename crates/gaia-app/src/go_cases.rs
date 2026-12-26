@@ -15,7 +15,7 @@ use serde::Deserialize;
 use crate::SHARED_MODULE_RULES;
 use crate::handshake::tests::{EmittedEvent, take_events};
 use crate::router::Router;
-use crate::wasm::{Contracts, settle_out_of_gas};
+use crate::wasm::{AT_THE_LIMIT, Contracts, settle_out_of_gas};
 
 #[derive(Deserialize)]
 struct Fixtures {
@@ -50,8 +50,18 @@ struct Case {
     /// The gas that the message has, if there is a limit.
     #[serde(default)]
     limit: u64,
+    #[serde(default)]
+    limits: Vec<Limited>,
     /// The answer to queries.
     data: Option<Binary>,
+}
+
+/// How the message fails with less gas than it takes.
+#[derive(Deserialize)]
+struct Limited {
+    limit: u64,
+    error: Option<(String, u32, String)>,
+    gas: u64,
 }
 
 /// Go writes an empty list as `null`.
@@ -106,6 +116,36 @@ fn state(ctx: &mut Context<'_>) -> State {
     all
 }
 
+/// Runs a message like a transaction does, without a limit if it is zero. Also
+/// returns the gas that this takes.
+fn run(
+    ctx: &mut Context<'_>,
+    router: &Router<'_>,
+    message: &Any,
+    limit: u64,
+) -> (sdk::Result<Vec<u8>>, u64) {
+    ctx.gas = match limit {
+        0 => GasMeter::infinite(),
+        limit => GasMeter::new(limit),
+    };
+    let (result, unwound) = unwind::scope(|| match message.type_url.as_str() {
+        "BeginBlock" => crate::ibc::clients::begin_block(ctx).map(|()| vec![]),
+        _ => router.handle(ctx, message).map(|answer| answer.value),
+    });
+    let result = match (unwound, result) {
+        (Some(Unwind::OutOfGas), _) => {
+            let location = settle_out_of_gas(&mut ctx.gas).0;
+            Err(SdkError::new("sdk", 11, location))
+        }
+        (Some(Unwind::Panic(log)), Err(e)) if e.is_panic() && e.log.contains(&log) => Err(e),
+        (Some(Unwind::Panic(log)), _) => Err(SdkError::new("undefined", 111_222, log)),
+        (None, result) => result,
+    };
+    let gas = ctx.gas.consumed();
+    ctx.gas = GasMeter::infinite();
+    (result, gas)
+}
+
 /// Fails if a message has another result here than in Go. They run at a time
 /// in seconds.
 pub(crate) fn repeat(fixtures: &str, seconds: i64) {
@@ -146,25 +186,38 @@ pub(crate) fn repeat(fixtures: &str, seconds: i64) {
             type_url: case.r#type.clone(),
             value: case.value.to_vec(),
         };
-        ctx.gas = match case.limit {
-            0 => GasMeter::infinite(),
-            limit => GasMeter::new(limit),
-        };
-        let (result, unwound) = unwind::scope(|| match message.type_url.as_str() {
-            "BeginBlock" => crate::ibc::clients::begin_block(ctx).map(|()| vec![]),
-            _ => router.handle(ctx, &message).map(|answer| answer.value),
-        });
-        let result = match (unwound, result) {
-            (Some(Unwind::OutOfGas), _) => {
-                let location = settle_out_of_gas(&mut ctx.gas).0;
-                Err(SdkError::new("sdk", 11, location))
+        for limited in &case.limits {
+            let branch = ctx.branch();
+            let depth = ctx.multistore().depth();
+            let (result, gas) = run(ctx, router, &message, limited.limit);
+            while ctx.multistore().depth() > depth {
+                ctx.multistore().discard_branch();
             }
-            (Some(Unwind::Panic(log)), Err(e)) if e.is_panic() && e.log.contains(&log) => Err(e),
-            (Some(Unwind::Panic(log)), _) => Err(SdkError::new("undefined", 111_222, log)),
-            (None, result) => result,
-        };
-        let gas = ctx.gas.consumed();
-        ctx.gas = GasMeter::infinite();
+            ctx.discard(branch);
+            take_events(ctx);
+            let error = result
+                .err()
+                .map(|e| (e.codespace.to_string(), e.code, as_json_has_it(&e.log)));
+            // At the limit, Go has several names for the location. They are only
+            // in the log, which is not part of the results' hash.
+            let expected = limited.error.clone().map(|(codespace, code, log)| {
+                let is_at_the_limit = log == "Wasmer function execution"
+                    || log.contains(" callback out of gas; commitGasLimit: ");
+                let log = if code == 11 && is_at_the_limit {
+                    AT_THE_LIMIT.into()
+                } else {
+                    log
+                };
+                (codespace, code, log)
+            });
+            if (&error, gas) != (&expected, limited.gas) {
+                differences.push(format!(
+                    "{} with {} gas: {error:?} with gas {gas} instead of {:?} with {}",
+                    case.name, limited.limit, limited.error, limited.gas
+                ));
+            }
+        }
+        let (result, gas) = run(ctx, router, &message, case.limit);
         let mut events = take_events(ctx);
         for (_, attributes) in &mut events {
             for (_, value) in attributes {

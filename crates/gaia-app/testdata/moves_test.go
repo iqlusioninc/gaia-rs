@@ -1,6 +1,6 @@
 // Writes moves.json, which a test in src/ibc/recover.rs repeats: what Gaia does
 // with messages that upgrade light clients, or recover one with another, if
-// some of them are in CosmWasm. In a checkout of Gaia v29.2.1, put this file,
+// some of them are in CosmWasm. In a checkout of Gaia v29.2.1, put this file, limits_test.go,
 // recorder_test.go and client_code_test.go into a directory of their own below
 // app/ and run
 //

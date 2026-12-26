@@ -1,6 +1,6 @@
 // Writes contract_grants.json, which src/wasm/authz.rs reads: what Gaia does with
 // grants for storing contracts' code, and with MsgExec that has messages of
-// contracts among others. In a checkout of Gaia v29.2.1, put this file,
+// contracts among others. In a checkout of Gaia v29.2.1, put this file, limits_test.go,
 // recorder_test.go, client_code_test.go and contract_queries_test.go into a
 // directory of their own below app/ and run
 //

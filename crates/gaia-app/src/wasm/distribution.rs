@@ -77,10 +77,18 @@ pub(super) fn answer(ctx: &mut Context<'_>, query: DistributionQuery) -> Result<
             let delegator = parse_delegator(&delegator_address)?;
             let mut total = DecCoins::new();
             let mut all = vec![];
-            for delegation in staking::delegations(ctx, &delegator)? {
-                // Go panics if this fails.
-                let reward = delegation_rewards(ctx, &delegation)
-                    .map_err(|e| unsupported(&format!("rewards of a contract ({})", e.log)))?;
+            // Gas can run out at each one, so they are not read beforehand.
+            let prefix = x_staking::keys::delegations(&delegator);
+            let mut stored = ctx.prefix_iter(x_staking::STORE_KEY, &prefix)?;
+            while let Some((_, delegation)) = stored.next(ctx)? {
+                let delegation = Delegation::decode(&delegation)?;
+                let reward = delegation_rewards(ctx, &delegation).map_err(|e| {
+                    if ctx.gas.first_out_of_gas().is_some() {
+                        return e;
+                    }
+                    // Go panics.
+                    unsupported(&format!("rewards of a contract ({})", e.log))
+                })?;
                 total = total.add(&reward)?;
                 all.push(DelegatorReward {
                     reward: json(&reward),

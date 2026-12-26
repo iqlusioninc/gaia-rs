@@ -1,7 +1,7 @@
 // Writes connections.json, which a test in src/ibc/light_clients.rs repeats:
 // what Gaia does with connections and channels of IBC v1 through light clients
 // in CosmWasm, and through the localhost client. In a checkout of Gaia v29.2.1,
-// put this file, recorder_test.go and client_code_test.go into a directory of their own below app/
+// put this file, limits_test.go, recorder_test.go and client_code_test.go into a directory of their own below app/
 // and run
 //
 //	OUT=<path of connections.json> go test -run Connections ./app/<directory>/

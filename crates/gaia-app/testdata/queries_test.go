@@ -1,6 +1,6 @@
 // Writes queries.json, which a test in src/interchain/queries.rs repeats: how
 // Gaia answers the queries of interchain accounts. In a checkout of Gaia
-// v29.2.1, put this file, recorder_test.go and client_code_test.go into a
+// v29.2.1, put this file, limits_test.go, recorder_test.go and client_code_test.go into a
 // directory of their own below app/ and run
 //
 //	OUT=<path of queries.json> go test -run Queries ./app/<directory>/

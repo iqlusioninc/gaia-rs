@@ -1,6 +1,6 @@
 // Writes callbacks.json, which src/interchain.rs reads: how Gaia calls contracts
 // that control an interchain account back. In a checkout of Gaia v29.2.1, put
-// this file, recorder_test.go, client_code_test.go and contract_queries_test.go
+// this file, limits_test.go, recorder_test.go, client_code_test.go and contract_queries_test.go
 // into a directory of their own below app/ and run
 //
 //	OUT=<path of callbacks.json> go test -run Callbacks ./app/<directory>/

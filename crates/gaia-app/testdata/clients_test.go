@@ -1,6 +1,6 @@
 // Writes clients.json, which a test in src/ibc/upgrade.rs repeats: what Gaia
 // does with messages for light clients of a made-up chain, with real
-// signatures and proofs. In a checkout of Gaia v29.2.1, put this file into a directory of its own below
+// signatures and proofs. In a checkout of Gaia v29.2.1, put this file and limits_test.go into a directory of its own below
 // app/ and run
 //
 //	OUT=<path of clients.json> go test ./app/<directory>/
@@ -60,6 +60,8 @@ type Case struct {
 	Changes []KV    `json:"changes"`
 	// Whether the state goes back to the start afterwards.
 	Reset bool `json:"reset"`
+	// What happens with less gas than it takes
+	Limits []Limited `json:"limits,omitempty"`
 }
 
 const (
@@ -240,6 +242,10 @@ func TestFixtures(t *testing.T) {
 				}
 				c.Events = append(c.Events, []any{e.Type, attributes})
 			}
+			c.Limits = limits(ctx, c.Gas, func(ctx sdk.Context) error {
+				_, err := app.MsgServiceRouter().Handler(decoded)(ctx, decoded)
+				return err
+			})
 			write()
 		}()
 		c.Changes = kvs(before, dump(ctx))

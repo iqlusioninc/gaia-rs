@@ -1,6 +1,6 @@
 // Writes light_client_queries.json, which src/wasm/light_client.rs reads: how
 // Gaia answers the queries of light clients in CosmWasm. In a checkout of Gaia
-// v29.2.1, put this file, recorder_test.go, client_code_test.go and
+// v29.2.1, put this file, limits_test.go, recorder_test.go, client_code_test.go and
 // contract_queries_test.go into a directory of their own below app/ and run
 //
 //	OUT=<path of light_client_queries.json> go test -run LightClients ./app/<directory>/

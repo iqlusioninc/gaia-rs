@@ -1,6 +1,6 @@
 // Writes packets_v2.json, which a test in src/ibc_v2.rs repeats: what Gaia does
 // with packets of IBC v2 to and from a made-up chain. In a checkout of Gaia
-// v29.2.1, put this file into a directory of its own below app/ and run it with
+// v29.2.1, put this file and limits_test.go into a directory of its own below app/ and run it with
 // the version of Go in Gaia's Dockerfile:
 //
 //	OUT=<path of packets_v2.json> GOTOOLCHAIN=go1.26.11 go test ./app/<directory>/
@@ -62,6 +62,8 @@ type Case struct {
 	Before  []KV    `json:"before,omitempty"`
 	Changes []KV    `json:"changes"`
 	Reset   bool    `json:"reset"`
+	// What happens with less gas than it takes
+	Limits []Limited `json:"limits,omitempty"`
 }
 
 var stores = []string{"acc", "bank", "ibc", "transfer", "ratelimit"}
@@ -468,6 +470,8 @@ func TestFixtures(t *testing.T) {
 		change(cached)
 		before := dump(cached)
 		c := Case{Name: name, Type: "/" + proto.MessageName(msg), Value: value, Events: [][]any{}, Before: kvs(base, before), Reset: true}
+		unchanged := cached
+		cached, _ = unchanged.CacheContext()
 		cached = cached.WithGasMeter(storetypes.NewInfiniteGasMeter())
 		func() {
 			defer func() {
@@ -490,6 +494,11 @@ func TestFixtures(t *testing.T) {
 				c.Events = append(c.Events, []any{e.Type, attributes})
 			}
 			c.Changes = kvs(before, dump(cached))
+			c.Limits = limits(unchanged, c.Gas, func(ctx sdk.Context) error {
+				msg := again(app.InterfaceRegistry(), c.Type, value)
+				_, err := app.MsgServiceRouter().Handler(msg)(ctx, msg)
+				return err
+			})
 		}()
 		cases = append(cases, c)
 	}

@@ -1,6 +1,6 @@
 // Writes client_code.json, which src/wasm/light_client/code.rs reads: what Gaia
 // does with messages that create light clients in CosmWasm, or are about their
-// code. In a checkout of Gaia v29.2.1, put this file into a directory of its own
+// code. In a checkout of Gaia v29.2.1, put this file and limits_test.go into a directory of its own
 // below app/ and run
 //
 //	OUT=<path of client_code.json> CONTRACT=<path> go test -run Fixtures ./app/<directory>/
@@ -63,6 +63,8 @@ type Case struct {
 	Reset   bool    `json:"reset"`
 	// The gas that the message has, if there is a limit
 	Limit uint64 `json:"limit,omitempty"`
+	// What happens with less gas than it takes
+	Limits []Limited `json:"limits,omitempty"`
 	// What answers to queries are, only for these.
 	Data []byte `json:"data,omitempty"`
 }
@@ -255,6 +257,8 @@ func TestFixtures(t *testing.T) {
 		change(cached)
 		before := dump(cached)
 		c := Case{Name: name, Type: kind, Value: value, Events: [][]any{}, Before: kvs(base, before), Reset: true}
+		unchanged := cached
+		cached, _ = unchanged.CacheContext()
 		cached = cached.WithGasMeter(storetypes.NewInfiniteGasMeter())
 		func() {
 			defer func() {
@@ -279,6 +283,10 @@ func TestFixtures(t *testing.T) {
 				c.Events = append(c.Events, []any{e.Type, attributes})
 			}
 			c.Changes = kvs(before, dump(cached))
+			c.Limits = limits(unchanged, c.Gas, func(ctx sdk.Context) error {
+				_, err := app.MsgServiceRouter().Handler(decoded)(ctx, decoded)
+				return err
+			})
 		}()
 		cases = append(cases, c)
 	}

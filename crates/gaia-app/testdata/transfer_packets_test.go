@@ -1,6 +1,6 @@
 // Writes transfer_packets.json, which src/transfer/mod.rs reads: what Gaia does
 // with packets for x/transfer whose data is unusual. In a checkout of Gaia
-// v29.2.1, put this file, recorder_test.go and client_code_test.go into a
+// v29.2.1, put this file, limits_test.go, recorder_test.go and client_code_test.go into a
 // directory of their own below app/ and run
 //
 //	OUT=<path of transfer_packets.json> go test -run TransferPackets ./app/<directory>/

@@ -1,6 +1,6 @@
 // Writes client_messages.json, which src/ibc/clients.rs reads: what Gaia does
 // with messages about clients that ibc-go v10 added, and with those for the
-// settings of the fee market. In a checkout of Gaia v29.2.1, put this file into
+// settings of the fee market. In a checkout of Gaia v29.2.1, put this file and limits_test.go into
 // a directory of its own below app/ and run
 //
 //	OUT=<path of client_messages.json> go test ./app/<directory>/
@@ -57,6 +57,8 @@ type Case struct {
 	Before  []KV    `json:"before,omitempty"`
 	Changes []KV    `json:"changes"`
 	Reset   bool    `json:"reset"`
+	// What happens with less gas than it takes
+	Limits []Limited `json:"limits,omitempty"`
 }
 
 var stores = []string{"acc", "bank", "distribution", "staking", "slashing", "ibc", "transfer", "tokenfactory", "liquid", "authz", "feegrant", "gov", "mint", "upgrade", "feemarket"}
@@ -126,6 +128,8 @@ func TestFixtures(t *testing.T) {
 		change(cached)
 		before := dump(cached)
 		c := Case{Name: name, Type: kind, Value: value, Events: [][]any{}, Before: kvs(base, before), Reset: true}
+		unchanged := cached
+		cached, _ = unchanged.CacheContext()
 		cached = cached.WithGasMeter(storetypes.NewInfiniteGasMeter())
 		func() {
 			defer func() {
@@ -158,6 +162,13 @@ func TestFixtures(t *testing.T) {
 				c.Events = append(c.Events, []any{e.Type, attributes})
 			}
 			c.Changes = kvs(before, dump(cached))
+			if msg != nil {
+				c.Limits = limits(unchanged, c.Gas, func(ctx sdk.Context) error {
+					msg := again(app.InterfaceRegistry(), c.Type, value)
+					_, err := app.MsgServiceRouter().Handler(msg)(ctx, msg)
+					return err
+				})
+			}
 		}()
 		cases = append(cases, c)
 	}

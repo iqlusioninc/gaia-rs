@@ -91,6 +91,7 @@ long range of blocks. This decides whether the later stages are worth doing.
    And with packets for this chain's interchain accounts, also ones that cannot be
    read.
    And with transfers that have unusual data or run out of gas on arrival.
+   Most messages that succeed there are also tried with less gas than they take.
    The other listed messages are not checked against mainnet's app hashes yet.
    Nor are x/wasm's messages other than those above, the other messages that
    only governance can send, calls that a grant with a limit on funds allows,

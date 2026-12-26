@@ -1,6 +1,6 @@
 // Writes account_packets.json, which src/interchain/packet_tests.rs reads: what
 // Gaia does with packets for interchain accounts on this chain, above all with
-// ones that cannot be read. In a checkout of Gaia v29.2.1, put this file,
+// ones that cannot be read. In a checkout of Gaia v29.2.1, put this file, limits_test.go,
 // recorder_test.go and client_code_test.go into a directory of their own below
 // app/ and run
 //
