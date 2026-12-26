@@ -28,6 +28,8 @@ use x_ibc::{channel, connection, host as identifiers};
 use x_icahost::host::{metadata_from_version, metadata_json};
 
 use crate::handshake::{self, Proposal};
+use crate::router::Router;
+use crate::transfer::callbacks::AccountPacket;
 use crate::wasm::Contracts;
 use crate::{ibc, params, unsupported, wasm};
 
@@ -206,7 +208,7 @@ pub(crate) fn send(
         ..Packet::default()
     };
     let packet = ibc::send_packet(ctx, contracts, packet)?;
-    check_callback(ctx, &packet)?;
+    with_packet(ctx, &packet, |ctx, packet| packet.send(ctx))?;
     Ok(MsgSendTxResponse {
         sequence: packet.sequence,
     })
@@ -231,28 +233,46 @@ fn encode_data(data: &InterchainAccountPacketData) -> Result<Vec<u8>> {
     .map_err(|failure| failure.error)
 }
 
-/// Stops at a packet whose memo may ask for a contract to be called. The
-/// callbacks middleware reads the channel's version before the memo.
-fn check_callback(ctx: &mut Context<'_>, packet: &Packet) -> Result<()> {
-    channel::get_channel(ctx, &packet.source_port, &packet.source_channel)?;
+/// Does something with a packet as the callbacks middleware has it. That reads
+/// the channel's version first, and ignores a packet without a channel.
+fn with_packet(
+    ctx: &mut Context<'_>,
+    packet: &Packet,
+    then: impl FnOnce(&mut Context<'_>, AccountPacket<'_>) -> Result<()>,
+) -> Result<()> {
     #[derive(Deserialize)]
     struct Data {
         memo: String,
     }
-    let memo = serde_json::from_slice(&packet.data).map(|data: Data| data.memo);
-    // The name may be written with escapes.
-    if memo.is_ok_and(|memo| !memo.contains("src_callback") && !memo.contains('\\')) {
+    let (port, id) = (&packet.source_port, &packet.source_channel);
+    let Some(channel) = channel::get_channel(ctx, port, id)? else {
         return Ok(());
-    }
-    Err(unsupported("a callback from an interchain account"))
+    };
+    let data: Data = serde_json::from_slice(&packet.data)
+        .map_err(|e| unsupported(&format!("the data of an interchain account's packet ({e})")))?;
+    let packet = AccountPacket {
+        packet,
+        memo: &data.memo,
+        owner: port.strip_prefix(PORT_PREFIX).unwrap_or_default(),
+        version: &channel.version,
+    };
+    then(ctx, packet)
 }
 
-/// The controller's `OnAcknowledgementPacket` and `OnTimeoutPacket`, which only
-/// tell a contract that asked for it.
-pub(crate) fn settle_packet(ctx: &mut Context<'_>, packet: &Packet) -> Result<()> {
+/// The controller's `OnAcknowledgementPacket` with an acknowledgement, and
+/// `OnTimeoutPacket` without one. They only tell a contract that asked for it.
+pub(crate) fn settle_packet(
+    ctx: &mut Context<'_>,
+    router: Router<'_>,
+    packet: &Packet,
+    acknowledgement: Option<&[u8]>,
+    relayer: &str,
+) -> Result<()> {
     check_enabled(ctx)?;
     hop_of(ctx, &packet.source_port, &packet.source_channel)?;
-    check_callback(ctx, packet)
+    with_packet(ctx, packet, |ctx, packet| {
+        packet.settle(ctx, router, acknowledgement, relayer)
+    })
 }
 
 fn key(prefix: &str, port: &str, connection: &str) -> Vec<u8> {

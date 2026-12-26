@@ -712,7 +712,7 @@ pub(crate) fn acknowledge(
     let relayer = x_auth::bech32(&relayer)?;
     match module {
         Module::Contracts => router.acknowledge_packet(ctx, &packet, ack, &relayer),
-        Module::Controller => interchain::settle_packet(ctx, &packet),
+        Module::Controller => interchain::settle_packet(ctx, *router, &packet, Some(ack), &relayer),
         Module::Host => Err(interchain::host::sends_nothing()),
         Module::Transfer => {
             transfer::send::acknowledge_packet(ctx, *router, &packet, ack, &relayer)
@@ -988,7 +988,7 @@ fn return_packet(
     let relayer = x_auth::bech32(&relayer)?;
     match module {
         Module::Contracts => router.time_out_packet(ctx, packet, &relayer),
-        Module::Controller => interchain::settle_packet(ctx, packet),
+        Module::Controller => interchain::settle_packet(ctx, *router, packet, None, &relayer),
         Module::Host => Err(interchain::host::sends_nothing()),
         Module::Transfer => transfer::send::time_out_packet(ctx, *router, packet, &relayer),
     }

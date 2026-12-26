@@ -28,7 +28,8 @@ import (
 )
 
 // asker assembles a contract that makes the query that it is executed with, or
-// migrated if the entry point is "migrate", and stores the answer.
+// migrated if the entry point is "migrate", and stores the answer. As
+// "ibc_source_callback" it stores its message instead.
 func asker(entry string) []byte {
 	const i = 0x7f
 	kind := func(parameters int, results int) []byte {
@@ -54,6 +55,11 @@ func asker(entry string) []byte {
 	if entry == "migrate" {
 		kindOfEntry, message = 3, 1
 	}
+	work := []byte{0x20, message, 0x10, 1, 0x10, 0}
+	if entry == "ibc_source_callback" {
+		kindOfEntry, message = 3, 1
+		work = []byte{0x20, message, 0x10, 0}
+	}
 	return join([]byte("\x00asm\x01\x00\x00\x00"),
 		section(1, kind(0, 0), kind(1, 0), kind(1, 1), kind(2, 1), kind(3, 1), kind(2, 0)),
 		section(2, host("db_write", 5), host("query_chain", 2)),
@@ -63,7 +69,7 @@ func asker(entry string) []byte {
 		section(7, append(sized([]byte("memory")), 2, 0), export("interface_version_8", 2), export("deallocate", 3),
 			export("allocate", 4), export("instantiate", 5), export(entry, 6), export("query", 7)),
 		section(10, body(), body(), allocate, body(fine),
-			body(key, []byte{0x20, message, 0x10, 1, 0x10, 0}, fine), body(answer)),
+			body(key, work, fine), body(answer)),
 		section(11, texts.data...))
 }
 
