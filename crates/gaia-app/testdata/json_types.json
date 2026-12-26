@@ -1,0 +1,7107 @@
+{
+ "urls": {
+  "/cosmos.auth.v1beta1.BaseAccount": "cosmos.auth.v1beta1.BaseAccount",
+  "/cosmos.auth.v1beta1.ModuleAccount": "cosmos.auth.v1beta1.ModuleAccount",
+  "/cosmos.auth.v1beta1.ModuleCredential": "cosmos.auth.v1beta1.ModuleCredential",
+  "/cosmos.auth.v1beta1.MsgUpdateParams": "cosmos.auth.v1beta1.MsgUpdateParams",
+  "/cosmos.authz.v1beta1.GenericAuthorization": "cosmos.authz.v1beta1.GenericAuthorization",
+  "/cosmos.authz.v1beta1.MsgExec": "cosmos.authz.v1beta1.MsgExec",
+  "/cosmos.authz.v1beta1.MsgExecResponse": "cosmos.authz.v1beta1.MsgExecResponse",
+  "/cosmos.authz.v1beta1.MsgGrant": "cosmos.authz.v1beta1.MsgGrant",
+  "/cosmos.authz.v1beta1.MsgGrantResponse": "cosmos.authz.v1beta1.MsgGrantResponse",
+  "/cosmos.authz.v1beta1.MsgRevoke": "cosmos.authz.v1beta1.MsgRevoke",
+  "/cosmos.authz.v1beta1.MsgRevokeResponse": "cosmos.authz.v1beta1.MsgRevokeResponse",
+  "/cosmos.bank.v1beta1.MsgMultiSend": "cosmos.bank.v1beta1.MsgMultiSend",
+  "/cosmos.bank.v1beta1.MsgMultiSendResponse": "cosmos.bank.v1beta1.MsgMultiSendResponse",
+  "/cosmos.bank.v1beta1.MsgSend": "cosmos.bank.v1beta1.MsgSend",
+  "/cosmos.bank.v1beta1.MsgSendResponse": "cosmos.bank.v1beta1.MsgSendResponse",
+  "/cosmos.bank.v1beta1.MsgSetSendEnabled": "cosmos.bank.v1beta1.MsgSetSendEnabled",
+  "/cosmos.bank.v1beta1.MsgSetSendEnabledResponse": "cosmos.bank.v1beta1.MsgSetSendEnabledResponse",
+  "/cosmos.bank.v1beta1.MsgUpdateParams": "cosmos.bank.v1beta1.MsgUpdateParams",
+  "/cosmos.bank.v1beta1.MsgUpdateParamsResponse": "cosmos.bank.v1beta1.MsgUpdateParamsResponse",
+  "/cosmos.bank.v1beta1.SendAuthorization": "cosmos.bank.v1beta1.SendAuthorization",
+  "/cosmos.bank.v1beta1.Supply": "cosmos.bank.v1beta1.Supply",
+  "/cosmos.consensus.v1.MsgUpdateParams": "cosmos.consensus.v1.MsgUpdateParams",
+  "/cosmos.consensus.v1.MsgUpdateParamsResponse": "cosmos.consensus.v1.MsgUpdateParamsResponse",
+  "/cosmos.crypto.ed25519.PrivKey": "cosmos.crypto.ed25519.PrivKey",
+  "/cosmos.crypto.ed25519.PubKey": "cosmos.crypto.ed25519.PubKey",
+  "/cosmos.crypto.multisig.LegacyAminoPubKey": "cosmos.crypto.multisig.LegacyAminoPubKey",
+  "/cosmos.crypto.secp256k1.PrivKey": "cosmos.crypto.secp256k1.PrivKey",
+  "/cosmos.crypto.secp256k1.PubKey": "cosmos.crypto.secp256k1.PubKey",
+  "/cosmos.crypto.secp256r1.PubKey": "cosmos.crypto.secp256r1.PubKey",
+  "/cosmos.distribution.v1beta1.CommunityPoolSpendProposal": "cosmos.distribution.v1beta1.CommunityPoolSpendProposal",
+  "/cosmos.distribution.v1beta1.MsgCommunityPoolSpend": "cosmos.distribution.v1beta1.MsgCommunityPoolSpend",
+  "/cosmos.distribution.v1beta1.MsgCommunityPoolSpendResponse": "cosmos.distribution.v1beta1.MsgCommunityPoolSpendResponse",
+  "/cosmos.distribution.v1beta1.MsgDepositValidatorRewardsPool": "cosmos.distribution.v1beta1.MsgDepositValidatorRewardsPool",
+  "/cosmos.distribution.v1beta1.MsgDepositValidatorRewardsPoolResponse": "cosmos.distribution.v1beta1.MsgDepositValidatorRewardsPoolResponse",
+  "/cosmos.distribution.v1beta1.MsgFundCommunityPool": "cosmos.distribution.v1beta1.MsgFundCommunityPool",
+  "/cosmos.distribution.v1beta1.MsgFundCommunityPoolResponse": "cosmos.distribution.v1beta1.MsgFundCommunityPoolResponse",
+  "/cosmos.distribution.v1beta1.MsgSetWithdrawAddress": "cosmos.distribution.v1beta1.MsgSetWithdrawAddress",
+  "/cosmos.distribution.v1beta1.MsgSetWithdrawAddressResponse": "cosmos.distribution.v1beta1.MsgSetWithdrawAddressResponse",
+  "/cosmos.distribution.v1beta1.MsgUpdateParams": "cosmos.distribution.v1beta1.MsgUpdateParams",
+  "/cosmos.distribution.v1beta1.MsgUpdateParamsResponse": "cosmos.distribution.v1beta1.MsgUpdateParamsResponse",
+  "/cosmos.distribution.v1beta1.MsgWithdrawDelegatorReward": "cosmos.distribution.v1beta1.MsgWithdrawDelegatorReward",
+  "/cosmos.distribution.v1beta1.MsgWithdrawDelegatorRewardResponse": "cosmos.distribution.v1beta1.MsgWithdrawDelegatorRewardResponse",
+  "/cosmos.distribution.v1beta1.MsgWithdrawValidatorCommission": "cosmos.distribution.v1beta1.MsgWithdrawValidatorCommission",
+  "/cosmos.distribution.v1beta1.MsgWithdrawValidatorCommissionResponse": "cosmos.distribution.v1beta1.MsgWithdrawValidatorCommissionResponse",
+  "/cosmos.evidence.v1beta1.Equivocation": "cosmos.evidence.v1beta1.Equivocation",
+  "/cosmos.evidence.v1beta1.MsgSubmitEvidence": "cosmos.evidence.v1beta1.MsgSubmitEvidence",
+  "/cosmos.evidence.v1beta1.MsgSubmitEvidenceResponse": "cosmos.evidence.v1beta1.MsgSubmitEvidenceResponse",
+  "/cosmos.feegrant.v1beta1.AllowedMsgAllowance": "cosmos.feegrant.v1beta1.AllowedMsgAllowance",
+  "/cosmos.feegrant.v1beta1.BasicAllowance": "cosmos.feegrant.v1beta1.BasicAllowance",
+  "/cosmos.feegrant.v1beta1.MsgGrantAllowance": "cosmos.feegrant.v1beta1.MsgGrantAllowance",
+  "/cosmos.feegrant.v1beta1.MsgGrantAllowanceResponse": "cosmos.feegrant.v1beta1.MsgGrantAllowanceResponse",
+  "/cosmos.feegrant.v1beta1.MsgPruneAllowances": "cosmos.feegrant.v1beta1.MsgPruneAllowances",
+  "/cosmos.feegrant.v1beta1.MsgPruneAllowancesResponse": "cosmos.feegrant.v1beta1.MsgPruneAllowancesResponse",
+  "/cosmos.feegrant.v1beta1.MsgRevokeAllowance": "cosmos.feegrant.v1beta1.MsgRevokeAllowance",
+  "/cosmos.feegrant.v1beta1.MsgRevokeAllowanceResponse": "cosmos.feegrant.v1beta1.MsgRevokeAllowanceResponse",
+  "/cosmos.feegrant.v1beta1.PeriodicAllowance": "cosmos.feegrant.v1beta1.PeriodicAllowance",
+  "/cosmos.gov.v1.MsgCancelProposal": "cosmos.gov.v1.MsgCancelProposal",
+  "/cosmos.gov.v1.MsgCancelProposalResponse": "cosmos.gov.v1.MsgCancelProposalResponse",
+  "/cosmos.gov.v1.MsgDeposit": "cosmos.gov.v1.MsgDeposit",
+  "/cosmos.gov.v1.MsgDepositResponse": "cosmos.gov.v1.MsgDepositResponse",
+  "/cosmos.gov.v1.MsgExecLegacyContent": "cosmos.gov.v1.MsgExecLegacyContent",
+  "/cosmos.gov.v1.MsgExecLegacyContentResponse": "cosmos.gov.v1.MsgExecLegacyContentResponse",
+  "/cosmos.gov.v1.MsgSubmitProposal": "cosmos.gov.v1.MsgSubmitProposal",
+  "/cosmos.gov.v1.MsgSubmitProposalResponse": "cosmos.gov.v1.MsgSubmitProposalResponse",
+  "/cosmos.gov.v1.MsgUpdateParams": "cosmos.gov.v1.MsgUpdateParams",
+  "/cosmos.gov.v1.MsgUpdateParamsResponse": "cosmos.gov.v1.MsgUpdateParamsResponse",
+  "/cosmos.gov.v1.MsgVote": "cosmos.gov.v1.MsgVote",
+  "/cosmos.gov.v1.MsgVoteResponse": "cosmos.gov.v1.MsgVoteResponse",
+  "/cosmos.gov.v1.MsgVoteWeighted": "cosmos.gov.v1.MsgVoteWeighted",
+  "/cosmos.gov.v1.MsgVoteWeightedResponse": "cosmos.gov.v1.MsgVoteWeightedResponse",
+  "/cosmos.gov.v1beta1.MsgDeposit": "cosmos.gov.v1beta1.MsgDeposit",
+  "/cosmos.gov.v1beta1.MsgDepositResponse": "cosmos.gov.v1beta1.MsgDepositResponse",
+  "/cosmos.gov.v1beta1.MsgSubmitProposal": "cosmos.gov.v1beta1.MsgSubmitProposal",
+  "/cosmos.gov.v1beta1.MsgSubmitProposalResponse": "cosmos.gov.v1beta1.MsgSubmitProposalResponse",
+  "/cosmos.gov.v1beta1.MsgVote": "cosmos.gov.v1beta1.MsgVote",
+  "/cosmos.gov.v1beta1.MsgVoteResponse": "cosmos.gov.v1beta1.MsgVoteResponse",
+  "/cosmos.gov.v1beta1.MsgVoteWeighted": "cosmos.gov.v1beta1.MsgVoteWeighted",
+  "/cosmos.gov.v1beta1.MsgVoteWeightedResponse": "cosmos.gov.v1beta1.MsgVoteWeightedResponse",
+  "/cosmos.gov.v1beta1.TextProposal": "cosmos.gov.v1beta1.TextProposal",
+  "/cosmos.mint.v1beta1.MsgUpdateParams": "cosmos.mint.v1beta1.MsgUpdateParams",
+  "/cosmos.mint.v1beta1.MsgUpdateParamsResponse": "cosmos.mint.v1beta1.MsgUpdateParamsResponse",
+  "/cosmos.params.v1beta1.ParameterChangeProposal": "cosmos.params.v1beta1.ParameterChangeProposal",
+  "/cosmos.slashing.v1beta1.MsgUnjail": "cosmos.slashing.v1beta1.MsgUnjail",
+  "/cosmos.slashing.v1beta1.MsgUnjailResponse": "cosmos.slashing.v1beta1.MsgUnjailResponse",
+  "/cosmos.slashing.v1beta1.MsgUpdateParams": "cosmos.slashing.v1beta1.MsgUpdateParams",
+  "/cosmos.slashing.v1beta1.MsgUpdateParamsResponse": "cosmos.slashing.v1beta1.MsgUpdateParamsResponse",
+  "/cosmos.staking.v1beta1.MsgBeginRedelegate": "cosmos.staking.v1beta1.MsgBeginRedelegate",
+  "/cosmos.staking.v1beta1.MsgBeginRedelegateResponse": "cosmos.staking.v1beta1.MsgBeginRedelegateResponse",
+  "/cosmos.staking.v1beta1.MsgCancelUnbondingDelegation": "cosmos.staking.v1beta1.MsgCancelUnbondingDelegation",
+  "/cosmos.staking.v1beta1.MsgCancelUnbondingDelegationResponse": "cosmos.staking.v1beta1.MsgCancelUnbondingDelegationResponse",
+  "/cosmos.staking.v1beta1.MsgCreateValidator": "cosmos.staking.v1beta1.MsgCreateValidator",
+  "/cosmos.staking.v1beta1.MsgCreateValidatorResponse": "cosmos.staking.v1beta1.MsgCreateValidatorResponse",
+  "/cosmos.staking.v1beta1.MsgDelegate": "cosmos.staking.v1beta1.MsgDelegate",
+  "/cosmos.staking.v1beta1.MsgDelegateResponse": "cosmos.staking.v1beta1.MsgDelegateResponse",
+  "/cosmos.staking.v1beta1.MsgEditValidator": "cosmos.staking.v1beta1.MsgEditValidator",
+  "/cosmos.staking.v1beta1.MsgEditValidatorResponse": "cosmos.staking.v1beta1.MsgEditValidatorResponse",
+  "/cosmos.staking.v1beta1.MsgUndelegate": "cosmos.staking.v1beta1.MsgUndelegate",
+  "/cosmos.staking.v1beta1.MsgUndelegateResponse": "cosmos.staking.v1beta1.MsgUndelegateResponse",
+  "/cosmos.staking.v1beta1.MsgUpdateParams": "cosmos.staking.v1beta1.MsgUpdateParams",
+  "/cosmos.staking.v1beta1.MsgUpdateParamsResponse": "cosmos.staking.v1beta1.MsgUpdateParamsResponse",
+  "/cosmos.staking.v1beta1.StakeAuthorization": "cosmos.staking.v1beta1.StakeAuthorization",
+  "/cosmos.tx.v1beta1.Tx": "cosmos.tx.v1beta1.Tx",
+  "/cosmos.upgrade.v1beta1.CancelSoftwareUpgradeProposal": "cosmos.upgrade.v1beta1.CancelSoftwareUpgradeProposal",
+  "/cosmos.upgrade.v1beta1.MsgCancelUpgrade": "cosmos.upgrade.v1beta1.MsgCancelUpgrade",
+  "/cosmos.upgrade.v1beta1.MsgCancelUpgradeResponse": "cosmos.upgrade.v1beta1.MsgCancelUpgradeResponse",
+  "/cosmos.upgrade.v1beta1.MsgSoftwareUpgrade": "cosmos.upgrade.v1beta1.MsgSoftwareUpgrade",
+  "/cosmos.upgrade.v1beta1.MsgSoftwareUpgradeResponse": "cosmos.upgrade.v1beta1.MsgSoftwareUpgradeResponse",
+  "/cosmos.upgrade.v1beta1.SoftwareUpgradeProposal": "cosmos.upgrade.v1beta1.SoftwareUpgradeProposal",
+  "/cosmos.vesting.v1beta1.BaseVestingAccount": "cosmos.vesting.v1beta1.BaseVestingAccount",
+  "/cosmos.vesting.v1beta1.ContinuousVestingAccount": "cosmos.vesting.v1beta1.ContinuousVestingAccount",
+  "/cosmos.vesting.v1beta1.DelayedVestingAccount": "cosmos.vesting.v1beta1.DelayedVestingAccount",
+  "/cosmos.vesting.v1beta1.MsgCreatePeriodicVestingAccount": "cosmos.vesting.v1beta1.MsgCreatePeriodicVestingAccount",
+  "/cosmos.vesting.v1beta1.MsgCreatePeriodicVestingAccountResponse": "cosmos.vesting.v1beta1.MsgCreatePeriodicVestingAccountResponse",
+  "/cosmos.vesting.v1beta1.MsgCreatePermanentLockedAccount": "cosmos.vesting.v1beta1.MsgCreatePermanentLockedAccount",
+  "/cosmos.vesting.v1beta1.MsgCreatePermanentLockedAccountResponse": "cosmos.vesting.v1beta1.MsgCreatePermanentLockedAccountResponse",
+  "/cosmos.vesting.v1beta1.MsgCreateVestingAccount": "cosmos.vesting.v1beta1.MsgCreateVestingAccount",
+  "/cosmos.vesting.v1beta1.MsgCreateVestingAccountResponse": "cosmos.vesting.v1beta1.MsgCreateVestingAccountResponse",
+  "/cosmos.vesting.v1beta1.PeriodicVestingAccount": "cosmos.vesting.v1beta1.PeriodicVestingAccount",
+  "/cosmos.vesting.v1beta1.PermanentLockedAccount": "cosmos.vesting.v1beta1.PermanentLockedAccount",
+  "/cosmwasm.wasm.v1.AcceptedMessageKeysFilter": "cosmwasm.wasm.v1.AcceptedMessageKeysFilter",
+  "/cosmwasm.wasm.v1.AcceptedMessagesFilter": "cosmwasm.wasm.v1.AcceptedMessagesFilter",
+  "/cosmwasm.wasm.v1.AllowAllMessagesFilter": "cosmwasm.wasm.v1.AllowAllMessagesFilter",
+  "/cosmwasm.wasm.v1.ClearAdminProposal": "cosmwasm.wasm.v1.ClearAdminProposal",
+  "/cosmwasm.wasm.v1.CombinedLimit": "cosmwasm.wasm.v1.CombinedLimit",
+  "/cosmwasm.wasm.v1.ContractExecutionAuthorization": "cosmwasm.wasm.v1.ContractExecutionAuthorization",
+  "/cosmwasm.wasm.v1.ContractMigrationAuthorization": "cosmwasm.wasm.v1.ContractMigrationAuthorization",
+  "/cosmwasm.wasm.v1.ExecuteContractProposal": "cosmwasm.wasm.v1.ExecuteContractProposal",
+  "/cosmwasm.wasm.v1.InstantiateContract2Proposal": "cosmwasm.wasm.v1.InstantiateContract2Proposal",
+  "/cosmwasm.wasm.v1.InstantiateContractProposal": "cosmwasm.wasm.v1.InstantiateContractProposal",
+  "/cosmwasm.wasm.v1.MaxCallsLimit": "cosmwasm.wasm.v1.MaxCallsLimit",
+  "/cosmwasm.wasm.v1.MaxFundsLimit": "cosmwasm.wasm.v1.MaxFundsLimit",
+  "/cosmwasm.wasm.v1.MigrateContractProposal": "cosmwasm.wasm.v1.MigrateContractProposal",
+  "/cosmwasm.wasm.v1.MsgAddCodeUploadParamsAddresses": "cosmwasm.wasm.v1.MsgAddCodeUploadParamsAddresses",
+  "/cosmwasm.wasm.v1.MsgAddCodeUploadParamsAddressesResponse": "cosmwasm.wasm.v1.MsgAddCodeUploadParamsAddressesResponse",
+  "/cosmwasm.wasm.v1.MsgClearAdmin": "cosmwasm.wasm.v1.MsgClearAdmin",
+  "/cosmwasm.wasm.v1.MsgClearAdminResponse": "cosmwasm.wasm.v1.MsgClearAdminResponse",
+  "/cosmwasm.wasm.v1.MsgExecuteContract": "cosmwasm.wasm.v1.MsgExecuteContract",
+  "/cosmwasm.wasm.v1.MsgExecuteContractResponse": "cosmwasm.wasm.v1.MsgExecuteContractResponse",
+  "/cosmwasm.wasm.v1.MsgIBCCloseChannel": "cosmwasm.wasm.v1.MsgIBCCloseChannel",
+  "/cosmwasm.wasm.v1.MsgIBCSend": "cosmwasm.wasm.v1.MsgIBCSend",
+  "/cosmwasm.wasm.v1.MsgInstantiateContract": "cosmwasm.wasm.v1.MsgInstantiateContract",
+  "/cosmwasm.wasm.v1.MsgInstantiateContract2": "cosmwasm.wasm.v1.MsgInstantiateContract2",
+  "/cosmwasm.wasm.v1.MsgInstantiateContract2Response": "cosmwasm.wasm.v1.MsgInstantiateContract2Response",
+  "/cosmwasm.wasm.v1.MsgInstantiateContractResponse": "cosmwasm.wasm.v1.MsgInstantiateContractResponse",
+  "/cosmwasm.wasm.v1.MsgMigrateContract": "cosmwasm.wasm.v1.MsgMigrateContract",
+  "/cosmwasm.wasm.v1.MsgMigrateContractResponse": "cosmwasm.wasm.v1.MsgMigrateContractResponse",
+  "/cosmwasm.wasm.v1.MsgPinCodes": "cosmwasm.wasm.v1.MsgPinCodes",
+  "/cosmwasm.wasm.v1.MsgPinCodesResponse": "cosmwasm.wasm.v1.MsgPinCodesResponse",
+  "/cosmwasm.wasm.v1.MsgRemoveCodeUploadParamsAddresses": "cosmwasm.wasm.v1.MsgRemoveCodeUploadParamsAddresses",
+  "/cosmwasm.wasm.v1.MsgRemoveCodeUploadParamsAddressesResponse": "cosmwasm.wasm.v1.MsgRemoveCodeUploadParamsAddressesResponse",
+  "/cosmwasm.wasm.v1.MsgStoreAndInstantiateContract": "cosmwasm.wasm.v1.MsgStoreAndInstantiateContract",
+  "/cosmwasm.wasm.v1.MsgStoreAndInstantiateContractResponse": "cosmwasm.wasm.v1.MsgStoreAndInstantiateContractResponse",
+  "/cosmwasm.wasm.v1.MsgStoreAndMigrateContract": "cosmwasm.wasm.v1.MsgStoreAndMigrateContract",
+  "/cosmwasm.wasm.v1.MsgStoreAndMigrateContractResponse": "cosmwasm.wasm.v1.MsgStoreAndMigrateContractResponse",
+  "/cosmwasm.wasm.v1.MsgStoreCode": "cosmwasm.wasm.v1.MsgStoreCode",
+  "/cosmwasm.wasm.v1.MsgStoreCodeResponse": "cosmwasm.wasm.v1.MsgStoreCodeResponse",
+  "/cosmwasm.wasm.v1.MsgSudoContract": "cosmwasm.wasm.v1.MsgSudoContract",
+  "/cosmwasm.wasm.v1.MsgSudoContractResponse": "cosmwasm.wasm.v1.MsgSudoContractResponse",
+  "/cosmwasm.wasm.v1.MsgUnpinCodes": "cosmwasm.wasm.v1.MsgUnpinCodes",
+  "/cosmwasm.wasm.v1.MsgUnpinCodesResponse": "cosmwasm.wasm.v1.MsgUnpinCodesResponse",
+  "/cosmwasm.wasm.v1.MsgUpdateAdmin": "cosmwasm.wasm.v1.MsgUpdateAdmin",
+  "/cosmwasm.wasm.v1.MsgUpdateAdminResponse": "cosmwasm.wasm.v1.MsgUpdateAdminResponse",
+  "/cosmwasm.wasm.v1.MsgUpdateContractLabel": "cosmwasm.wasm.v1.MsgUpdateContractLabel",
+  "/cosmwasm.wasm.v1.MsgUpdateContractLabelResponse": "cosmwasm.wasm.v1.MsgUpdateContractLabelResponse",
+  "/cosmwasm.wasm.v1.MsgUpdateInstantiateConfig": "cosmwasm.wasm.v1.MsgUpdateInstantiateConfig",
+  "/cosmwasm.wasm.v1.MsgUpdateInstantiateConfigResponse": "cosmwasm.wasm.v1.MsgUpdateInstantiateConfigResponse",
+  "/cosmwasm.wasm.v1.MsgUpdateParams": "cosmwasm.wasm.v1.MsgUpdateParams",
+  "/cosmwasm.wasm.v1.MsgUpdateParamsResponse": "cosmwasm.wasm.v1.MsgUpdateParamsResponse",
+  "/cosmwasm.wasm.v1.PinCodesProposal": "cosmwasm.wasm.v1.PinCodesProposal",
+  "/cosmwasm.wasm.v1.StoreAndInstantiateContractProposal": "cosmwasm.wasm.v1.StoreAndInstantiateContractProposal",
+  "/cosmwasm.wasm.v1.StoreCodeAuthorization": "cosmwasm.wasm.v1.StoreCodeAuthorization",
+  "/cosmwasm.wasm.v1.StoreCodeProposal": "cosmwasm.wasm.v1.StoreCodeProposal",
+  "/cosmwasm.wasm.v1.SudoContractProposal": "cosmwasm.wasm.v1.SudoContractProposal",
+  "/cosmwasm.wasm.v1.UnpinCodesProposal": "cosmwasm.wasm.v1.UnpinCodesProposal",
+  "/cosmwasm.wasm.v1.UpdateAdminProposal": "cosmwasm.wasm.v1.UpdateAdminProposal",
+  "/cosmwasm.wasm.v1.UpdateInstantiateConfigProposal": "cosmwasm.wasm.v1.UpdateInstantiateConfigProposal",
+  "/feemarket.feemarket.v1.MsgParams": "feemarket.feemarket.v1.MsgParams",
+  "/feemarket.feemarket.v1.MsgParamsResponse": "feemarket.feemarket.v1.MsgParamsResponse",
+  "/gaia.liquid.v1beta1.MsgDisableTokenizeShares": "gaia.liquid.v1beta1.MsgDisableTokenizeShares",
+  "/gaia.liquid.v1beta1.MsgDisableTokenizeSharesResponse": "gaia.liquid.v1beta1.MsgDisableTokenizeSharesResponse",
+  "/gaia.liquid.v1beta1.MsgEnableTokenizeShares": "gaia.liquid.v1beta1.MsgEnableTokenizeShares",
+  "/gaia.liquid.v1beta1.MsgEnableTokenizeSharesResponse": "gaia.liquid.v1beta1.MsgEnableTokenizeSharesResponse",
+  "/gaia.liquid.v1beta1.MsgRedeemTokensForShares": "gaia.liquid.v1beta1.MsgRedeemTokensForShares",
+  "/gaia.liquid.v1beta1.MsgRedeemTokensForSharesResponse": "gaia.liquid.v1beta1.MsgRedeemTokensForSharesResponse",
+  "/gaia.liquid.v1beta1.MsgTokenizeShares": "gaia.liquid.v1beta1.MsgTokenizeShares",
+  "/gaia.liquid.v1beta1.MsgTokenizeSharesResponse": "gaia.liquid.v1beta1.MsgTokenizeSharesResponse",
+  "/gaia.liquid.v1beta1.MsgTransferTokenizeShareRecord": "gaia.liquid.v1beta1.MsgTransferTokenizeShareRecord",
+  "/gaia.liquid.v1beta1.MsgTransferTokenizeShareRecordResponse": "gaia.liquid.v1beta1.MsgTransferTokenizeShareRecordResponse",
+  "/gaia.liquid.v1beta1.MsgUpdateParams": "gaia.liquid.v1beta1.MsgUpdateParams",
+  "/gaia.liquid.v1beta1.MsgUpdateParamsResponse": "gaia.liquid.v1beta1.MsgUpdateParamsResponse",
+  "/gaia.liquid.v1beta1.MsgWithdrawAllTokenizeShareRecordReward": "gaia.liquid.v1beta1.MsgWithdrawAllTokenizeShareRecordReward",
+  "/gaia.liquid.v1beta1.MsgWithdrawAllTokenizeShareRecordRewardResponse": "gaia.liquid.v1beta1.MsgWithdrawAllTokenizeShareRecordRewardResponse",
+  "/gaia.liquid.v1beta1.MsgWithdrawTokenizeShareRecordReward": "gaia.liquid.v1beta1.MsgWithdrawTokenizeShareRecordReward",
+  "/gaia.liquid.v1beta1.MsgWithdrawTokenizeShareRecordRewardResponse": "gaia.liquid.v1beta1.MsgWithdrawTokenizeShareRecordRewardResponse",
+  "/gaia.metaprotocols.ExtensionData": "gaia.metaprotocols.ExtensionData",
+  "/ibc.applications.interchain_accounts.controller.v1.MsgRegisterInterchainAccount": "ibc.applications.interchain_accounts.controller.v1.MsgRegisterInterchainAccount",
+  "/ibc.applications.interchain_accounts.controller.v1.MsgRegisterInterchainAccountResponse": "ibc.applications.interchain_accounts.controller.v1.MsgRegisterInterchainAccountResponse",
+  "/ibc.applications.interchain_accounts.controller.v1.MsgSendTx": "ibc.applications.interchain_accounts.controller.v1.MsgSendTx",
+  "/ibc.applications.interchain_accounts.controller.v1.MsgSendTxResponse": "ibc.applications.interchain_accounts.controller.v1.MsgSendTxResponse",
+  "/ibc.applications.interchain_accounts.controller.v1.MsgUpdateParams": "ibc.applications.interchain_accounts.controller.v1.MsgUpdateParams",
+  "/ibc.applications.interchain_accounts.controller.v1.MsgUpdateParamsResponse": "ibc.applications.interchain_accounts.controller.v1.MsgUpdateParamsResponse",
+  "/ibc.applications.interchain_accounts.host.v1.MsgModuleQuerySafe": "ibc.applications.interchain_accounts.host.v1.MsgModuleQuerySafe",
+  "/ibc.applications.interchain_accounts.host.v1.MsgModuleQuerySafeResponse": "ibc.applications.interchain_accounts.host.v1.MsgModuleQuerySafeResponse",
+  "/ibc.applications.interchain_accounts.host.v1.MsgUpdateParams": "ibc.applications.interchain_accounts.host.v1.MsgUpdateParams",
+  "/ibc.applications.interchain_accounts.host.v1.MsgUpdateParamsResponse": "ibc.applications.interchain_accounts.host.v1.MsgUpdateParamsResponse",
+  "/ibc.applications.interchain_accounts.v1.InterchainAccount": "ibc.applications.interchain_accounts.v1.InterchainAccount",
+  "/ibc.applications.transfer.v1.MsgTransfer": "ibc.applications.transfer.v1.MsgTransfer",
+  "/ibc.applications.transfer.v1.MsgTransferResponse": "ibc.applications.transfer.v1.MsgTransferResponse",
+  "/ibc.applications.transfer.v1.MsgUpdateParams": "ibc.applications.transfer.v1.MsgUpdateParams",
+  "/ibc.applications.transfer.v1.MsgUpdateParamsResponse": "ibc.applications.transfer.v1.MsgUpdateParamsResponse",
+  "/ibc.applications.transfer.v1.TransferAuthorization": "ibc.applications.transfer.v1.TransferAuthorization",
+  "/ibc.core.channel.v1.MsgAcknowledgement": "ibc.core.channel.v1.MsgAcknowledgement",
+  "/ibc.core.channel.v1.MsgAcknowledgementResponse": "ibc.core.channel.v1.MsgAcknowledgementResponse",
+  "/ibc.core.channel.v1.MsgChannelCloseConfirm": "ibc.core.channel.v1.MsgChannelCloseConfirm",
+  "/ibc.core.channel.v1.MsgChannelCloseConfirmResponse": "ibc.core.channel.v1.MsgChannelCloseConfirmResponse",
+  "/ibc.core.channel.v1.MsgChannelCloseInit": "ibc.core.channel.v1.MsgChannelCloseInit",
+  "/ibc.core.channel.v1.MsgChannelCloseInitResponse": "ibc.core.channel.v1.MsgChannelCloseInitResponse",
+  "/ibc.core.channel.v1.MsgChannelOpenAck": "ibc.core.channel.v1.MsgChannelOpenAck",
+  "/ibc.core.channel.v1.MsgChannelOpenAckResponse": "ibc.core.channel.v1.MsgChannelOpenAckResponse",
+  "/ibc.core.channel.v1.MsgChannelOpenConfirm": "ibc.core.channel.v1.MsgChannelOpenConfirm",
+  "/ibc.core.channel.v1.MsgChannelOpenConfirmResponse": "ibc.core.channel.v1.MsgChannelOpenConfirmResponse",
+  "/ibc.core.channel.v1.MsgChannelOpenInit": "ibc.core.channel.v1.MsgChannelOpenInit",
+  "/ibc.core.channel.v1.MsgChannelOpenInitResponse": "ibc.core.channel.v1.MsgChannelOpenInitResponse",
+  "/ibc.core.channel.v1.MsgChannelOpenTry": "ibc.core.channel.v1.MsgChannelOpenTry",
+  "/ibc.core.channel.v1.MsgChannelOpenTryResponse": "ibc.core.channel.v1.MsgChannelOpenTryResponse",
+  "/ibc.core.channel.v1.MsgRecvPacket": "ibc.core.channel.v1.MsgRecvPacket",
+  "/ibc.core.channel.v1.MsgRecvPacketResponse": "ibc.core.channel.v1.MsgRecvPacketResponse",
+  "/ibc.core.channel.v1.MsgTimeout": "ibc.core.channel.v1.MsgTimeout",
+  "/ibc.core.channel.v1.MsgTimeoutOnClose": "ibc.core.channel.v1.MsgTimeoutOnClose",
+  "/ibc.core.channel.v1.MsgTimeoutOnCloseResponse": "ibc.core.channel.v1.MsgTimeoutOnCloseResponse",
+  "/ibc.core.channel.v1.MsgTimeoutResponse": "ibc.core.channel.v1.MsgTimeoutResponse",
+  "/ibc.core.channel.v1.Packet": "ibc.core.channel.v1.Packet",
+  "/ibc.core.channel.v2.MsgAcknowledgement": "ibc.core.channel.v2.MsgAcknowledgement",
+  "/ibc.core.channel.v2.MsgAcknowledgementResponse": "ibc.core.channel.v2.MsgAcknowledgementResponse",
+  "/ibc.core.channel.v2.MsgRecvPacket": "ibc.core.channel.v2.MsgRecvPacket",
+  "/ibc.core.channel.v2.MsgRecvPacketResponse": "ibc.core.channel.v2.MsgRecvPacketResponse",
+  "/ibc.core.channel.v2.MsgSendPacket": "ibc.core.channel.v2.MsgSendPacket",
+  "/ibc.core.channel.v2.MsgSendPacketResponse": "ibc.core.channel.v2.MsgSendPacketResponse",
+  "/ibc.core.channel.v2.MsgTimeout": "ibc.core.channel.v2.MsgTimeout",
+  "/ibc.core.channel.v2.MsgTimeoutResponse": "ibc.core.channel.v2.MsgTimeoutResponse",
+  "/ibc.core.client.v1.ClientUpdateProposal": "ibc.core.client.v1.ClientUpdateProposal",
+  "/ibc.core.client.v1.Height": "ibc.core.client.v1.Height",
+  "/ibc.core.client.v1.MsgCreateClient": "ibc.core.client.v1.MsgCreateClient",
+  "/ibc.core.client.v1.MsgCreateClientResponse": "ibc.core.client.v1.MsgCreateClientResponse",
+  "/ibc.core.client.v1.MsgDeleteClientCreator": "ibc.core.client.v1.MsgDeleteClientCreator",
+  "/ibc.core.client.v1.MsgDeleteClientCreatorResponse": "ibc.core.client.v1.MsgDeleteClientCreatorResponse",
+  "/ibc.core.client.v1.MsgIBCSoftwareUpgrade": "ibc.core.client.v1.MsgIBCSoftwareUpgrade",
+  "/ibc.core.client.v1.MsgIBCSoftwareUpgradeResponse": "ibc.core.client.v1.MsgIBCSoftwareUpgradeResponse",
+  "/ibc.core.client.v1.MsgRecoverClient": "ibc.core.client.v1.MsgRecoverClient",
+  "/ibc.core.client.v1.MsgRecoverClientResponse": "ibc.core.client.v1.MsgRecoverClientResponse",
+  "/ibc.core.client.v1.MsgSubmitMisbehaviour": "ibc.core.client.v1.MsgSubmitMisbehaviour",
+  "/ibc.core.client.v1.MsgSubmitMisbehaviourResponse": "ibc.core.client.v1.MsgSubmitMisbehaviourResponse",
+  "/ibc.core.client.v1.MsgUpdateClient": "ibc.core.client.v1.MsgUpdateClient",
+  "/ibc.core.client.v1.MsgUpdateClientResponse": "ibc.core.client.v1.MsgUpdateClientResponse",
+  "/ibc.core.client.v1.MsgUpdateParams": "ibc.core.client.v1.MsgUpdateParams",
+  "/ibc.core.client.v1.MsgUpdateParamsResponse": "ibc.core.client.v1.MsgUpdateParamsResponse",
+  "/ibc.core.client.v1.MsgUpgradeClient": "ibc.core.client.v1.MsgUpgradeClient",
+  "/ibc.core.client.v1.MsgUpgradeClientResponse": "ibc.core.client.v1.MsgUpgradeClientResponse",
+  "/ibc.core.client.v1.UpgradeProposal": "ibc.core.client.v1.UpgradeProposal",
+  "/ibc.core.client.v2.MsgRegisterCounterparty": "ibc.core.client.v2.MsgRegisterCounterparty",
+  "/ibc.core.client.v2.MsgRegisterCounterpartyResponse": "ibc.core.client.v2.MsgRegisterCounterpartyResponse",
+  "/ibc.core.client.v2.MsgUpdateClientConfig": "ibc.core.client.v2.MsgUpdateClientConfig",
+  "/ibc.core.client.v2.MsgUpdateClientConfigResponse": "ibc.core.client.v2.MsgUpdateClientConfigResponse",
+  "/ibc.core.commitment.v1.MerklePrefix": "ibc.core.commitment.v1.MerklePrefix",
+  "/ibc.core.commitment.v1.MerkleRoot": "ibc.core.commitment.v1.MerkleRoot",
+  "/ibc.core.commitment.v2.MerklePath": "ibc.core.commitment.v2.MerklePath",
+  "/ibc.core.connection.v1.MsgConnectionOpenAck": "ibc.core.connection.v1.MsgConnectionOpenAck",
+  "/ibc.core.connection.v1.MsgConnectionOpenAckResponse": "ibc.core.connection.v1.MsgConnectionOpenAckResponse",
+  "/ibc.core.connection.v1.MsgConnectionOpenConfirm": "ibc.core.connection.v1.MsgConnectionOpenConfirm",
+  "/ibc.core.connection.v1.MsgConnectionOpenConfirmResponse": "ibc.core.connection.v1.MsgConnectionOpenConfirmResponse",
+  "/ibc.core.connection.v1.MsgConnectionOpenInit": "ibc.core.connection.v1.MsgConnectionOpenInit",
+  "/ibc.core.connection.v1.MsgConnectionOpenInitResponse": "ibc.core.connection.v1.MsgConnectionOpenInitResponse",
+  "/ibc.core.connection.v1.MsgConnectionOpenTry": "ibc.core.connection.v1.MsgConnectionOpenTry",
+  "/ibc.core.connection.v1.MsgConnectionOpenTryResponse": "ibc.core.connection.v1.MsgConnectionOpenTryResponse",
+  "/ibc.core.connection.v1.MsgUpdateParams": "ibc.core.connection.v1.MsgUpdateParams",
+  "/ibc.core.connection.v1.MsgUpdateParamsResponse": "ibc.core.connection.v1.MsgUpdateParamsResponse",
+  "/ibc.lightclients.tendermint.v1.ClientState": "ibc.lightclients.tendermint.v1.ClientState",
+  "/ibc.lightclients.tendermint.v1.ConsensusState": "ibc.lightclients.tendermint.v1.ConsensusState",
+  "/ibc.lightclients.tendermint.v1.Header": "ibc.lightclients.tendermint.v1.Header",
+  "/ibc.lightclients.tendermint.v1.Misbehaviour": "ibc.lightclients.tendermint.v1.Misbehaviour",
+  "/ibc.lightclients.wasm.v1.ClientMessage": "ibc.lightclients.wasm.v1.ClientMessage",
+  "/ibc.lightclients.wasm.v1.ClientState": "ibc.lightclients.wasm.v1.ClientState",
+  "/ibc.lightclients.wasm.v1.ConsensusState": "ibc.lightclients.wasm.v1.ConsensusState",
+  "/ibc.lightclients.wasm.v1.MsgMigrateContract": "ibc.lightclients.wasm.v1.MsgMigrateContract",
+  "/ibc.lightclients.wasm.v1.MsgMigrateContractResponse": "ibc.lightclients.wasm.v1.MsgMigrateContractResponse",
+  "/ibc.lightclients.wasm.v1.MsgRemoveChecksum": "ibc.lightclients.wasm.v1.MsgRemoveChecksum",
+  "/ibc.lightclients.wasm.v1.MsgRemoveChecksumResponse": "ibc.lightclients.wasm.v1.MsgRemoveChecksumResponse",
+  "/ibc.lightclients.wasm.v1.MsgStoreCode": "ibc.lightclients.wasm.v1.MsgStoreCode",
+  "/ibc.lightclients.wasm.v1.MsgStoreCodeResponse": "ibc.lightclients.wasm.v1.MsgStoreCodeResponse",
+  "/interchain_security.ccv.provider.v1.ChangeRewardDenomsProposal": "",
+  "/interchain_security.ccv.provider.v1.ConsumerAdditionProposal": "",
+  "/interchain_security.ccv.provider.v1.ConsumerModificationProposal": "",
+  "/interchain_security.ccv.provider.v1.ConsumerRemovalProposal": "",
+  "/interchain_security.ccv.provider.v1.EquivocationProposal": "",
+  "/interchain_security.ccv.provider.v1.MsgAssignConsumerKey": "",
+  "/interchain_security.ccv.provider.v1.MsgChangeRewardDenoms": "",
+  "/interchain_security.ccv.provider.v1.MsgConsumerAddition": "",
+  "/interchain_security.ccv.provider.v1.MsgConsumerModification": "",
+  "/interchain_security.ccv.provider.v1.MsgConsumerRemoval": "",
+  "/interchain_security.ccv.provider.v1.MsgCreateConsumer": "",
+  "/interchain_security.ccv.provider.v1.MsgOptIn": "",
+  "/interchain_security.ccv.provider.v1.MsgOptOut": "",
+  "/interchain_security.ccv.provider.v1.MsgRemoveConsumer": "",
+  "/interchain_security.ccv.provider.v1.MsgSetConsumerCommissionRate": "",
+  "/interchain_security.ccv.provider.v1.MsgSubmitConsumerDoubleVoting": "",
+  "/interchain_security.ccv.provider.v1.MsgSubmitConsumerMisbehaviour": "",
+  "/interchain_security.ccv.provider.v1.MsgUpdateConsumer": "",
+  "/interchain_security.ccv.provider.v1.MsgUpdateParams": "",
+  "/osmosis.tokenfactory.v1beta1.MsgBurn": "osmosis.tokenfactory.v1beta1.MsgBurn",
+  "/osmosis.tokenfactory.v1beta1.MsgBurnResponse": "osmosis.tokenfactory.v1beta1.MsgBurnResponse",
+  "/osmosis.tokenfactory.v1beta1.MsgChangeAdmin": "osmosis.tokenfactory.v1beta1.MsgChangeAdmin",
+  "/osmosis.tokenfactory.v1beta1.MsgChangeAdminResponse": "osmosis.tokenfactory.v1beta1.MsgChangeAdminResponse",
+  "/osmosis.tokenfactory.v1beta1.MsgCreateDenom": "osmosis.tokenfactory.v1beta1.MsgCreateDenom",
+  "/osmosis.tokenfactory.v1beta1.MsgCreateDenomResponse": "osmosis.tokenfactory.v1beta1.MsgCreateDenomResponse",
+  "/osmosis.tokenfactory.v1beta1.MsgForceTransfer": "osmosis.tokenfactory.v1beta1.MsgForceTransfer",
+  "/osmosis.tokenfactory.v1beta1.MsgForceTransferResponse": "osmosis.tokenfactory.v1beta1.MsgForceTransferResponse",
+  "/osmosis.tokenfactory.v1beta1.MsgMint": "osmosis.tokenfactory.v1beta1.MsgMint",
+  "/osmosis.tokenfactory.v1beta1.MsgMintResponse": "osmosis.tokenfactory.v1beta1.MsgMintResponse",
+  "/osmosis.tokenfactory.v1beta1.MsgSetDenomMetadata": "osmosis.tokenfactory.v1beta1.MsgSetDenomMetadata",
+  "/osmosis.tokenfactory.v1beta1.MsgSetDenomMetadataResponse": "osmosis.tokenfactory.v1beta1.MsgSetDenomMetadataResponse",
+  "/osmosis.tokenfactory.v1beta1.MsgUpdateParams": "osmosis.tokenfactory.v1beta1.MsgUpdateParams",
+  "/osmosis.tokenfactory.v1beta1.MsgUpdateParamsResponse": "osmosis.tokenfactory.v1beta1.MsgUpdateParamsResponse",
+  "/ratelimit.v1.MsgAddRateLimit": "ratelimit.v1.MsgAddRateLimit",
+  "/ratelimit.v1.MsgAddRateLimitResponse": "ratelimit.v1.MsgAddRateLimitResponse",
+  "/ratelimit.v1.MsgRemoveRateLimit": "ratelimit.v1.MsgRemoveRateLimit",
+  "/ratelimit.v1.MsgRemoveRateLimitResponse": "ratelimit.v1.MsgRemoveRateLimitResponse",
+  "/ratelimit.v1.MsgResetRateLimit": "ratelimit.v1.MsgResetRateLimit",
+  "/ratelimit.v1.MsgResetRateLimitResponse": "ratelimit.v1.MsgResetRateLimitResponse",
+  "/ratelimit.v1.MsgUpdateRateLimit": "ratelimit.v1.MsgUpdateRateLimit",
+  "/ratelimit.v1.MsgUpdateRateLimitResponse": "ratelimit.v1.MsgUpdateRateLimitResponse"
+ },
+ "messages": {
+  "cosmos.auth.v1beta1.BaseAccount": [
+   {
+    "name": "address",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "pub_key",
+    "json_name": "pubKey",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "* Any"
+   },
+   {
+    "name": "account_number",
+    "json_name": "accountNumber",
+    "number": 3,
+    "wire": "varint",
+    "shape": "uint64"
+   },
+   {
+    "name": "sequence",
+    "number": 4,
+    "wire": "varint",
+    "shape": "uint64"
+   }
+  ],
+  "cosmos.auth.v1beta1.ModuleAccount": [
+   {
+    "name": "base_account",
+    "json_name": "baseAccount",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "* M:cosmos.auth.v1beta1.BaseAccount"
+   },
+   {
+    "name": "name",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "permissions",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "[ string"
+   }
+  ],
+  "cosmos.auth.v1beta1.ModuleCredential": [
+   {
+    "name": "module_name",
+    "json_name": "moduleName",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "derivation_keys",
+    "json_name": "derivationKeys",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "[ bytes"
+   }
+  ],
+  "cosmos.auth.v1beta1.MsgUpdateParams": [
+   {
+    "name": "authority",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "params",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "M:cosmos.auth.v1beta1.Params"
+   }
+  ],
+  "cosmos.auth.v1beta1.Params": [
+   {
+    "name": "max_memo_characters",
+    "json_name": "maxMemoCharacters",
+    "number": 1,
+    "wire": "varint",
+    "shape": "uint64"
+   },
+   {
+    "name": "tx_sig_limit",
+    "json_name": "txSigLimit",
+    "number": 2,
+    "wire": "varint",
+    "shape": "uint64"
+   },
+   {
+    "name": "tx_size_cost_per_byte",
+    "json_name": "txSizeCostPerByte",
+    "number": 3,
+    "wire": "varint",
+    "shape": "uint64"
+   },
+   {
+    "name": "sig_verify_cost_ed25519",
+    "json_name": "sigVerifyCostEd25519",
+    "number": 4,
+    "wire": "varint",
+    "shape": "uint64"
+   },
+   {
+    "name": "sig_verify_cost_secp256k1",
+    "json_name": "sigVerifyCostSecp256k1",
+    "number": 5,
+    "wire": "varint",
+    "shape": "uint64"
+   }
+  ],
+  "cosmos.authz.v1beta1.GenericAuthorization": [
+   {
+    "name": "msg",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "cosmos.authz.v1beta1.Grant": [
+   {
+    "name": "authorization",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "* Any"
+   },
+   {
+    "name": "expiration",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "* Time"
+   }
+  ],
+  "cosmos.authz.v1beta1.MsgExec": [
+   {
+    "name": "grantee",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "msgs",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "[ * Any"
+   }
+  ],
+  "cosmos.authz.v1beta1.MsgExecResponse": [
+   {
+    "name": "results",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "[ bytes"
+   }
+  ],
+  "cosmos.authz.v1beta1.MsgGrant": [
+   {
+    "name": "granter",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "grantee",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "grant",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "M:cosmos.authz.v1beta1.Grant"
+   }
+  ],
+  "cosmos.authz.v1beta1.MsgGrantResponse": [],
+  "cosmos.authz.v1beta1.MsgRevoke": [
+   {
+    "name": "granter",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "grantee",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "msg_type_url",
+    "json_name": "msgTypeUrl",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "cosmos.authz.v1beta1.MsgRevokeResponse": [],
+  "cosmos.bank.v1beta1.DenomUnit": [
+   {
+    "name": "denom",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "exponent",
+    "number": 2,
+    "wire": "varint",
+    "shape": "uint32"
+   },
+   {
+    "name": "aliases",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "[ string"
+   }
+  ],
+  "cosmos.bank.v1beta1.Input": [
+   {
+    "name": "address",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "coins",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "[ M:cosmos.base.v1beta1.Coin"
+   }
+  ],
+  "cosmos.bank.v1beta1.Metadata": [
+   {
+    "name": "description",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "denom_units",
+    "json_name": "denomUnits",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "[ * M:cosmos.bank.v1beta1.DenomUnit"
+   },
+   {
+    "name": "base",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "display",
+    "number": 4,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "name",
+    "number": 5,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "symbol",
+    "number": 6,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "uri",
+    "number": 7,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "uri_hash",
+    "json_name": "uriHash",
+    "number": 8,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "cosmos.bank.v1beta1.MsgMultiSend": [
+   {
+    "name": "inputs",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "[ M:cosmos.bank.v1beta1.Input"
+   },
+   {
+    "name": "outputs",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "[ M:cosmos.bank.v1beta1.Output"
+   }
+  ],
+  "cosmos.bank.v1beta1.MsgMultiSendResponse": [],
+  "cosmos.bank.v1beta1.MsgSend": [
+   {
+    "name": "from_address",
+    "json_name": "fromAddress",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "to_address",
+    "json_name": "toAddress",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "amount",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "[ M:cosmos.base.v1beta1.Coin"
+   }
+  ],
+  "cosmos.bank.v1beta1.MsgSendResponse": [],
+  "cosmos.bank.v1beta1.MsgSetSendEnabled": [
+   {
+    "name": "authority",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "send_enabled",
+    "json_name": "sendEnabled",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "[ * M:cosmos.bank.v1beta1.SendEnabled"
+   },
+   {
+    "name": "use_default_for",
+    "json_name": "useDefaultFor",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "[ string"
+   }
+  ],
+  "cosmos.bank.v1beta1.MsgSetSendEnabledResponse": [],
+  "cosmos.bank.v1beta1.MsgUpdateParams": [
+   {
+    "name": "authority",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "params",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "M:cosmos.bank.v1beta1.Params"
+   }
+  ],
+  "cosmos.bank.v1beta1.MsgUpdateParamsResponse": [],
+  "cosmos.bank.v1beta1.Output": [
+   {
+    "name": "address",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "coins",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "[ M:cosmos.base.v1beta1.Coin"
+   }
+  ],
+  "cosmos.bank.v1beta1.Params": [
+   {
+    "name": "send_enabled",
+    "json_name": "sendEnabled",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "[ * M:cosmos.bank.v1beta1.SendEnabled"
+   },
+   {
+    "name": "default_send_enabled",
+    "json_name": "defaultSendEnabled",
+    "number": 2,
+    "wire": "varint",
+    "shape": "bool"
+   }
+  ],
+  "cosmos.bank.v1beta1.SendAuthorization": [
+   {
+    "name": "spend_limit",
+    "json_name": "spendLimit",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "[ M:cosmos.base.v1beta1.Coin"
+   },
+   {
+    "name": "allow_list",
+    "json_name": "allowList",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "[ string"
+   }
+  ],
+  "cosmos.bank.v1beta1.SendEnabled": [
+   {
+    "name": "denom",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "enabled",
+    "number": 2,
+    "wire": "varint",
+    "shape": "bool"
+   }
+  ],
+  "cosmos.bank.v1beta1.Supply": [
+   {
+    "name": "total",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "[ M:cosmos.base.v1beta1.Coin"
+   }
+  ],
+  "cosmos.base.v1beta1.Coin": [
+   {
+    "name": "denom",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "amount",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "C:math.Int"
+   }
+  ],
+  "cosmos.consensus.v1.MsgUpdateParams": [
+   {
+    "name": "authority",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "block",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "* M:tendermint.types.BlockParams"
+   },
+   {
+    "name": "evidence",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "* M:tendermint.types.EvidenceParams"
+   },
+   {
+    "name": "validator",
+    "number": 4,
+    "wire": "bytes",
+    "shape": "* M:tendermint.types.ValidatorParams"
+   },
+   {
+    "name": "abci",
+    "number": 5,
+    "wire": "bytes",
+    "shape": "* M:tendermint.types.ABCIParams"
+   }
+  ],
+  "cosmos.consensus.v1.MsgUpdateParamsResponse": [],
+  "cosmos.crypto.ed25519.PrivKey": [
+   {
+    "name": "key",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "bytes"
+   }
+  ],
+  "cosmos.crypto.ed25519.PubKey": [
+   {
+    "name": "key",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "bytes"
+   }
+  ],
+  "cosmos.crypto.multisig.LegacyAminoPubKey": [
+   {
+    "name": "threshold",
+    "number": 1,
+    "wire": "varint",
+    "shape": "uint32"
+   },
+   {
+    "name": "public_keys",
+    "json_name": "publicKeys",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "[ * Any"
+   }
+  ],
+  "cosmos.crypto.multisig.v1beta1.CompactBitArray": [
+   {
+    "name": "extra_bits_stored",
+    "json_name": "extraBitsStored",
+    "number": 1,
+    "wire": "varint",
+    "shape": "uint32"
+   },
+   {
+    "name": "elems",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "bytes"
+   }
+  ],
+  "cosmos.crypto.secp256k1.PrivKey": [
+   {
+    "name": "key",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "bytes"
+   }
+  ],
+  "cosmos.crypto.secp256k1.PubKey": [
+   {
+    "name": "key",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "bytes"
+   }
+  ],
+  "cosmos.crypto.secp256r1.PubKey": [
+   {
+    "name": "key",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "* C:secp256r1.ecdsaPK"
+   }
+  ],
+  "cosmos.distribution.v1beta1.CommunityPoolSpendProposal": [
+   {
+    "name": "title",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "description",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "recipient",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "amount",
+    "number": 4,
+    "wire": "bytes",
+    "shape": "[ M:cosmos.base.v1beta1.Coin"
+   }
+  ],
+  "cosmos.distribution.v1beta1.MsgCommunityPoolSpend": [
+   {
+    "name": "authority",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "recipient",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "amount",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "[ M:cosmos.base.v1beta1.Coin"
+   }
+  ],
+  "cosmos.distribution.v1beta1.MsgCommunityPoolSpendResponse": [],
+  "cosmos.distribution.v1beta1.MsgDepositValidatorRewardsPool": [
+   {
+    "name": "depositor",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "validator_address",
+    "json_name": "validatorAddress",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "amount",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "[ M:cosmos.base.v1beta1.Coin"
+   }
+  ],
+  "cosmos.distribution.v1beta1.MsgDepositValidatorRewardsPoolResponse": [],
+  "cosmos.distribution.v1beta1.MsgFundCommunityPool": [
+   {
+    "name": "amount",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "[ M:cosmos.base.v1beta1.Coin"
+   },
+   {
+    "name": "depositor",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "cosmos.distribution.v1beta1.MsgFundCommunityPoolResponse": [],
+  "cosmos.distribution.v1beta1.MsgSetWithdrawAddress": [
+   {
+    "name": "delegator_address",
+    "json_name": "delegatorAddress",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "withdraw_address",
+    "json_name": "withdrawAddress",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "cosmos.distribution.v1beta1.MsgSetWithdrawAddressResponse": [],
+  "cosmos.distribution.v1beta1.MsgUpdateParams": [
+   {
+    "name": "authority",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "params",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "M:cosmos.distribution.v1beta1.Params"
+   }
+  ],
+  "cosmos.distribution.v1beta1.MsgUpdateParamsResponse": [],
+  "cosmos.distribution.v1beta1.MsgWithdrawDelegatorReward": [
+   {
+    "name": "delegator_address",
+    "json_name": "delegatorAddress",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "validator_address",
+    "json_name": "validatorAddress",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "cosmos.distribution.v1beta1.MsgWithdrawDelegatorRewardResponse": [
+   {
+    "name": "amount",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "[ M:cosmos.base.v1beta1.Coin"
+   }
+  ],
+  "cosmos.distribution.v1beta1.MsgWithdrawValidatorCommission": [
+   {
+    "name": "validator_address",
+    "json_name": "validatorAddress",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "cosmos.distribution.v1beta1.MsgWithdrawValidatorCommissionResponse": [
+   {
+    "name": "amount",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "[ M:cosmos.base.v1beta1.Coin"
+   }
+  ],
+  "cosmos.distribution.v1beta1.Params": [
+   {
+    "name": "community_tax",
+    "json_name": "communityTax",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "C:math.LegacyDec"
+   },
+   {
+    "name": "base_proposer_reward",
+    "json_name": "baseProposerReward",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "C:math.LegacyDec"
+   },
+   {
+    "name": "bonus_proposer_reward",
+    "json_name": "bonusProposerReward",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "C:math.LegacyDec"
+   },
+   {
+    "name": "withdraw_addr_enabled",
+    "json_name": "withdrawAddrEnabled",
+    "number": 4,
+    "wire": "varint",
+    "shape": "bool"
+   }
+  ],
+  "cosmos.evidence.v1beta1.Equivocation": [
+   {
+    "name": "height",
+    "number": 1,
+    "wire": "varint",
+    "shape": "int64"
+   },
+   {
+    "name": "time",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "Time"
+   },
+   {
+    "name": "power",
+    "number": 3,
+    "wire": "varint",
+    "shape": "int64"
+   },
+   {
+    "name": "consensus_address",
+    "json_name": "consensusAddress",
+    "number": 4,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "cosmos.evidence.v1beta1.MsgSubmitEvidence": [
+   {
+    "name": "submitter",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "evidence",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "* Any"
+   }
+  ],
+  "cosmos.evidence.v1beta1.MsgSubmitEvidenceResponse": [
+   {
+    "name": "hash",
+    "number": 4,
+    "wire": "bytes",
+    "shape": "bytes"
+   }
+  ],
+  "cosmos.feegrant.v1beta1.AllowedMsgAllowance": [
+   {
+    "name": "allowance",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "* Any"
+   },
+   {
+    "name": "allowed_messages",
+    "json_name": "allowedMessages",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "[ string"
+   }
+  ],
+  "cosmos.feegrant.v1beta1.BasicAllowance": [
+   {
+    "name": "spend_limit",
+    "json_name": "spendLimit",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "[ M:cosmos.base.v1beta1.Coin"
+   },
+   {
+    "name": "expiration",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "* Time"
+   }
+  ],
+  "cosmos.feegrant.v1beta1.MsgGrantAllowance": [
+   {
+    "name": "granter",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "grantee",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "allowance",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "* Any"
+   }
+  ],
+  "cosmos.feegrant.v1beta1.MsgGrantAllowanceResponse": [],
+  "cosmos.feegrant.v1beta1.MsgPruneAllowances": [
+   {
+    "name": "pruner",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "cosmos.feegrant.v1beta1.MsgPruneAllowancesResponse": [],
+  "cosmos.feegrant.v1beta1.MsgRevokeAllowance": [
+   {
+    "name": "granter",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "grantee",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "cosmos.feegrant.v1beta1.MsgRevokeAllowanceResponse": [],
+  "cosmos.feegrant.v1beta1.PeriodicAllowance": [
+   {
+    "name": "basic",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "M:cosmos.feegrant.v1beta1.BasicAllowance"
+   },
+   {
+    "name": "period",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "Duration"
+   },
+   {
+    "name": "period_spend_limit",
+    "json_name": "periodSpendLimit",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "[ M:cosmos.base.v1beta1.Coin"
+   },
+   {
+    "name": "period_can_spend",
+    "json_name": "periodCanSpend",
+    "number": 4,
+    "wire": "bytes",
+    "shape": "[ M:cosmos.base.v1beta1.Coin"
+   },
+   {
+    "name": "period_reset",
+    "json_name": "periodReset",
+    "number": 5,
+    "wire": "bytes",
+    "shape": "Time"
+   }
+  ],
+  "cosmos.gov.v1.MsgCancelProposal": [
+   {
+    "name": "proposal_id",
+    "json_name": "proposalId",
+    "number": 1,
+    "wire": "varint",
+    "shape": "uint64"
+   },
+   {
+    "name": "proposer",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "cosmos.gov.v1.MsgCancelProposalResponse": [
+   {
+    "name": "proposal_id",
+    "json_name": "proposalId",
+    "number": 1,
+    "wire": "varint",
+    "shape": "uint64"
+   },
+   {
+    "name": "canceled_time",
+    "json_name": "canceledTime",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "Time"
+   },
+   {
+    "name": "canceled_height",
+    "json_name": "canceledHeight",
+    "number": 3,
+    "wire": "varint",
+    "shape": "uint64"
+   }
+  ],
+  "cosmos.gov.v1.MsgDeposit": [
+   {
+    "name": "proposal_id",
+    "json_name": "proposalId",
+    "number": 1,
+    "wire": "varint",
+    "shape": "uint64"
+   },
+   {
+    "name": "depositor",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "amount",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "[ M:cosmos.base.v1beta1.Coin"
+   }
+  ],
+  "cosmos.gov.v1.MsgDepositResponse": [],
+  "cosmos.gov.v1.MsgExecLegacyContent": [
+   {
+    "name": "content",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "* Any"
+   },
+   {
+    "name": "authority",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "cosmos.gov.v1.MsgExecLegacyContentResponse": [],
+  "cosmos.gov.v1.MsgSubmitProposal": [
+   {
+    "name": "messages",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "[ * Any"
+   },
+   {
+    "name": "initial_deposit",
+    "json_name": "initialDeposit",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "[ M:cosmos.base.v1beta1.Coin"
+   },
+   {
+    "name": "proposer",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "metadata",
+    "number": 4,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "title",
+    "number": 5,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "summary",
+    "number": 6,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "expedited",
+    "number": 7,
+    "wire": "varint",
+    "shape": "bool"
+   }
+  ],
+  "cosmos.gov.v1.MsgSubmitProposalResponse": [
+   {
+    "name": "proposal_id",
+    "json_name": "proposalId",
+    "number": 1,
+    "wire": "varint",
+    "shape": "uint64"
+   }
+  ],
+  "cosmos.gov.v1.MsgUpdateParams": [
+   {
+    "name": "authority",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "params",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "M:cosmos.gov.v1.Params"
+   }
+  ],
+  "cosmos.gov.v1.MsgUpdateParamsResponse": [],
+  "cosmos.gov.v1.MsgVote": [
+   {
+    "name": "proposal_id",
+    "json_name": "proposalId",
+    "number": 1,
+    "wire": "varint",
+    "shape": "uint64"
+   },
+   {
+    "name": "voter",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "option",
+    "number": 3,
+    "wire": "varint",
+    "enum": "cosmos.gov.v1.VoteOption",
+    "shape": "int32"
+   },
+   {
+    "name": "metadata",
+    "number": 4,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "cosmos.gov.v1.MsgVoteResponse": [],
+  "cosmos.gov.v1.MsgVoteWeighted": [
+   {
+    "name": "proposal_id",
+    "json_name": "proposalId",
+    "number": 1,
+    "wire": "varint",
+    "shape": "uint64"
+   },
+   {
+    "name": "voter",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "options",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "[ * M:cosmos.gov.v1.WeightedVoteOption"
+   },
+   {
+    "name": "metadata",
+    "number": 4,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "cosmos.gov.v1.MsgVoteWeightedResponse": [],
+  "cosmos.gov.v1.Params": [
+   {
+    "name": "min_deposit",
+    "json_name": "minDeposit",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "[ M:cosmos.base.v1beta1.Coin"
+   },
+   {
+    "name": "max_deposit_period",
+    "json_name": "maxDepositPeriod",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "* Duration"
+   },
+   {
+    "name": "voting_period",
+    "json_name": "votingPeriod",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "* Duration"
+   },
+   {
+    "name": "quorum",
+    "number": 4,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "threshold",
+    "number": 5,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "veto_threshold",
+    "json_name": "vetoThreshold",
+    "number": 6,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "min_initial_deposit_ratio",
+    "json_name": "minInitialDepositRatio",
+    "number": 7,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "proposal_cancel_ratio",
+    "json_name": "proposalCancelRatio",
+    "number": 8,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "proposal_cancel_dest",
+    "json_name": "proposalCancelDest",
+    "number": 9,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "expedited_voting_period",
+    "json_name": "expeditedVotingPeriod",
+    "number": 10,
+    "wire": "bytes",
+    "shape": "* Duration"
+   },
+   {
+    "name": "expedited_threshold",
+    "json_name": "expeditedThreshold",
+    "number": 11,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "expedited_min_deposit",
+    "json_name": "expeditedMinDeposit",
+    "number": 12,
+    "wire": "bytes",
+    "shape": "[ M:cosmos.base.v1beta1.Coin"
+   },
+   {
+    "name": "burn_vote_quorum",
+    "json_name": "burnVoteQuorum",
+    "number": 13,
+    "wire": "varint",
+    "shape": "bool"
+   },
+   {
+    "name": "burn_proposal_deposit_prevote",
+    "json_name": "burnProposalDepositPrevote",
+    "number": 14,
+    "wire": "varint",
+    "shape": "bool"
+   },
+   {
+    "name": "burn_vote_veto",
+    "json_name": "burnVoteVeto",
+    "number": 15,
+    "wire": "varint",
+    "shape": "bool"
+   },
+   {
+    "name": "min_deposit_ratio",
+    "json_name": "minDepositRatio",
+    "number": 16,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "cosmos.gov.v1.WeightedVoteOption": [
+   {
+    "name": "option",
+    "number": 1,
+    "wire": "varint",
+    "enum": "cosmos.gov.v1.VoteOption",
+    "shape": "int32"
+   },
+   {
+    "name": "weight",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "cosmos.gov.v1beta1.MsgDeposit": [
+   {
+    "name": "proposal_id",
+    "json_name": "proposalId",
+    "number": 1,
+    "wire": "varint",
+    "shape": "uint64"
+   },
+   {
+    "name": "depositor",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "amount",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "[ M:cosmos.base.v1beta1.Coin"
+   }
+  ],
+  "cosmos.gov.v1beta1.MsgDepositResponse": [],
+  "cosmos.gov.v1beta1.MsgSubmitProposal": [
+   {
+    "name": "content",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "* Any"
+   },
+   {
+    "name": "initial_deposit",
+    "json_name": "initialDeposit",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "[ M:cosmos.base.v1beta1.Coin"
+   },
+   {
+    "name": "proposer",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "cosmos.gov.v1beta1.MsgSubmitProposalResponse": [
+   {
+    "name": "proposal_id",
+    "json_name": "proposalId",
+    "number": 1,
+    "wire": "varint",
+    "shape": "uint64"
+   }
+  ],
+  "cosmos.gov.v1beta1.MsgVote": [
+   {
+    "name": "proposal_id",
+    "json_name": "proposalId",
+    "number": 1,
+    "wire": "varint",
+    "shape": "uint64"
+   },
+   {
+    "name": "voter",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "option",
+    "number": 3,
+    "wire": "varint",
+    "enum": "cosmos.gov.v1beta1.VoteOption",
+    "shape": "int32"
+   }
+  ],
+  "cosmos.gov.v1beta1.MsgVoteResponse": [],
+  "cosmos.gov.v1beta1.MsgVoteWeighted": [
+   {
+    "name": "proposal_id",
+    "json_name": "proposalId",
+    "number": 1,
+    "wire": "varint",
+    "shape": "uint64"
+   },
+   {
+    "name": "voter",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "options",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "[ M:cosmos.gov.v1beta1.WeightedVoteOption"
+   }
+  ],
+  "cosmos.gov.v1beta1.MsgVoteWeightedResponse": [],
+  "cosmos.gov.v1beta1.TextProposal": [
+   {
+    "name": "title",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "description",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "cosmos.gov.v1beta1.WeightedVoteOption": [
+   {
+    "name": "option",
+    "number": 1,
+    "wire": "varint",
+    "enum": "cosmos.gov.v1beta1.VoteOption",
+    "shape": "int32"
+   },
+   {
+    "name": "weight",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "C:math.LegacyDec"
+   }
+  ],
+  "cosmos.ics23.v1.InnerSpec": [
+   {
+    "name": "child_order",
+    "json_name": "childOrder",
+    "number": 1,
+    "wire": "varint",
+    "packed": true,
+    "shape": "[ int32"
+   },
+   {
+    "name": "child_size",
+    "json_name": "childSize",
+    "number": 2,
+    "wire": "varint",
+    "shape": "int32"
+   },
+   {
+    "name": "min_prefix_length",
+    "json_name": "minPrefixLength",
+    "number": 3,
+    "wire": "varint",
+    "shape": "int32"
+   },
+   {
+    "name": "max_prefix_length",
+    "json_name": "maxPrefixLength",
+    "number": 4,
+    "wire": "varint",
+    "shape": "int32"
+   },
+   {
+    "name": "empty_child",
+    "json_name": "emptyChild",
+    "number": 5,
+    "wire": "bytes",
+    "shape": "bytes"
+   },
+   {
+    "name": "hash",
+    "number": 6,
+    "wire": "varint",
+    "enum": "cosmos.ics23.v1.HashOp",
+    "shape": "int32"
+   }
+  ],
+  "cosmos.ics23.v1.LeafOp": [
+   {
+    "name": "hash",
+    "number": 1,
+    "wire": "varint",
+    "enum": "cosmos.ics23.v1.HashOp",
+    "shape": "int32"
+   },
+   {
+    "name": "prehash_key",
+    "json_name": "prehashKey",
+    "number": 2,
+    "wire": "varint",
+    "enum": "cosmos.ics23.v1.HashOp",
+    "shape": "int32"
+   },
+   {
+    "name": "prehash_value",
+    "json_name": "prehashValue",
+    "number": 3,
+    "wire": "varint",
+    "enum": "cosmos.ics23.v1.HashOp",
+    "shape": "int32"
+   },
+   {
+    "name": "length",
+    "number": 4,
+    "wire": "varint",
+    "enum": "cosmos.ics23.v1.LengthOp",
+    "shape": "int32"
+   },
+   {
+    "name": "prefix",
+    "number": 5,
+    "wire": "bytes",
+    "shape": "bytes"
+   }
+  ],
+  "cosmos.ics23.v1.ProofSpec": [
+   {
+    "name": "leaf_spec",
+    "json_name": "leafSpec",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "* M:cosmos.ics23.v1.LeafOp"
+   },
+   {
+    "name": "inner_spec",
+    "json_name": "innerSpec",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "* M:cosmos.ics23.v1.InnerSpec"
+   },
+   {
+    "name": "max_depth",
+    "json_name": "maxDepth",
+    "number": 3,
+    "wire": "varint",
+    "shape": "int32"
+   },
+   {
+    "name": "min_depth",
+    "json_name": "minDepth",
+    "number": 4,
+    "wire": "varint",
+    "shape": "int32"
+   },
+   {
+    "name": "prehash_key_before_comparison",
+    "json_name": "prehashKeyBeforeComparison",
+    "number": 5,
+    "wire": "varint",
+    "shape": "bool"
+   }
+  ],
+  "cosmos.mint.v1beta1.MsgUpdateParams": [
+   {
+    "name": "authority",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "params",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "M:cosmos.mint.v1beta1.Params"
+   }
+  ],
+  "cosmos.mint.v1beta1.MsgUpdateParamsResponse": [],
+  "cosmos.mint.v1beta1.Params": [
+   {
+    "name": "mint_denom",
+    "json_name": "mintDenom",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "inflation_rate_change",
+    "json_name": "inflationRateChange",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "C:math.LegacyDec"
+   },
+   {
+    "name": "inflation_max",
+    "json_name": "inflationMax",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "C:math.LegacyDec"
+   },
+   {
+    "name": "inflation_min",
+    "json_name": "inflationMin",
+    "number": 4,
+    "wire": "bytes",
+    "shape": "C:math.LegacyDec"
+   },
+   {
+    "name": "goal_bonded",
+    "json_name": "goalBonded",
+    "number": 5,
+    "wire": "bytes",
+    "shape": "C:math.LegacyDec"
+   },
+   {
+    "name": "blocks_per_year",
+    "json_name": "blocksPerYear",
+    "number": 6,
+    "wire": "varint",
+    "shape": "uint64"
+   }
+  ],
+  "cosmos.params.v1beta1.ParamChange": [
+   {
+    "name": "subspace",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "key",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "value",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "cosmos.params.v1beta1.ParameterChangeProposal": [
+   {
+    "name": "title",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "description",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "changes",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "[ M:cosmos.params.v1beta1.ParamChange"
+   }
+  ],
+  "cosmos.slashing.v1beta1.MsgUnjail": [
+   {
+    "name": "validator_addr",
+    "json_name": "validatorAddr",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "cosmos.slashing.v1beta1.MsgUnjailResponse": [],
+  "cosmos.slashing.v1beta1.MsgUpdateParams": [
+   {
+    "name": "authority",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "params",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "M:cosmos.slashing.v1beta1.Params"
+   }
+  ],
+  "cosmos.slashing.v1beta1.MsgUpdateParamsResponse": [],
+  "cosmos.slashing.v1beta1.Params": [
+   {
+    "name": "signed_blocks_window",
+    "json_name": "signedBlocksWindow",
+    "number": 1,
+    "wire": "varint",
+    "shape": "int64"
+   },
+   {
+    "name": "min_signed_per_window",
+    "json_name": "minSignedPerWindow",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "C:math.LegacyDec"
+   },
+   {
+    "name": "downtime_jail_duration",
+    "json_name": "downtimeJailDuration",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "Duration"
+   },
+   {
+    "name": "slash_fraction_double_sign",
+    "json_name": "slashFractionDoubleSign",
+    "number": 4,
+    "wire": "bytes",
+    "shape": "C:math.LegacyDec"
+   },
+   {
+    "name": "slash_fraction_downtime",
+    "json_name": "slashFractionDowntime",
+    "number": 5,
+    "wire": "bytes",
+    "shape": "C:math.LegacyDec"
+   }
+  ],
+  "cosmos.staking.v1beta1.CommissionRates": [
+   {
+    "name": "rate",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "C:math.LegacyDec"
+   },
+   {
+    "name": "max_rate",
+    "json_name": "maxRate",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "C:math.LegacyDec"
+   },
+   {
+    "name": "max_change_rate",
+    "json_name": "maxChangeRate",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "C:math.LegacyDec"
+   }
+  ],
+  "cosmos.staking.v1beta1.Description": [
+   {
+    "name": "moniker",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "identity",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "website",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "security_contact",
+    "json_name": "securityContact",
+    "number": 4,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "details",
+    "number": 5,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "cosmos.staking.v1beta1.MsgBeginRedelegate": [
+   {
+    "name": "delegator_address",
+    "json_name": "delegatorAddress",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "validator_src_address",
+    "json_name": "validatorSrcAddress",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "validator_dst_address",
+    "json_name": "validatorDstAddress",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "amount",
+    "number": 4,
+    "wire": "bytes",
+    "shape": "M:cosmos.base.v1beta1.Coin"
+   }
+  ],
+  "cosmos.staking.v1beta1.MsgBeginRedelegateResponse": [
+   {
+    "name": "completion_time",
+    "json_name": "completionTime",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "Time"
+   }
+  ],
+  "cosmos.staking.v1beta1.MsgCancelUnbondingDelegation": [
+   {
+    "name": "delegator_address",
+    "json_name": "delegatorAddress",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "validator_address",
+    "json_name": "validatorAddress",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "amount",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "M:cosmos.base.v1beta1.Coin"
+   },
+   {
+    "name": "creation_height",
+    "json_name": "creationHeight",
+    "number": 4,
+    "wire": "varint",
+    "shape": "int64"
+   }
+  ],
+  "cosmos.staking.v1beta1.MsgCancelUnbondingDelegationResponse": [],
+  "cosmos.staking.v1beta1.MsgCreateValidator": [
+   {
+    "name": "description",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "M:cosmos.staking.v1beta1.Description"
+   },
+   {
+    "name": "commission",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "M:cosmos.staking.v1beta1.CommissionRates"
+   },
+   {
+    "name": "min_self_delegation",
+    "json_name": "minSelfDelegation",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "C:math.Int"
+   },
+   {
+    "name": "delegator_address",
+    "json_name": "delegatorAddress",
+    "number": 4,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "validator_address",
+    "json_name": "validatorAddress",
+    "number": 5,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "pubkey",
+    "number": 6,
+    "wire": "bytes",
+    "shape": "* Any"
+   },
+   {
+    "name": "value",
+    "number": 7,
+    "wire": "bytes",
+    "shape": "M:cosmos.base.v1beta1.Coin"
+   }
+  ],
+  "cosmos.staking.v1beta1.MsgCreateValidatorResponse": [],
+  "cosmos.staking.v1beta1.MsgDelegate": [
+   {
+    "name": "delegator_address",
+    "json_name": "delegatorAddress",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "validator_address",
+    "json_name": "validatorAddress",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "amount",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "M:cosmos.base.v1beta1.Coin"
+   }
+  ],
+  "cosmos.staking.v1beta1.MsgDelegateResponse": [],
+  "cosmos.staking.v1beta1.MsgEditValidator": [
+   {
+    "name": "description",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "M:cosmos.staking.v1beta1.Description"
+   },
+   {
+    "name": "validator_address",
+    "json_name": "validatorAddress",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "commission_rate",
+    "json_name": "commissionRate",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "* C:math.LegacyDec"
+   },
+   {
+    "name": "min_self_delegation",
+    "json_name": "minSelfDelegation",
+    "number": 4,
+    "wire": "bytes",
+    "shape": "* C:math.Int"
+   }
+  ],
+  "cosmos.staking.v1beta1.MsgEditValidatorResponse": [],
+  "cosmos.staking.v1beta1.MsgUndelegate": [
+   {
+    "name": "delegator_address",
+    "json_name": "delegatorAddress",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "validator_address",
+    "json_name": "validatorAddress",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "amount",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "M:cosmos.base.v1beta1.Coin"
+   }
+  ],
+  "cosmos.staking.v1beta1.MsgUndelegateResponse": [
+   {
+    "name": "completion_time",
+    "json_name": "completionTime",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "Time"
+   },
+   {
+    "name": "amount",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "M:cosmos.base.v1beta1.Coin"
+   }
+  ],
+  "cosmos.staking.v1beta1.MsgUpdateParams": [
+   {
+    "name": "authority",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "params",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "M:cosmos.staking.v1beta1.Params"
+   }
+  ],
+  "cosmos.staking.v1beta1.MsgUpdateParamsResponse": [],
+  "cosmos.staking.v1beta1.Params": [
+   {
+    "name": "unbonding_time",
+    "json_name": "unbondingTime",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "Duration"
+   },
+   {
+    "name": "max_validators",
+    "json_name": "maxValidators",
+    "number": 2,
+    "wire": "varint",
+    "shape": "uint32"
+   },
+   {
+    "name": "max_entries",
+    "json_name": "maxEntries",
+    "number": 3,
+    "wire": "varint",
+    "shape": "uint32"
+   },
+   {
+    "name": "historical_entries",
+    "json_name": "historicalEntries",
+    "number": 4,
+    "wire": "varint",
+    "shape": "uint32"
+   },
+   {
+    "name": "bond_denom",
+    "json_name": "bondDenom",
+    "number": 5,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "min_commission_rate",
+    "json_name": "minCommissionRate",
+    "number": 6,
+    "wire": "bytes",
+    "shape": "C:math.LegacyDec"
+   }
+  ],
+  "cosmos.staking.v1beta1.StakeAuthorization": [
+   {
+    "name": "max_tokens",
+    "json_name": "maxTokens",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "* M:cosmos.base.v1beta1.Coin"
+   },
+   {
+    "name": "Validators",
+    "shape": "I",
+    "members": [
+     {
+      "name": "allow_list",
+      "json_name": "allowList",
+      "number": 2,
+      "wire": "bytes",
+      "shape": "* M:cosmos.staking.v1beta1.StakeAuthorization.Validators"
+     },
+     {
+      "name": "deny_list",
+      "json_name": "denyList",
+      "number": 3,
+      "wire": "bytes",
+      "shape": "* M:cosmos.staking.v1beta1.StakeAuthorization.Validators"
+     }
+    ]
+   },
+   {
+    "name": "authorization_type",
+    "json_name": "authorizationType",
+    "number": 4,
+    "wire": "varint",
+    "enum": "cosmos.staking.v1beta1.AuthorizationType",
+    "shape": "int32"
+   }
+  ],
+  "cosmos.staking.v1beta1.StakeAuthorization.Validators": [
+   {
+    "name": "address",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "[ string"
+   }
+  ],
+  "cosmos.tx.v1beta1.AuthInfo": [
+   {
+    "name": "signer_infos",
+    "json_name": "signerInfos",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "[ * M:cosmos.tx.v1beta1.SignerInfo"
+   },
+   {
+    "name": "fee",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "* M:cosmos.tx.v1beta1.Fee"
+   },
+   {
+    "name": "tip",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "* M:cosmos.tx.v1beta1.Tip"
+   }
+  ],
+  "cosmos.tx.v1beta1.Fee": [
+   {
+    "name": "amount",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "[ M:cosmos.base.v1beta1.Coin"
+   },
+   {
+    "name": "gas_limit",
+    "json_name": "gasLimit",
+    "number": 2,
+    "wire": "varint",
+    "shape": "uint64"
+   },
+   {
+    "name": "payer",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "granter",
+    "number": 4,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "cosmos.tx.v1beta1.ModeInfo": [
+   {
+    "name": "Sum",
+    "shape": "I",
+    "members": [
+     {
+      "name": "single",
+      "number": 1,
+      "wire": "bytes",
+      "shape": "* M:cosmos.tx.v1beta1.ModeInfo.Single"
+     },
+     {
+      "name": "multi",
+      "number": 2,
+      "wire": "bytes",
+      "shape": "* M:cosmos.tx.v1beta1.ModeInfo.Multi"
+     }
+    ]
+   }
+  ],
+  "cosmos.tx.v1beta1.ModeInfo.Multi": [
+   {
+    "name": "bitarray",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "* M:cosmos.crypto.multisig.v1beta1.CompactBitArray"
+   },
+   {
+    "name": "mode_infos",
+    "json_name": "modeInfos",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "[ * M:cosmos.tx.v1beta1.ModeInfo"
+   }
+  ],
+  "cosmos.tx.v1beta1.ModeInfo.Single": [
+   {
+    "name": "mode",
+    "number": 1,
+    "wire": "varint",
+    "enum": "cosmos.tx.signing.v1beta1.SignMode",
+    "shape": "int32"
+   }
+  ],
+  "cosmos.tx.v1beta1.SignerInfo": [
+   {
+    "name": "public_key",
+    "json_name": "publicKey",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "* Any"
+   },
+   {
+    "name": "mode_info",
+    "json_name": "modeInfo",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "* M:cosmos.tx.v1beta1.ModeInfo"
+   },
+   {
+    "name": "sequence",
+    "number": 3,
+    "wire": "varint",
+    "shape": "uint64"
+   }
+  ],
+  "cosmos.tx.v1beta1.Tip": [
+   {
+    "name": "amount",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "[ M:cosmos.base.v1beta1.Coin"
+   },
+   {
+    "name": "tipper",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "cosmos.tx.v1beta1.Tx": [
+   {
+    "name": "body",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "* M:cosmos.tx.v1beta1.TxBody"
+   },
+   {
+    "name": "auth_info",
+    "json_name": "authInfo",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "* M:cosmos.tx.v1beta1.AuthInfo"
+   },
+   {
+    "name": "signatures",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "[ bytes"
+   }
+  ],
+  "cosmos.tx.v1beta1.TxBody": [
+   {
+    "name": "messages",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "[ * Any"
+   },
+   {
+    "name": "memo",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "timeout_height",
+    "json_name": "timeoutHeight",
+    "number": 3,
+    "wire": "varint",
+    "shape": "uint64"
+   },
+   {
+    "name": "unordered",
+    "number": 4,
+    "wire": "varint",
+    "shape": "bool"
+   },
+   {
+    "name": "timeout_timestamp",
+    "json_name": "timeoutTimestamp",
+    "number": 5,
+    "wire": "bytes",
+    "shape": "* Time"
+   },
+   {
+    "name": "extension_options",
+    "json_name": "extensionOptions",
+    "number": 1023,
+    "wire": "bytes",
+    "shape": "[ * Any"
+   },
+   {
+    "name": "non_critical_extension_options",
+    "json_name": "nonCriticalExtensionOptions",
+    "number": 2047,
+    "wire": "bytes",
+    "shape": "[ * Any"
+   }
+  ],
+  "cosmos.upgrade.v1beta1.CancelSoftwareUpgradeProposal": [
+   {
+    "name": "title",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "description",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "cosmos.upgrade.v1beta1.MsgCancelUpgrade": [
+   {
+    "name": "authority",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "cosmos.upgrade.v1beta1.MsgCancelUpgradeResponse": [],
+  "cosmos.upgrade.v1beta1.MsgSoftwareUpgrade": [
+   {
+    "name": "authority",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "plan",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "M:cosmos.upgrade.v1beta1.Plan"
+   }
+  ],
+  "cosmos.upgrade.v1beta1.MsgSoftwareUpgradeResponse": [],
+  "cosmos.upgrade.v1beta1.Plan": [
+   {
+    "name": "name",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "time",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "Time"
+   },
+   {
+    "name": "height",
+    "number": 3,
+    "wire": "varint",
+    "shape": "int64"
+   },
+   {
+    "name": "info",
+    "number": 4,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "upgraded_client_state",
+    "json_name": "upgradedClientState",
+    "number": 5,
+    "wire": "bytes",
+    "shape": "* Any"
+   }
+  ],
+  "cosmos.upgrade.v1beta1.SoftwareUpgradeProposal": [
+   {
+    "name": "title",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "description",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "plan",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "M:cosmos.upgrade.v1beta1.Plan"
+   }
+  ],
+  "cosmos.vesting.v1beta1.BaseVestingAccount": [
+   {
+    "name": "base_account",
+    "json_name": "baseAccount",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "* M:cosmos.auth.v1beta1.BaseAccount"
+   },
+   {
+    "name": "original_vesting",
+    "json_name": "originalVesting",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "[ M:cosmos.base.v1beta1.Coin"
+   },
+   {
+    "name": "delegated_free",
+    "json_name": "delegatedFree",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "[ M:cosmos.base.v1beta1.Coin"
+   },
+   {
+    "name": "delegated_vesting",
+    "json_name": "delegatedVesting",
+    "number": 4,
+    "wire": "bytes",
+    "shape": "[ M:cosmos.base.v1beta1.Coin"
+   },
+   {
+    "name": "end_time",
+    "json_name": "endTime",
+    "number": 5,
+    "wire": "varint",
+    "shape": "int64"
+   }
+  ],
+  "cosmos.vesting.v1beta1.ContinuousVestingAccount": [
+   {
+    "name": "base_vesting_account",
+    "json_name": "baseVestingAccount",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "* M:cosmos.vesting.v1beta1.BaseVestingAccount"
+   },
+   {
+    "name": "start_time",
+    "json_name": "startTime",
+    "number": 2,
+    "wire": "varint",
+    "shape": "int64"
+   }
+  ],
+  "cosmos.vesting.v1beta1.DelayedVestingAccount": [
+   {
+    "name": "base_vesting_account",
+    "json_name": "baseVestingAccount",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "* M:cosmos.vesting.v1beta1.BaseVestingAccount"
+   }
+  ],
+  "cosmos.vesting.v1beta1.MsgCreatePeriodicVestingAccount": [
+   {
+    "name": "from_address",
+    "json_name": "fromAddress",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "to_address",
+    "json_name": "toAddress",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "start_time",
+    "json_name": "startTime",
+    "number": 3,
+    "wire": "varint",
+    "shape": "int64"
+   },
+   {
+    "name": "vesting_periods",
+    "json_name": "vestingPeriods",
+    "number": 4,
+    "wire": "bytes",
+    "shape": "[ M:cosmos.vesting.v1beta1.Period"
+   }
+  ],
+  "cosmos.vesting.v1beta1.MsgCreatePeriodicVestingAccountResponse": [],
+  "cosmos.vesting.v1beta1.MsgCreatePermanentLockedAccount": [
+   {
+    "name": "from_address",
+    "json_name": "fromAddress",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "to_address",
+    "json_name": "toAddress",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "amount",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "[ M:cosmos.base.v1beta1.Coin"
+   }
+  ],
+  "cosmos.vesting.v1beta1.MsgCreatePermanentLockedAccountResponse": [],
+  "cosmos.vesting.v1beta1.MsgCreateVestingAccount": [
+   {
+    "name": "from_address",
+    "json_name": "fromAddress",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "to_address",
+    "json_name": "toAddress",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "amount",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "[ M:cosmos.base.v1beta1.Coin"
+   },
+   {
+    "name": "end_time",
+    "json_name": "endTime",
+    "number": 4,
+    "wire": "varint",
+    "shape": "int64"
+   },
+   {
+    "name": "delayed",
+    "number": 5,
+    "wire": "varint",
+    "shape": "bool"
+   }
+  ],
+  "cosmos.vesting.v1beta1.MsgCreateVestingAccountResponse": [],
+  "cosmos.vesting.v1beta1.Period": [
+   {
+    "name": "length",
+    "number": 1,
+    "wire": "varint",
+    "shape": "int64"
+   },
+   {
+    "name": "amount",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "[ M:cosmos.base.v1beta1.Coin"
+   }
+  ],
+  "cosmos.vesting.v1beta1.PeriodicVestingAccount": [
+   {
+    "name": "base_vesting_account",
+    "json_name": "baseVestingAccount",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "* M:cosmos.vesting.v1beta1.BaseVestingAccount"
+   },
+   {
+    "name": "start_time",
+    "json_name": "startTime",
+    "number": 2,
+    "wire": "varint",
+    "shape": "int64"
+   },
+   {
+    "name": "vesting_periods",
+    "json_name": "vestingPeriods",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "[ M:cosmos.vesting.v1beta1.Period"
+   }
+  ],
+  "cosmos.vesting.v1beta1.PermanentLockedAccount": [
+   {
+    "name": "base_vesting_account",
+    "json_name": "baseVestingAccount",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "* M:cosmos.vesting.v1beta1.BaseVestingAccount"
+   }
+  ],
+  "cosmwasm.wasm.v1.AcceptedMessageKeysFilter": [
+   {
+    "name": "keys",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "[ string"
+   }
+  ],
+  "cosmwasm.wasm.v1.AcceptedMessagesFilter": [
+   {
+    "name": "messages",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "[ J:types.RawContractMessage"
+   }
+  ],
+  "cosmwasm.wasm.v1.AccessConfig": [
+   {
+    "name": "permission",
+    "number": 1,
+    "wire": "varint",
+    "enum": "cosmwasm.wasm.v1.AccessType",
+    "shape": "AccessType"
+   },
+   {
+    "name": "addresses",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "[ string"
+   }
+  ],
+  "cosmwasm.wasm.v1.AccessConfigUpdate": [
+   {
+    "name": "code_id",
+    "json_name": "codeId",
+    "number": 1,
+    "wire": "varint",
+    "shape": "uint64"
+   },
+   {
+    "name": "instantiate_permission",
+    "json_name": "instantiatePermission",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "M:cosmwasm.wasm.v1.AccessConfig"
+   }
+  ],
+  "cosmwasm.wasm.v1.AllowAllMessagesFilter": [],
+  "cosmwasm.wasm.v1.ClearAdminProposal": [
+   {
+    "name": "title",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "description",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "contract",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "cosmwasm.wasm.v1.CodeGrant": [
+   {
+    "name": "code_hash",
+    "json_name": "codeHash",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "bytes"
+   },
+   {
+    "name": "instantiate_permission",
+    "json_name": "instantiatePermission",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "* M:cosmwasm.wasm.v1.AccessConfig"
+   }
+  ],
+  "cosmwasm.wasm.v1.CombinedLimit": [
+   {
+    "name": "calls_remaining",
+    "json_name": "callsRemaining",
+    "number": 1,
+    "wire": "varint",
+    "shape": "uint64"
+   },
+   {
+    "name": "amounts",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "[ M:cosmos.base.v1beta1.Coin"
+   }
+  ],
+  "cosmwasm.wasm.v1.ContractExecutionAuthorization": [
+   {
+    "name": "grants",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "[ M:cosmwasm.wasm.v1.ContractGrant"
+   }
+  ],
+  "cosmwasm.wasm.v1.ContractGrant": [
+   {
+    "name": "contract",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "limit",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "* Any"
+   },
+   {
+    "name": "filter",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "* Any"
+   }
+  ],
+  "cosmwasm.wasm.v1.ContractMigrationAuthorization": [
+   {
+    "name": "grants",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "[ M:cosmwasm.wasm.v1.ContractGrant"
+   }
+  ],
+  "cosmwasm.wasm.v1.ExecuteContractProposal": [
+   {
+    "name": "title",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "description",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "run_as",
+    "json_name": "runAs",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "contract",
+    "number": 4,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "msg",
+    "number": 5,
+    "wire": "bytes",
+    "shape": "J:types.RawContractMessage"
+   },
+   {
+    "name": "funds",
+    "number": 6,
+    "wire": "bytes",
+    "shape": "[ M:cosmos.base.v1beta1.Coin"
+   }
+  ],
+  "cosmwasm.wasm.v1.InstantiateContract2Proposal": [
+   {
+    "name": "title",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "description",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "run_as",
+    "json_name": "runAs",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "admin",
+    "number": 4,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "code_id",
+    "json_name": "codeId",
+    "number": 5,
+    "wire": "varint",
+    "shape": "uint64"
+   },
+   {
+    "name": "label",
+    "number": 6,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "msg",
+    "number": 7,
+    "wire": "bytes",
+    "shape": "J:types.RawContractMessage"
+   },
+   {
+    "name": "funds",
+    "number": 8,
+    "wire": "bytes",
+    "shape": "[ M:cosmos.base.v1beta1.Coin"
+   },
+   {
+    "name": "salt",
+    "number": 9,
+    "wire": "bytes",
+    "shape": "bytes"
+   },
+   {
+    "name": "fix_msg",
+    "json_name": "fixMsg",
+    "number": 10,
+    "wire": "varint",
+    "shape": "bool"
+   }
+  ],
+  "cosmwasm.wasm.v1.InstantiateContractProposal": [
+   {
+    "name": "title",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "description",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "run_as",
+    "json_name": "runAs",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "admin",
+    "number": 4,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "code_id",
+    "json_name": "codeId",
+    "number": 5,
+    "wire": "varint",
+    "shape": "uint64"
+   },
+   {
+    "name": "label",
+    "number": 6,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "msg",
+    "number": 7,
+    "wire": "bytes",
+    "shape": "J:types.RawContractMessage"
+   },
+   {
+    "name": "funds",
+    "number": 8,
+    "wire": "bytes",
+    "shape": "[ M:cosmos.base.v1beta1.Coin"
+   }
+  ],
+  "cosmwasm.wasm.v1.MaxCallsLimit": [
+   {
+    "name": "remaining",
+    "number": 1,
+    "wire": "varint",
+    "shape": "uint64"
+   }
+  ],
+  "cosmwasm.wasm.v1.MaxFundsLimit": [
+   {
+    "name": "amounts",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "[ M:cosmos.base.v1beta1.Coin"
+   }
+  ],
+  "cosmwasm.wasm.v1.MigrateContractProposal": [
+   {
+    "name": "title",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "description",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "contract",
+    "number": 4,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "code_id",
+    "json_name": "codeId",
+    "number": 5,
+    "wire": "varint",
+    "shape": "uint64"
+   },
+   {
+    "name": "msg",
+    "number": 6,
+    "wire": "bytes",
+    "shape": "J:types.RawContractMessage"
+   }
+  ],
+  "cosmwasm.wasm.v1.MsgAddCodeUploadParamsAddresses": [
+   {
+    "name": "authority",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "addresses",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "[ string"
+   }
+  ],
+  "cosmwasm.wasm.v1.MsgAddCodeUploadParamsAddressesResponse": [],
+  "cosmwasm.wasm.v1.MsgClearAdmin": [
+   {
+    "name": "sender",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "contract",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "cosmwasm.wasm.v1.MsgClearAdminResponse": [],
+  "cosmwasm.wasm.v1.MsgExecuteContract": [
+   {
+    "name": "sender",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "contract",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "msg",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "J:types.RawContractMessage"
+   },
+   {
+    "name": "funds",
+    "number": 5,
+    "wire": "bytes",
+    "shape": "[ M:cosmos.base.v1beta1.Coin"
+   }
+  ],
+  "cosmwasm.wasm.v1.MsgExecuteContractResponse": [
+   {
+    "name": "data",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "bytes"
+   }
+  ],
+  "cosmwasm.wasm.v1.MsgIBCCloseChannel": [
+   {
+    "name": "channel",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "cosmwasm.wasm.v1.MsgIBCSend": [
+   {
+    "name": "channel",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "timeout_height",
+    "json_name": "timeoutHeight",
+    "number": 4,
+    "wire": "varint",
+    "shape": "uint64"
+   },
+   {
+    "name": "timeout_timestamp",
+    "json_name": "timeoutTimestamp",
+    "number": 5,
+    "wire": "varint",
+    "shape": "uint64"
+   },
+   {
+    "name": "data",
+    "number": 6,
+    "wire": "bytes",
+    "shape": "bytes"
+   }
+  ],
+  "cosmwasm.wasm.v1.MsgInstantiateContract": [
+   {
+    "name": "sender",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "admin",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "code_id",
+    "json_name": "codeId",
+    "number": 3,
+    "wire": "varint",
+    "shape": "uint64"
+   },
+   {
+    "name": "label",
+    "number": 4,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "msg",
+    "number": 5,
+    "wire": "bytes",
+    "shape": "J:types.RawContractMessage"
+   },
+   {
+    "name": "funds",
+    "number": 6,
+    "wire": "bytes",
+    "shape": "[ M:cosmos.base.v1beta1.Coin"
+   }
+  ],
+  "cosmwasm.wasm.v1.MsgInstantiateContract2": [
+   {
+    "name": "sender",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "admin",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "code_id",
+    "json_name": "codeId",
+    "number": 3,
+    "wire": "varint",
+    "shape": "uint64"
+   },
+   {
+    "name": "label",
+    "number": 4,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "msg",
+    "number": 5,
+    "wire": "bytes",
+    "shape": "J:types.RawContractMessage"
+   },
+   {
+    "name": "funds",
+    "number": 6,
+    "wire": "bytes",
+    "shape": "[ M:cosmos.base.v1beta1.Coin"
+   },
+   {
+    "name": "salt",
+    "number": 7,
+    "wire": "bytes",
+    "shape": "bytes"
+   },
+   {
+    "name": "fix_msg",
+    "json_name": "fixMsg",
+    "number": 8,
+    "wire": "varint",
+    "shape": "bool"
+   }
+  ],
+  "cosmwasm.wasm.v1.MsgInstantiateContract2Response": [
+   {
+    "name": "address",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "data",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "bytes"
+   }
+  ],
+  "cosmwasm.wasm.v1.MsgInstantiateContractResponse": [
+   {
+    "name": "address",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "data",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "bytes"
+   }
+  ],
+  "cosmwasm.wasm.v1.MsgMigrateContract": [
+   {
+    "name": "sender",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "contract",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "code_id",
+    "json_name": "codeId",
+    "number": 3,
+    "wire": "varint",
+    "shape": "uint64"
+   },
+   {
+    "name": "msg",
+    "number": 4,
+    "wire": "bytes",
+    "shape": "J:types.RawContractMessage"
+   }
+  ],
+  "cosmwasm.wasm.v1.MsgMigrateContractResponse": [
+   {
+    "name": "data",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "bytes"
+   }
+  ],
+  "cosmwasm.wasm.v1.MsgPinCodes": [
+   {
+    "name": "authority",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "code_ids",
+    "json_name": "codeIds",
+    "number": 2,
+    "wire": "varint",
+    "packed": true,
+    "shape": "[ uint64"
+   }
+  ],
+  "cosmwasm.wasm.v1.MsgPinCodesResponse": [],
+  "cosmwasm.wasm.v1.MsgRemoveCodeUploadParamsAddresses": [
+   {
+    "name": "authority",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "addresses",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "[ string"
+   }
+  ],
+  "cosmwasm.wasm.v1.MsgRemoveCodeUploadParamsAddressesResponse": [],
+  "cosmwasm.wasm.v1.MsgStoreAndInstantiateContract": [
+   {
+    "name": "authority",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "wasm_byte_code",
+    "json_name": "wasmByteCode",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "bytes"
+   },
+   {
+    "name": "instantiate_permission",
+    "json_name": "instantiatePermission",
+    "number": 4,
+    "wire": "bytes",
+    "shape": "* M:cosmwasm.wasm.v1.AccessConfig"
+   },
+   {
+    "name": "unpin_code",
+    "json_name": "unpinCode",
+    "number": 5,
+    "wire": "varint",
+    "shape": "bool"
+   },
+   {
+    "name": "admin",
+    "number": 6,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "label",
+    "number": 7,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "msg",
+    "number": 8,
+    "wire": "bytes",
+    "shape": "J:types.RawContractMessage"
+   },
+   {
+    "name": "funds",
+    "number": 9,
+    "wire": "bytes",
+    "shape": "[ M:cosmos.base.v1beta1.Coin"
+   },
+   {
+    "name": "source",
+    "number": 10,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "builder",
+    "number": 11,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "code_hash",
+    "json_name": "codeHash",
+    "number": 12,
+    "wire": "bytes",
+    "shape": "bytes"
+   }
+  ],
+  "cosmwasm.wasm.v1.MsgStoreAndInstantiateContractResponse": [
+   {
+    "name": "address",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "data",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "bytes"
+   }
+  ],
+  "cosmwasm.wasm.v1.MsgStoreAndMigrateContract": [
+   {
+    "name": "authority",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "wasm_byte_code",
+    "json_name": "wasmByteCode",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "bytes"
+   },
+   {
+    "name": "instantiate_permission",
+    "json_name": "instantiatePermission",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "* M:cosmwasm.wasm.v1.AccessConfig"
+   },
+   {
+    "name": "contract",
+    "number": 4,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "msg",
+    "number": 5,
+    "wire": "bytes",
+    "shape": "J:types.RawContractMessage"
+   }
+  ],
+  "cosmwasm.wasm.v1.MsgStoreAndMigrateContractResponse": [
+   {
+    "name": "code_id",
+    "json_name": "codeId",
+    "number": 1,
+    "wire": "varint",
+    "shape": "uint64"
+   },
+   {
+    "name": "checksum",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "bytes"
+   },
+   {
+    "name": "data",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "bytes"
+   }
+  ],
+  "cosmwasm.wasm.v1.MsgStoreCode": [
+   {
+    "name": "sender",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "wasm_byte_code",
+    "json_name": "wasmByteCode",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "bytes"
+   },
+   {
+    "name": "instantiate_permission",
+    "json_name": "instantiatePermission",
+    "number": 5,
+    "wire": "bytes",
+    "shape": "* M:cosmwasm.wasm.v1.AccessConfig"
+   }
+  ],
+  "cosmwasm.wasm.v1.MsgStoreCodeResponse": [
+   {
+    "name": "code_id",
+    "json_name": "codeId",
+    "number": 1,
+    "wire": "varint",
+    "shape": "uint64"
+   },
+   {
+    "name": "checksum",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "bytes"
+   }
+  ],
+  "cosmwasm.wasm.v1.MsgSudoContract": [
+   {
+    "name": "authority",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "contract",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "msg",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "J:types.RawContractMessage"
+   }
+  ],
+  "cosmwasm.wasm.v1.MsgSudoContractResponse": [
+   {
+    "name": "data",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "bytes"
+   }
+  ],
+  "cosmwasm.wasm.v1.MsgUnpinCodes": [
+   {
+    "name": "authority",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "code_ids",
+    "json_name": "codeIds",
+    "number": 2,
+    "wire": "varint",
+    "packed": true,
+    "shape": "[ uint64"
+   }
+  ],
+  "cosmwasm.wasm.v1.MsgUnpinCodesResponse": [],
+  "cosmwasm.wasm.v1.MsgUpdateAdmin": [
+   {
+    "name": "sender",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "new_admin",
+    "json_name": "newAdmin",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "contract",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "cosmwasm.wasm.v1.MsgUpdateAdminResponse": [],
+  "cosmwasm.wasm.v1.MsgUpdateContractLabel": [
+   {
+    "name": "sender",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "new_label",
+    "json_name": "newLabel",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "contract",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "cosmwasm.wasm.v1.MsgUpdateContractLabelResponse": [],
+  "cosmwasm.wasm.v1.MsgUpdateInstantiateConfig": [
+   {
+    "name": "sender",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "code_id",
+    "json_name": "codeId",
+    "number": 2,
+    "wire": "varint",
+    "shape": "uint64"
+   },
+   {
+    "name": "new_instantiate_permission",
+    "json_name": "newInstantiatePermission",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "* M:cosmwasm.wasm.v1.AccessConfig"
+   }
+  ],
+  "cosmwasm.wasm.v1.MsgUpdateInstantiateConfigResponse": [],
+  "cosmwasm.wasm.v1.MsgUpdateParams": [
+   {
+    "name": "authority",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "params",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "M:cosmwasm.wasm.v1.Params"
+   }
+  ],
+  "cosmwasm.wasm.v1.MsgUpdateParamsResponse": [],
+  "cosmwasm.wasm.v1.Params": [
+   {
+    "name": "code_upload_access",
+    "json_name": "codeUploadAccess",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "M:cosmwasm.wasm.v1.AccessConfig"
+   },
+   {
+    "name": "instantiate_default_permission",
+    "json_name": "instantiateDefaultPermission",
+    "number": 2,
+    "wire": "varint",
+    "enum": "cosmwasm.wasm.v1.AccessType",
+    "shape": "AccessType"
+   }
+  ],
+  "cosmwasm.wasm.v1.PinCodesProposal": [
+   {
+    "name": "title",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "description",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "code_ids",
+    "json_name": "codeIds",
+    "number": 3,
+    "wire": "varint",
+    "packed": true,
+    "shape": "[ uint64"
+   }
+  ],
+  "cosmwasm.wasm.v1.StoreAndInstantiateContractProposal": [
+   {
+    "name": "title",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "description",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "run_as",
+    "json_name": "runAs",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "wasm_byte_code",
+    "json_name": "wasmByteCode",
+    "number": 4,
+    "wire": "bytes",
+    "shape": "bytes"
+   },
+   {
+    "name": "instantiate_permission",
+    "json_name": "instantiatePermission",
+    "number": 5,
+    "wire": "bytes",
+    "shape": "* M:cosmwasm.wasm.v1.AccessConfig"
+   },
+   {
+    "name": "unpin_code",
+    "json_name": "unpinCode",
+    "number": 6,
+    "wire": "varint",
+    "shape": "bool"
+   },
+   {
+    "name": "admin",
+    "number": 7,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "label",
+    "number": 8,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "msg",
+    "number": 9,
+    "wire": "bytes",
+    "shape": "J:types.RawContractMessage"
+   },
+   {
+    "name": "funds",
+    "number": 10,
+    "wire": "bytes",
+    "shape": "[ M:cosmos.base.v1beta1.Coin"
+   },
+   {
+    "name": "source",
+    "number": 11,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "builder",
+    "number": 12,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "code_hash",
+    "json_name": "codeHash",
+    "number": 13,
+    "wire": "bytes",
+    "shape": "bytes"
+   }
+  ],
+  "cosmwasm.wasm.v1.StoreCodeAuthorization": [
+   {
+    "name": "grants",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "[ M:cosmwasm.wasm.v1.CodeGrant"
+   }
+  ],
+  "cosmwasm.wasm.v1.StoreCodeProposal": [
+   {
+    "name": "title",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "description",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "run_as",
+    "json_name": "runAs",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "wasm_byte_code",
+    "json_name": "wasmByteCode",
+    "number": 4,
+    "wire": "bytes",
+    "shape": "bytes"
+   },
+   {
+    "name": "instantiate_permission",
+    "json_name": "instantiatePermission",
+    "number": 7,
+    "wire": "bytes",
+    "shape": "* M:cosmwasm.wasm.v1.AccessConfig"
+   },
+   {
+    "name": "unpin_code",
+    "json_name": "unpinCode",
+    "number": 8,
+    "wire": "varint",
+    "shape": "bool"
+   },
+   {
+    "name": "source",
+    "number": 9,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "builder",
+    "number": 10,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "code_hash",
+    "json_name": "codeHash",
+    "number": 11,
+    "wire": "bytes",
+    "shape": "bytes"
+   }
+  ],
+  "cosmwasm.wasm.v1.SudoContractProposal": [
+   {
+    "name": "title",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "description",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "contract",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "msg",
+    "number": 4,
+    "wire": "bytes",
+    "shape": "J:types.RawContractMessage"
+   }
+  ],
+  "cosmwasm.wasm.v1.UnpinCodesProposal": [
+   {
+    "name": "title",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "description",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "code_ids",
+    "json_name": "codeIds",
+    "number": 3,
+    "wire": "varint",
+    "packed": true,
+    "shape": "[ uint64"
+   }
+  ],
+  "cosmwasm.wasm.v1.UpdateAdminProposal": [
+   {
+    "name": "title",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "description",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "new_admin",
+    "json_name": "newAdmin",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "contract",
+    "number": 4,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "cosmwasm.wasm.v1.UpdateInstantiateConfigProposal": [
+   {
+    "name": "title",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "description",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "access_config_updates",
+    "json_name": "accessConfigUpdates",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "[ M:cosmwasm.wasm.v1.AccessConfigUpdate"
+   }
+  ],
+  "feemarket.feemarket.v1.MsgParams": [
+   {
+    "name": "params",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "M:feemarket.feemarket.v1.Params"
+   },
+   {
+    "name": "authority",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "feemarket.feemarket.v1.MsgParamsResponse": [],
+  "feemarket.feemarket.v1.Params": [
+   {
+    "name": "alpha",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "C:math.LegacyDec"
+   },
+   {
+    "name": "beta",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "C:math.LegacyDec"
+   },
+   {
+    "name": "gamma",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "C:math.LegacyDec"
+   },
+   {
+    "name": "delta",
+    "number": 4,
+    "wire": "bytes",
+    "shape": "C:math.LegacyDec"
+   },
+   {
+    "name": "min_base_gas_price",
+    "json_name": "minBaseGasPrice",
+    "number": 5,
+    "wire": "bytes",
+    "shape": "C:math.LegacyDec"
+   },
+   {
+    "name": "min_learning_rate",
+    "json_name": "minLearningRate",
+    "number": 6,
+    "wire": "bytes",
+    "shape": "C:math.LegacyDec"
+   },
+   {
+    "name": "max_learning_rate",
+    "json_name": "maxLearningRate",
+    "number": 7,
+    "wire": "bytes",
+    "shape": "C:math.LegacyDec"
+   },
+   {
+    "name": "max_block_utilization",
+    "json_name": "maxBlockUtilization",
+    "number": 8,
+    "wire": "varint",
+    "shape": "uint64"
+   },
+   {
+    "name": "window",
+    "number": 9,
+    "wire": "varint",
+    "shape": "uint64"
+   },
+   {
+    "name": "fee_denom",
+    "json_name": "feeDenom",
+    "number": 10,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "enabled",
+    "number": 11,
+    "wire": "varint",
+    "shape": "bool"
+   },
+   {
+    "name": "distribute_fees",
+    "json_name": "distributeFees",
+    "number": 12,
+    "wire": "varint",
+    "shape": "bool"
+   }
+  ],
+  "gaia.liquid.v1beta1.MsgDisableTokenizeShares": [
+   {
+    "name": "delegator_address",
+    "json_name": "delegatorAddress",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "gaia.liquid.v1beta1.MsgDisableTokenizeSharesResponse": [],
+  "gaia.liquid.v1beta1.MsgEnableTokenizeShares": [
+   {
+    "name": "delegator_address",
+    "json_name": "delegatorAddress",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "gaia.liquid.v1beta1.MsgEnableTokenizeSharesResponse": [
+   {
+    "name": "completion_time",
+    "json_name": "completionTime",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "Time"
+   }
+  ],
+  "gaia.liquid.v1beta1.MsgRedeemTokensForShares": [
+   {
+    "name": "delegator_address",
+    "json_name": "delegatorAddress",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "amount",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "M:cosmos.base.v1beta1.Coin"
+   }
+  ],
+  "gaia.liquid.v1beta1.MsgRedeemTokensForSharesResponse": [
+   {
+    "name": "amount",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "M:cosmos.base.v1beta1.Coin"
+   }
+  ],
+  "gaia.liquid.v1beta1.MsgTokenizeShares": [
+   {
+    "name": "delegator_address",
+    "json_name": "delegatorAddress",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "validator_address",
+    "json_name": "validatorAddress",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "amount",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "M:cosmos.base.v1beta1.Coin"
+   },
+   {
+    "name": "tokenized_share_owner",
+    "json_name": "tokenizedShareOwner",
+    "number": 4,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "gaia.liquid.v1beta1.MsgTokenizeSharesResponse": [
+   {
+    "name": "amount",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "M:cosmos.base.v1beta1.Coin"
+   }
+  ],
+  "gaia.liquid.v1beta1.MsgTransferTokenizeShareRecord": [
+   {
+    "name": "tokenize_share_record_id",
+    "json_name": "tokenizeShareRecordId",
+    "number": 1,
+    "wire": "varint",
+    "shape": "uint64"
+   },
+   {
+    "name": "sender",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "new_owner",
+    "json_name": "newOwner",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "gaia.liquid.v1beta1.MsgTransferTokenizeShareRecordResponse": [],
+  "gaia.liquid.v1beta1.MsgUpdateParams": [
+   {
+    "name": "authority",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "params",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "M:gaia.liquid.v1beta1.Params"
+   }
+  ],
+  "gaia.liquid.v1beta1.MsgUpdateParamsResponse": [],
+  "gaia.liquid.v1beta1.MsgWithdrawAllTokenizeShareRecordReward": [
+   {
+    "name": "owner_address",
+    "json_name": "ownerAddress",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "gaia.liquid.v1beta1.MsgWithdrawAllTokenizeShareRecordRewardResponse": [],
+  "gaia.liquid.v1beta1.MsgWithdrawTokenizeShareRecordReward": [
+   {
+    "name": "owner_address",
+    "json_name": "ownerAddress",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "record_id",
+    "json_name": "recordId",
+    "number": 2,
+    "wire": "varint",
+    "shape": "uint64"
+   }
+  ],
+  "gaia.liquid.v1beta1.MsgWithdrawTokenizeShareRecordRewardResponse": [],
+  "gaia.liquid.v1beta1.Params": [
+   {
+    "name": "global_liquid_staking_cap",
+    "json_name": "globalLiquidStakingCap",
+    "number": 8,
+    "wire": "bytes",
+    "shape": "C:math.LegacyDec"
+   },
+   {
+    "name": "validator_liquid_staking_cap",
+    "json_name": "validatorLiquidStakingCap",
+    "number": 9,
+    "wire": "bytes",
+    "shape": "C:math.LegacyDec"
+   }
+  ],
+  "gaia.metaprotocols.ExtensionData": [
+   {
+    "name": "protocol_id",
+    "json_name": "protocolId",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "protocol_version",
+    "json_name": "protocolVersion",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "data",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "bytes"
+   }
+  ],
+  "ibc.applications.interchain_accounts.controller.v1.MsgRegisterInterchainAccount": [
+   {
+    "name": "owner",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "connection_id",
+    "json_name": "connectionId",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "version",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "ordering",
+    "number": 4,
+    "wire": "varint",
+    "enum": "ibc.core.channel.v1.Order",
+    "shape": "int32"
+   }
+  ],
+  "ibc.applications.interchain_accounts.controller.v1.MsgRegisterInterchainAccountResponse": [
+   {
+    "name": "channel_id",
+    "json_name": "channelId",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "port_id",
+    "json_name": "portId",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "ibc.applications.interchain_accounts.controller.v1.MsgSendTx": [
+   {
+    "name": "owner",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "connection_id",
+    "json_name": "connectionId",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "packet_data",
+    "json_name": "packetData",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "M:ibc.applications.interchain_accounts.v1.InterchainAccountPacketData"
+   },
+   {
+    "name": "relative_timeout",
+    "json_name": "relativeTimeout",
+    "number": 4,
+    "wire": "varint",
+    "shape": "uint64"
+   }
+  ],
+  "ibc.applications.interchain_accounts.controller.v1.MsgSendTxResponse": [
+   {
+    "name": "sequence",
+    "number": 1,
+    "wire": "varint",
+    "shape": "uint64"
+   }
+  ],
+  "ibc.applications.interchain_accounts.controller.v1.MsgUpdateParams": [
+   {
+    "name": "signer",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "params",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "M:ibc.applications.interchain_accounts.controller.v1.Params"
+   }
+  ],
+  "ibc.applications.interchain_accounts.controller.v1.MsgUpdateParamsResponse": [],
+  "ibc.applications.interchain_accounts.controller.v1.Params": [
+   {
+    "name": "controller_enabled",
+    "json_name": "controllerEnabled",
+    "number": 1,
+    "wire": "varint",
+    "shape": "bool"
+   }
+  ],
+  "ibc.applications.interchain_accounts.host.v1.MsgModuleQuerySafe": [
+   {
+    "name": "signer",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "requests",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "[ M:ibc.applications.interchain_accounts.host.v1.QueryRequest"
+   }
+  ],
+  "ibc.applications.interchain_accounts.host.v1.MsgModuleQuerySafeResponse": [
+   {
+    "name": "height",
+    "number": 1,
+    "wire": "varint",
+    "shape": "uint64"
+   },
+   {
+    "name": "responses",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "[ bytes"
+   }
+  ],
+  "ibc.applications.interchain_accounts.host.v1.MsgUpdateParams": [
+   {
+    "name": "signer",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "params",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "M:ibc.applications.interchain_accounts.host.v1.Params"
+   }
+  ],
+  "ibc.applications.interchain_accounts.host.v1.MsgUpdateParamsResponse": [],
+  "ibc.applications.interchain_accounts.host.v1.Params": [
+   {
+    "name": "host_enabled",
+    "json_name": "hostEnabled",
+    "number": 1,
+    "wire": "varint",
+    "shape": "bool"
+   },
+   {
+    "name": "allow_messages",
+    "json_name": "allowMessages",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "[ string"
+   }
+  ],
+  "ibc.applications.interchain_accounts.host.v1.QueryRequest": [
+   {
+    "name": "path",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "data",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "bytes"
+   }
+  ],
+  "ibc.applications.interchain_accounts.v1.CosmosTx": [
+   {
+    "name": "messages",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "[ * Any"
+   }
+  ],
+  "ibc.applications.interchain_accounts.v1.InterchainAccount": [
+   {
+    "name": "base_account",
+    "json_name": "baseAccount",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "* M:cosmos.auth.v1beta1.BaseAccount"
+   },
+   {
+    "name": "account_owner",
+    "json_name": "accountOwner",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "ibc.applications.interchain_accounts.v1.InterchainAccountPacketData": [
+   {
+    "name": "type",
+    "number": 1,
+    "wire": "varint",
+    "enum": "ibc.applications.interchain_accounts.v1.Type",
+    "shape": "int32"
+   },
+   {
+    "name": "data",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "bytes"
+   },
+   {
+    "name": "memo",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "ibc.applications.transfer.v1.Allocation": [
+   {
+    "name": "source_port",
+    "json_name": "sourcePort",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "source_channel",
+    "json_name": "sourceChannel",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "spend_limit",
+    "json_name": "spendLimit",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "[ M:cosmos.base.v1beta1.Coin"
+   },
+   {
+    "name": "allow_list",
+    "json_name": "allowList",
+    "number": 4,
+    "wire": "bytes",
+    "shape": "[ string"
+   },
+   {
+    "name": "allowed_packet_data",
+    "json_name": "allowedPacketData",
+    "number": 5,
+    "wire": "bytes",
+    "shape": "[ string"
+   }
+  ],
+  "ibc.applications.transfer.v1.MsgTransfer": [
+   {
+    "name": "source_port",
+    "json_name": "sourcePort",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "source_channel",
+    "json_name": "sourceChannel",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "token",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "M:cosmos.base.v1beta1.Coin"
+   },
+   {
+    "name": "sender",
+    "number": 4,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "receiver",
+    "number": 5,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "timeout_height",
+    "json_name": "timeoutHeight",
+    "number": 6,
+    "wire": "bytes",
+    "shape": "M:ibc.core.client.v1.Height"
+   },
+   {
+    "name": "timeout_timestamp",
+    "json_name": "timeoutTimestamp",
+    "number": 7,
+    "wire": "varint",
+    "shape": "uint64"
+   },
+   {
+    "name": "memo",
+    "number": 8,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "encoding",
+    "number": 9,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "ibc.applications.transfer.v1.MsgTransferResponse": [
+   {
+    "name": "sequence",
+    "number": 1,
+    "wire": "varint",
+    "shape": "uint64"
+   }
+  ],
+  "ibc.applications.transfer.v1.MsgUpdateParams": [
+   {
+    "name": "signer",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "params",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "M:ibc.applications.transfer.v1.Params"
+   }
+  ],
+  "ibc.applications.transfer.v1.MsgUpdateParamsResponse": [],
+  "ibc.applications.transfer.v1.Params": [
+   {
+    "name": "send_enabled",
+    "json_name": "sendEnabled",
+    "number": 1,
+    "wire": "varint",
+    "shape": "bool"
+   },
+   {
+    "name": "receive_enabled",
+    "json_name": "receiveEnabled",
+    "number": 2,
+    "wire": "varint",
+    "shape": "bool"
+   }
+  ],
+  "ibc.applications.transfer.v1.TransferAuthorization": [
+   {
+    "name": "allocations",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "[ M:ibc.applications.transfer.v1.Allocation"
+   }
+  ],
+  "ibc.core.channel.v1.Channel": [
+   {
+    "name": "state",
+    "number": 1,
+    "wire": "varint",
+    "enum": "ibc.core.channel.v1.State",
+    "shape": "int32"
+   },
+   {
+    "name": "ordering",
+    "number": 2,
+    "wire": "varint",
+    "enum": "ibc.core.channel.v1.Order",
+    "shape": "int32"
+   },
+   {
+    "name": "counterparty",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "M:ibc.core.channel.v1.Counterparty"
+   },
+   {
+    "name": "connection_hops",
+    "json_name": "connectionHops",
+    "number": 4,
+    "wire": "bytes",
+    "shape": "[ string"
+   },
+   {
+    "name": "version",
+    "number": 5,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "ibc.core.channel.v1.Counterparty": [
+   {
+    "name": "port_id",
+    "json_name": "portId",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "channel_id",
+    "json_name": "channelId",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "ibc.core.channel.v1.MsgAcknowledgement": [
+   {
+    "name": "packet",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "M:ibc.core.channel.v1.Packet"
+   },
+   {
+    "name": "acknowledgement",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "bytes"
+   },
+   {
+    "name": "proof_acked",
+    "json_name": "proofAcked",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "bytes"
+   },
+   {
+    "name": "proof_height",
+    "json_name": "proofHeight",
+    "number": 4,
+    "wire": "bytes",
+    "shape": "M:ibc.core.client.v1.Height"
+   },
+   {
+    "name": "signer",
+    "number": 5,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "ibc.core.channel.v1.MsgAcknowledgementResponse": [
+   {
+    "name": "result",
+    "number": 1,
+    "wire": "varint",
+    "enum": "ibc.core.channel.v1.ResponseResultType",
+    "shape": "int32"
+   }
+  ],
+  "ibc.core.channel.v1.MsgChannelCloseConfirm": [
+   {
+    "name": "port_id",
+    "json_name": "portId",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "channel_id",
+    "json_name": "channelId",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "proof_init",
+    "json_name": "proofInit",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "bytes"
+   },
+   {
+    "name": "proof_height",
+    "json_name": "proofHeight",
+    "number": 4,
+    "wire": "bytes",
+    "shape": "M:ibc.core.client.v1.Height"
+   },
+   {
+    "name": "signer",
+    "number": 5,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "ibc.core.channel.v1.MsgChannelCloseConfirmResponse": [],
+  "ibc.core.channel.v1.MsgChannelCloseInit": [
+   {
+    "name": "port_id",
+    "json_name": "portId",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "channel_id",
+    "json_name": "channelId",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "signer",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "ibc.core.channel.v1.MsgChannelCloseInitResponse": [],
+  "ibc.core.channel.v1.MsgChannelOpenAck": [
+   {
+    "name": "port_id",
+    "json_name": "portId",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "channel_id",
+    "json_name": "channelId",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "counterparty_channel_id",
+    "json_name": "counterpartyChannelId",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "counterparty_version",
+    "json_name": "counterpartyVersion",
+    "number": 4,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "proof_try",
+    "json_name": "proofTry",
+    "number": 5,
+    "wire": "bytes",
+    "shape": "bytes"
+   },
+   {
+    "name": "proof_height",
+    "json_name": "proofHeight",
+    "number": 6,
+    "wire": "bytes",
+    "shape": "M:ibc.core.client.v1.Height"
+   },
+   {
+    "name": "signer",
+    "number": 7,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "ibc.core.channel.v1.MsgChannelOpenAckResponse": [],
+  "ibc.core.channel.v1.MsgChannelOpenConfirm": [
+   {
+    "name": "port_id",
+    "json_name": "portId",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "channel_id",
+    "json_name": "channelId",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "proof_ack",
+    "json_name": "proofAck",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "bytes"
+   },
+   {
+    "name": "proof_height",
+    "json_name": "proofHeight",
+    "number": 4,
+    "wire": "bytes",
+    "shape": "M:ibc.core.client.v1.Height"
+   },
+   {
+    "name": "signer",
+    "number": 5,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "ibc.core.channel.v1.MsgChannelOpenConfirmResponse": [],
+  "ibc.core.channel.v1.MsgChannelOpenInit": [
+   {
+    "name": "port_id",
+    "json_name": "portId",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "channel",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "M:ibc.core.channel.v1.Channel"
+   },
+   {
+    "name": "signer",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "ibc.core.channel.v1.MsgChannelOpenInitResponse": [
+   {
+    "name": "channel_id",
+    "json_name": "channelId",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "version",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "ibc.core.channel.v1.MsgChannelOpenTry": [
+   {
+    "name": "port_id",
+    "json_name": "portId",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "previous_channel_id",
+    "json_name": "previousChannelId",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "channel",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "M:ibc.core.channel.v1.Channel"
+   },
+   {
+    "name": "counterparty_version",
+    "json_name": "counterpartyVersion",
+    "number": 4,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "proof_init",
+    "json_name": "proofInit",
+    "number": 5,
+    "wire": "bytes",
+    "shape": "bytes"
+   },
+   {
+    "name": "proof_height",
+    "json_name": "proofHeight",
+    "number": 6,
+    "wire": "bytes",
+    "shape": "M:ibc.core.client.v1.Height"
+   },
+   {
+    "name": "signer",
+    "number": 7,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "ibc.core.channel.v1.MsgChannelOpenTryResponse": [
+   {
+    "name": "version",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "channel_id",
+    "json_name": "channelId",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "ibc.core.channel.v1.MsgRecvPacket": [
+   {
+    "name": "packet",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "M:ibc.core.channel.v1.Packet"
+   },
+   {
+    "name": "proof_commitment",
+    "json_name": "proofCommitment",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "bytes"
+   },
+   {
+    "name": "proof_height",
+    "json_name": "proofHeight",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "M:ibc.core.client.v1.Height"
+   },
+   {
+    "name": "signer",
+    "number": 4,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "ibc.core.channel.v1.MsgRecvPacketResponse": [
+   {
+    "name": "result",
+    "number": 1,
+    "wire": "varint",
+    "enum": "ibc.core.channel.v1.ResponseResultType",
+    "shape": "int32"
+   }
+  ],
+  "ibc.core.channel.v1.MsgTimeout": [
+   {
+    "name": "packet",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "M:ibc.core.channel.v1.Packet"
+   },
+   {
+    "name": "proof_unreceived",
+    "json_name": "proofUnreceived",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "bytes"
+   },
+   {
+    "name": "proof_height",
+    "json_name": "proofHeight",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "M:ibc.core.client.v1.Height"
+   },
+   {
+    "name": "next_sequence_recv",
+    "json_name": "nextSequenceRecv",
+    "number": 4,
+    "wire": "varint",
+    "shape": "uint64"
+   },
+   {
+    "name": "signer",
+    "number": 5,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "ibc.core.channel.v1.MsgTimeoutOnClose": [
+   {
+    "name": "packet",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "M:ibc.core.channel.v1.Packet"
+   },
+   {
+    "name": "proof_unreceived",
+    "json_name": "proofUnreceived",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "bytes"
+   },
+   {
+    "name": "proof_close",
+    "json_name": "proofClose",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "bytes"
+   },
+   {
+    "name": "proof_height",
+    "json_name": "proofHeight",
+    "number": 4,
+    "wire": "bytes",
+    "shape": "M:ibc.core.client.v1.Height"
+   },
+   {
+    "name": "next_sequence_recv",
+    "json_name": "nextSequenceRecv",
+    "number": 5,
+    "wire": "varint",
+    "shape": "uint64"
+   },
+   {
+    "name": "signer",
+    "number": 6,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "ibc.core.channel.v1.MsgTimeoutOnCloseResponse": [
+   {
+    "name": "result",
+    "number": 1,
+    "wire": "varint",
+    "enum": "ibc.core.channel.v1.ResponseResultType",
+    "shape": "int32"
+   }
+  ],
+  "ibc.core.channel.v1.MsgTimeoutResponse": [
+   {
+    "name": "result",
+    "number": 1,
+    "wire": "varint",
+    "enum": "ibc.core.channel.v1.ResponseResultType",
+    "shape": "int32"
+   }
+  ],
+  "ibc.core.channel.v1.Packet": [
+   {
+    "name": "sequence",
+    "number": 1,
+    "wire": "varint",
+    "shape": "uint64"
+   },
+   {
+    "name": "source_port",
+    "json_name": "sourcePort",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "source_channel",
+    "json_name": "sourceChannel",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "destination_port",
+    "json_name": "destinationPort",
+    "number": 4,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "destination_channel",
+    "json_name": "destinationChannel",
+    "number": 5,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "data",
+    "number": 6,
+    "wire": "bytes",
+    "shape": "bytes"
+   },
+   {
+    "name": "timeout_height",
+    "json_name": "timeoutHeight",
+    "number": 7,
+    "wire": "bytes",
+    "shape": "M:ibc.core.client.v1.Height"
+   },
+   {
+    "name": "timeout_timestamp",
+    "json_name": "timeoutTimestamp",
+    "number": 8,
+    "wire": "varint",
+    "shape": "uint64"
+   }
+  ],
+  "ibc.core.channel.v2.Acknowledgement": [
+   {
+    "name": "app_acknowledgements",
+    "json_name": "appAcknowledgements",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "[ bytes"
+   }
+  ],
+  "ibc.core.channel.v2.MsgAcknowledgement": [
+   {
+    "name": "packet",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "M:ibc.core.channel.v2.Packet"
+   },
+   {
+    "name": "acknowledgement",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "M:ibc.core.channel.v2.Acknowledgement"
+   },
+   {
+    "name": "proof_acked",
+    "json_name": "proofAcked",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "bytes"
+   },
+   {
+    "name": "proof_height",
+    "json_name": "proofHeight",
+    "number": 4,
+    "wire": "bytes",
+    "shape": "M:ibc.core.client.v1.Height"
+   },
+   {
+    "name": "signer",
+    "number": 5,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "ibc.core.channel.v2.MsgAcknowledgementResponse": [
+   {
+    "name": "result",
+    "number": 1,
+    "wire": "varint",
+    "enum": "ibc.core.channel.v2.ResponseResultType",
+    "shape": "int32"
+   }
+  ],
+  "ibc.core.channel.v2.MsgRecvPacket": [
+   {
+    "name": "packet",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "M:ibc.core.channel.v2.Packet"
+   },
+   {
+    "name": "proof_commitment",
+    "json_name": "proofCommitment",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "bytes"
+   },
+   {
+    "name": "proof_height",
+    "json_name": "proofHeight",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "M:ibc.core.client.v1.Height"
+   },
+   {
+    "name": "signer",
+    "number": 4,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "ibc.core.channel.v2.MsgRecvPacketResponse": [
+   {
+    "name": "result",
+    "number": 1,
+    "wire": "varint",
+    "enum": "ibc.core.channel.v2.ResponseResultType",
+    "shape": "int32"
+   }
+  ],
+  "ibc.core.channel.v2.MsgSendPacket": [
+   {
+    "name": "source_client",
+    "json_name": "sourceClient",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "timeout_timestamp",
+    "json_name": "timeoutTimestamp",
+    "number": 2,
+    "wire": "varint",
+    "shape": "uint64"
+   },
+   {
+    "name": "payloads",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "[ M:ibc.core.channel.v2.Payload"
+   },
+   {
+    "name": "signer",
+    "number": 4,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "ibc.core.channel.v2.MsgSendPacketResponse": [
+   {
+    "name": "sequence",
+    "number": 1,
+    "wire": "varint",
+    "shape": "uint64"
+   }
+  ],
+  "ibc.core.channel.v2.MsgTimeout": [
+   {
+    "name": "packet",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "M:ibc.core.channel.v2.Packet"
+   },
+   {
+    "name": "proof_unreceived",
+    "json_name": "proofUnreceived",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "bytes"
+   },
+   {
+    "name": "proof_height",
+    "json_name": "proofHeight",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "M:ibc.core.client.v1.Height"
+   },
+   {
+    "name": "signer",
+    "number": 5,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "ibc.core.channel.v2.MsgTimeoutResponse": [
+   {
+    "name": "result",
+    "number": 1,
+    "wire": "varint",
+    "enum": "ibc.core.channel.v2.ResponseResultType",
+    "shape": "int32"
+   }
+  ],
+  "ibc.core.channel.v2.Packet": [
+   {
+    "name": "sequence",
+    "number": 1,
+    "wire": "varint",
+    "shape": "uint64"
+   },
+   {
+    "name": "source_client",
+    "json_name": "sourceClient",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "destination_client",
+    "json_name": "destinationClient",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "timeout_timestamp",
+    "json_name": "timeoutTimestamp",
+    "number": 4,
+    "wire": "varint",
+    "shape": "uint64"
+   },
+   {
+    "name": "payloads",
+    "number": 5,
+    "wire": "bytes",
+    "shape": "[ M:ibc.core.channel.v2.Payload"
+   }
+  ],
+  "ibc.core.channel.v2.Payload": [
+   {
+    "name": "source_port",
+    "json_name": "sourcePort",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "destination_port",
+    "json_name": "destinationPort",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "version",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "encoding",
+    "number": 4,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "value",
+    "number": 5,
+    "wire": "bytes",
+    "shape": "bytes"
+   }
+  ],
+  "ibc.core.client.v1.ClientUpdateProposal": [
+   {
+    "name": "title",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "description",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "subject_client_id",
+    "json_name": "subjectClientId",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "substitute_client_id",
+    "json_name": "substituteClientId",
+    "number": 4,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "ibc.core.client.v1.Height": [
+   {
+    "name": "revision_number",
+    "json_name": "revisionNumber",
+    "number": 1,
+    "wire": "varint",
+    "shape": "uint64"
+   },
+   {
+    "name": "revision_height",
+    "json_name": "revisionHeight",
+    "number": 2,
+    "wire": "varint",
+    "shape": "uint64"
+   }
+  ],
+  "ibc.core.client.v1.MsgCreateClient": [
+   {
+    "name": "client_state",
+    "json_name": "clientState",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "* Any"
+   },
+   {
+    "name": "consensus_state",
+    "json_name": "consensusState",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "* Any"
+   },
+   {
+    "name": "signer",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "ibc.core.client.v1.MsgCreateClientResponse": [
+   {
+    "name": "client_id",
+    "json_name": "clientId",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "ibc.core.client.v1.MsgDeleteClientCreator": [
+   {
+    "name": "client_id",
+    "json_name": "clientId",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "signer",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "ibc.core.client.v1.MsgDeleteClientCreatorResponse": [],
+  "ibc.core.client.v1.MsgIBCSoftwareUpgrade": [
+   {
+    "name": "plan",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "M:cosmos.upgrade.v1beta1.Plan"
+   },
+   {
+    "name": "upgraded_client_state",
+    "json_name": "upgradedClientState",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "* Any"
+   },
+   {
+    "name": "signer",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "ibc.core.client.v1.MsgIBCSoftwareUpgradeResponse": [],
+  "ibc.core.client.v1.MsgRecoverClient": [
+   {
+    "name": "subject_client_id",
+    "json_name": "subjectClientId",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "substitute_client_id",
+    "json_name": "substituteClientId",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "signer",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "ibc.core.client.v1.MsgRecoverClientResponse": [],
+  "ibc.core.client.v1.MsgSubmitMisbehaviour": [
+   {
+    "name": "client_id",
+    "json_name": "clientId",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "misbehaviour",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "* Any"
+   },
+   {
+    "name": "signer",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "ibc.core.client.v1.MsgSubmitMisbehaviourResponse": [],
+  "ibc.core.client.v1.MsgUpdateClient": [
+   {
+    "name": "client_id",
+    "json_name": "clientId",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "client_message",
+    "json_name": "clientMessage",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "* Any"
+   },
+   {
+    "name": "signer",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "ibc.core.client.v1.MsgUpdateClientResponse": [],
+  "ibc.core.client.v1.MsgUpdateParams": [
+   {
+    "name": "signer",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "params",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "M:ibc.core.client.v1.Params"
+   }
+  ],
+  "ibc.core.client.v1.MsgUpdateParamsResponse": [],
+  "ibc.core.client.v1.MsgUpgradeClient": [
+   {
+    "name": "client_id",
+    "json_name": "clientId",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "client_state",
+    "json_name": "clientState",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "* Any"
+   },
+   {
+    "name": "consensus_state",
+    "json_name": "consensusState",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "* Any"
+   },
+   {
+    "name": "proof_upgrade_client",
+    "json_name": "proofUpgradeClient",
+    "number": 4,
+    "wire": "bytes",
+    "shape": "bytes"
+   },
+   {
+    "name": "proof_upgrade_consensus_state",
+    "json_name": "proofUpgradeConsensusState",
+    "number": 5,
+    "wire": "bytes",
+    "shape": "bytes"
+   },
+   {
+    "name": "signer",
+    "number": 6,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "ibc.core.client.v1.MsgUpgradeClientResponse": [],
+  "ibc.core.client.v1.Params": [
+   {
+    "name": "allowed_clients",
+    "json_name": "allowedClients",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "[ string"
+   }
+  ],
+  "ibc.core.client.v1.UpgradeProposal": [
+   {
+    "name": "title",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "description",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "plan",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "M:cosmos.upgrade.v1beta1.Plan"
+   },
+   {
+    "name": "upgraded_client_state",
+    "json_name": "upgradedClientState",
+    "number": 4,
+    "wire": "bytes",
+    "shape": "* Any"
+   }
+  ],
+  "ibc.core.client.v2.Config": [
+   {
+    "name": "allowed_relayers",
+    "json_name": "allowedRelayers",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "[ string"
+   }
+  ],
+  "ibc.core.client.v2.MsgRegisterCounterparty": [
+   {
+    "name": "client_id",
+    "json_name": "clientId",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "counterparty_merkle_prefix",
+    "json_name": "counterpartyMerklePrefix",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "[ bytes"
+   },
+   {
+    "name": "counterparty_client_id",
+    "json_name": "counterpartyClientId",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "signer",
+    "number": 4,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "ibc.core.client.v2.MsgRegisterCounterpartyResponse": [],
+  "ibc.core.client.v2.MsgUpdateClientConfig": [
+   {
+    "name": "client_id",
+    "json_name": "clientId",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "config",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "M:ibc.core.client.v2.Config"
+   },
+   {
+    "name": "signer",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "ibc.core.client.v2.MsgUpdateClientConfigResponse": [],
+  "ibc.core.commitment.v1.MerklePrefix": [
+   {
+    "name": "key_prefix",
+    "json_name": "keyPrefix",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "bytes"
+   }
+  ],
+  "ibc.core.commitment.v1.MerkleRoot": [
+   {
+    "name": "hash",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "bytes"
+   }
+  ],
+  "ibc.core.commitment.v2.MerklePath": [
+   {
+    "name": "key_path",
+    "json_name": "keyPath",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "[ bytes"
+   }
+  ],
+  "ibc.core.connection.v1.Counterparty": [
+   {
+    "name": "client_id",
+    "json_name": "clientId",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "connection_id",
+    "json_name": "connectionId",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "prefix",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "M:ibc.core.commitment.v1.MerklePrefix"
+   }
+  ],
+  "ibc.core.connection.v1.MsgConnectionOpenAck": [
+   {
+    "name": "connection_id",
+    "json_name": "connectionId",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "counterparty_connection_id",
+    "json_name": "counterpartyConnectionId",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "version",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "* M:ibc.core.connection.v1.Version"
+   },
+   {
+    "name": "client_state",
+    "json_name": "clientState",
+    "number": 4,
+    "wire": "bytes",
+    "shape": "* Any"
+   },
+   {
+    "name": "proof_height",
+    "json_name": "proofHeight",
+    "number": 5,
+    "wire": "bytes",
+    "shape": "M:ibc.core.client.v1.Height"
+   },
+   {
+    "name": "proof_try",
+    "json_name": "proofTry",
+    "number": 6,
+    "wire": "bytes",
+    "shape": "bytes"
+   },
+   {
+    "name": "proof_client",
+    "json_name": "proofClient",
+    "number": 7,
+    "wire": "bytes",
+    "shape": "bytes"
+   },
+   {
+    "name": "proof_consensus",
+    "json_name": "proofConsensus",
+    "number": 8,
+    "wire": "bytes",
+    "shape": "bytes"
+   },
+   {
+    "name": "consensus_height",
+    "json_name": "consensusHeight",
+    "number": 9,
+    "wire": "bytes",
+    "shape": "M:ibc.core.client.v1.Height"
+   },
+   {
+    "name": "signer",
+    "number": 10,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "host_consensus_state_proof",
+    "json_name": "hostConsensusStateProof",
+    "number": 11,
+    "wire": "bytes",
+    "shape": "bytes"
+   }
+  ],
+  "ibc.core.connection.v1.MsgConnectionOpenAckResponse": [],
+  "ibc.core.connection.v1.MsgConnectionOpenConfirm": [
+   {
+    "name": "connection_id",
+    "json_name": "connectionId",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "proof_ack",
+    "json_name": "proofAck",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "bytes"
+   },
+   {
+    "name": "proof_height",
+    "json_name": "proofHeight",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "M:ibc.core.client.v1.Height"
+   },
+   {
+    "name": "signer",
+    "number": 4,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "ibc.core.connection.v1.MsgConnectionOpenConfirmResponse": [],
+  "ibc.core.connection.v1.MsgConnectionOpenInit": [
+   {
+    "name": "client_id",
+    "json_name": "clientId",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "counterparty",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "M:ibc.core.connection.v1.Counterparty"
+   },
+   {
+    "name": "version",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "* M:ibc.core.connection.v1.Version"
+   },
+   {
+    "name": "delay_period",
+    "json_name": "delayPeriod",
+    "number": 4,
+    "wire": "varint",
+    "shape": "uint64"
+   },
+   {
+    "name": "signer",
+    "number": 5,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "ibc.core.connection.v1.MsgConnectionOpenInitResponse": [],
+  "ibc.core.connection.v1.MsgConnectionOpenTry": [
+   {
+    "name": "client_id",
+    "json_name": "clientId",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "previous_connection_id",
+    "json_name": "previousConnectionId",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "client_state",
+    "json_name": "clientState",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "* Any"
+   },
+   {
+    "name": "counterparty",
+    "number": 4,
+    "wire": "bytes",
+    "shape": "M:ibc.core.connection.v1.Counterparty"
+   },
+   {
+    "name": "delay_period",
+    "json_name": "delayPeriod",
+    "number": 5,
+    "wire": "varint",
+    "shape": "uint64"
+   },
+   {
+    "name": "counterparty_versions",
+    "json_name": "counterpartyVersions",
+    "number": 6,
+    "wire": "bytes",
+    "shape": "[ * M:ibc.core.connection.v1.Version"
+   },
+   {
+    "name": "proof_height",
+    "json_name": "proofHeight",
+    "number": 7,
+    "wire": "bytes",
+    "shape": "M:ibc.core.client.v1.Height"
+   },
+   {
+    "name": "proof_init",
+    "json_name": "proofInit",
+    "number": 8,
+    "wire": "bytes",
+    "shape": "bytes"
+   },
+   {
+    "name": "proof_client",
+    "json_name": "proofClient",
+    "number": 9,
+    "wire": "bytes",
+    "shape": "bytes"
+   },
+   {
+    "name": "proof_consensus",
+    "json_name": "proofConsensus",
+    "number": 10,
+    "wire": "bytes",
+    "shape": "bytes"
+   },
+   {
+    "name": "consensus_height",
+    "json_name": "consensusHeight",
+    "number": 11,
+    "wire": "bytes",
+    "shape": "M:ibc.core.client.v1.Height"
+   },
+   {
+    "name": "signer",
+    "number": 12,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "host_consensus_state_proof",
+    "json_name": "hostConsensusStateProof",
+    "number": 13,
+    "wire": "bytes",
+    "shape": "bytes"
+   }
+  ],
+  "ibc.core.connection.v1.MsgConnectionOpenTryResponse": [],
+  "ibc.core.connection.v1.MsgUpdateParams": [
+   {
+    "name": "signer",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "params",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "M:ibc.core.connection.v1.Params"
+   }
+  ],
+  "ibc.core.connection.v1.MsgUpdateParamsResponse": [],
+  "ibc.core.connection.v1.Params": [
+   {
+    "name": "max_expected_time_per_block",
+    "json_name": "maxExpectedTimePerBlock",
+    "number": 1,
+    "wire": "varint",
+    "shape": "uint64"
+   }
+  ],
+  "ibc.core.connection.v1.Version": [
+   {
+    "name": "identifier",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "features",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "[ string"
+   }
+  ],
+  "ibc.lightclients.tendermint.v1.ClientState": [
+   {
+    "name": "chain_id",
+    "json_name": "chainId",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "trust_level",
+    "json_name": "trustLevel",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "M:ibc.lightclients.tendermint.v1.Fraction"
+   },
+   {
+    "name": "trusting_period",
+    "json_name": "trustingPeriod",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "Duration"
+   },
+   {
+    "name": "unbonding_period",
+    "json_name": "unbondingPeriod",
+    "number": 4,
+    "wire": "bytes",
+    "shape": "Duration"
+   },
+   {
+    "name": "max_clock_drift",
+    "json_name": "maxClockDrift",
+    "number": 5,
+    "wire": "bytes",
+    "shape": "Duration"
+   },
+   {
+    "name": "frozen_height",
+    "json_name": "frozenHeight",
+    "number": 6,
+    "wire": "bytes",
+    "shape": "M:ibc.core.client.v1.Height"
+   },
+   {
+    "name": "latest_height",
+    "json_name": "latestHeight",
+    "number": 7,
+    "wire": "bytes",
+    "shape": "M:ibc.core.client.v1.Height"
+   },
+   {
+    "name": "proof_specs",
+    "json_name": "proofSpecs",
+    "number": 8,
+    "wire": "bytes",
+    "shape": "[ * M:cosmos.ics23.v1.ProofSpec"
+   },
+   {
+    "name": "upgrade_path",
+    "json_name": "upgradePath",
+    "number": 9,
+    "wire": "bytes",
+    "shape": "[ string"
+   },
+   {
+    "name": "allow_update_after_expiry",
+    "json_name": "allowUpdateAfterExpiry",
+    "number": 10,
+    "wire": "varint",
+    "shape": "bool"
+   },
+   {
+    "name": "allow_update_after_misbehaviour",
+    "json_name": "allowUpdateAfterMisbehaviour",
+    "number": 11,
+    "wire": "varint",
+    "shape": "bool"
+   }
+  ],
+  "ibc.lightclients.tendermint.v1.ConsensusState": [
+   {
+    "name": "timestamp",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "Time"
+   },
+   {
+    "name": "root",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "M:ibc.core.commitment.v1.MerkleRoot"
+   },
+   {
+    "name": "next_validators_hash",
+    "json_name": "nextValidatorsHash",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "J:bytes.HexBytes"
+   }
+  ],
+  "ibc.lightclients.tendermint.v1.Fraction": [
+   {
+    "name": "numerator",
+    "number": 1,
+    "wire": "varint",
+    "shape": "uint64"
+   },
+   {
+    "name": "denominator",
+    "number": 2,
+    "wire": "varint",
+    "shape": "uint64"
+   }
+  ],
+  "ibc.lightclients.tendermint.v1.Header": [
+   {
+    "name": "signed_header",
+    "json_name": "signedHeader",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "* M:tendermint.types.SignedHeader"
+   },
+   {
+    "name": "validator_set",
+    "json_name": "validatorSet",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "* M:tendermint.types.ValidatorSet"
+   },
+   {
+    "name": "trusted_height",
+    "json_name": "trustedHeight",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "M:ibc.core.client.v1.Height"
+   },
+   {
+    "name": "trusted_validators",
+    "json_name": "trustedValidators",
+    "number": 4,
+    "wire": "bytes",
+    "shape": "* M:tendermint.types.ValidatorSet"
+   }
+  ],
+  "ibc.lightclients.tendermint.v1.Misbehaviour": [
+   {
+    "name": "client_id",
+    "json_name": "clientId",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "header_1",
+    "json_name": "header1",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "* M:ibc.lightclients.tendermint.v1.Header"
+   },
+   {
+    "name": "header_2",
+    "json_name": "header2",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "* M:ibc.lightclients.tendermint.v1.Header"
+   }
+  ],
+  "ibc.lightclients.wasm.v1.ClientMessage": [
+   {
+    "name": "data",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "bytes"
+   }
+  ],
+  "ibc.lightclients.wasm.v1.ClientState": [
+   {
+    "name": "data",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "bytes"
+   },
+   {
+    "name": "checksum",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "bytes"
+   },
+   {
+    "name": "latest_height",
+    "json_name": "latestHeight",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "M:ibc.core.client.v1.Height"
+   }
+  ],
+  "ibc.lightclients.wasm.v1.ConsensusState": [
+   {
+    "name": "data",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "bytes"
+   }
+  ],
+  "ibc.lightclients.wasm.v1.MsgMigrateContract": [
+   {
+    "name": "signer",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "client_id",
+    "json_name": "clientId",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "checksum",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "bytes"
+   },
+   {
+    "name": "msg",
+    "number": 4,
+    "wire": "bytes",
+    "shape": "bytes"
+   }
+  ],
+  "ibc.lightclients.wasm.v1.MsgMigrateContractResponse": [],
+  "ibc.lightclients.wasm.v1.MsgRemoveChecksum": [
+   {
+    "name": "signer",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "checksum",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "bytes"
+   }
+  ],
+  "ibc.lightclients.wasm.v1.MsgRemoveChecksumResponse": [],
+  "ibc.lightclients.wasm.v1.MsgStoreCode": [
+   {
+    "name": "signer",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "wasm_byte_code",
+    "json_name": "wasmByteCode",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "bytes"
+   }
+  ],
+  "ibc.lightclients.wasm.v1.MsgStoreCodeResponse": [
+   {
+    "name": "checksum",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "bytes"
+   }
+  ],
+  "osmosis.tokenfactory.v1beta1.MsgBurn": [
+   {
+    "name": "sender",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "amount",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "M:cosmos.base.v1beta1.Coin"
+   },
+   {
+    "name": "burnFromAddress",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "osmosis.tokenfactory.v1beta1.MsgBurnResponse": [],
+  "osmosis.tokenfactory.v1beta1.MsgChangeAdmin": [
+   {
+    "name": "sender",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "denom",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "new_admin",
+    "json_name": "newAdmin",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "osmosis.tokenfactory.v1beta1.MsgChangeAdminResponse": [],
+  "osmosis.tokenfactory.v1beta1.MsgCreateDenom": [
+   {
+    "name": "sender",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "subdenom",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "osmosis.tokenfactory.v1beta1.MsgCreateDenomResponse": [
+   {
+    "name": "new_token_denom",
+    "json_name": "newTokenDenom",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "osmosis.tokenfactory.v1beta1.MsgForceTransfer": [
+   {
+    "name": "sender",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "amount",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "M:cosmos.base.v1beta1.Coin"
+   },
+   {
+    "name": "transferFromAddress",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "transferToAddress",
+    "number": 4,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "osmosis.tokenfactory.v1beta1.MsgForceTransferResponse": [],
+  "osmosis.tokenfactory.v1beta1.MsgMint": [
+   {
+    "name": "sender",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "amount",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "M:cosmos.base.v1beta1.Coin"
+   },
+   {
+    "name": "mintToAddress",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "osmosis.tokenfactory.v1beta1.MsgMintResponse": [],
+  "osmosis.tokenfactory.v1beta1.MsgSetDenomMetadata": [
+   {
+    "name": "sender",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "metadata",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "M:cosmos.bank.v1beta1.Metadata"
+   }
+  ],
+  "osmosis.tokenfactory.v1beta1.MsgSetDenomMetadataResponse": [],
+  "osmosis.tokenfactory.v1beta1.MsgUpdateParams": [
+   {
+    "name": "authority",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "params",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "M:osmosis.tokenfactory.v1beta1.Params"
+   }
+  ],
+  "osmosis.tokenfactory.v1beta1.MsgUpdateParamsResponse": [],
+  "osmosis.tokenfactory.v1beta1.Params": [
+   {
+    "name": "denom_creation_fee",
+    "json_name": "denomCreationFee",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "[ M:cosmos.base.v1beta1.Coin"
+   },
+   {
+    "name": "denom_creation_gas_consume",
+    "json_name": "denomCreationGasConsume",
+    "number": 2,
+    "wire": "varint",
+    "shape": "uint64"
+   }
+  ],
+  "ratelimit.v1.MsgAddRateLimit": [
+   {
+    "name": "authority",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "denom",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "channel_or_client_id",
+    "json_name": "channelOrClientId",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "max_percent_send",
+    "json_name": "maxPercentSend",
+    "number": 4,
+    "wire": "bytes",
+    "shape": "C:math.Int"
+   },
+   {
+    "name": "max_percent_recv",
+    "json_name": "maxPercentRecv",
+    "number": 5,
+    "wire": "bytes",
+    "shape": "C:math.Int"
+   },
+   {
+    "name": "duration_hours",
+    "json_name": "durationHours",
+    "number": 6,
+    "wire": "varint",
+    "shape": "uint64"
+   }
+  ],
+  "ratelimit.v1.MsgAddRateLimitResponse": [],
+  "ratelimit.v1.MsgRemoveRateLimit": [
+   {
+    "name": "authority",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "denom",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "channel_or_client_id",
+    "json_name": "channelOrClientId",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "ratelimit.v1.MsgRemoveRateLimitResponse": [],
+  "ratelimit.v1.MsgResetRateLimit": [
+   {
+    "name": "authority",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "denom",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "channel_or_client_id",
+    "json_name": "channelOrClientId",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "string"
+   }
+  ],
+  "ratelimit.v1.MsgResetRateLimitResponse": [],
+  "ratelimit.v1.MsgUpdateRateLimit": [
+   {
+    "name": "authority",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "denom",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "channel_or_client_id",
+    "json_name": "channelOrClientId",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "max_percent_send",
+    "json_name": "maxPercentSend",
+    "number": 4,
+    "wire": "bytes",
+    "shape": "C:math.Int"
+   },
+   {
+    "name": "max_percent_recv",
+    "json_name": "maxPercentRecv",
+    "number": 5,
+    "wire": "bytes",
+    "shape": "C:math.Int"
+   },
+   {
+    "name": "duration_hours",
+    "json_name": "durationHours",
+    "number": 6,
+    "wire": "varint",
+    "shape": "uint64"
+   }
+  ],
+  "ratelimit.v1.MsgUpdateRateLimitResponse": [],
+  "tendermint.crypto.PublicKey": [
+   {
+    "name": "Sum",
+    "shape": "I",
+    "members": [
+     {
+      "name": "ed25519",
+      "number": 1,
+      "wire": "bytes",
+      "shape": "bytes"
+     },
+     {
+      "name": "secp256k1",
+      "number": 2,
+      "wire": "bytes",
+      "shape": "bytes"
+     },
+     {
+      "name": "mldsa65",
+      "number": 4,
+      "wire": "bytes",
+      "shape": "bytes"
+     }
+    ]
+   }
+  ],
+  "tendermint.types.ABCIParams": [
+   {
+    "name": "vote_extensions_enable_height",
+    "json_name": "voteExtensionsEnableHeight",
+    "number": 1,
+    "wire": "varint",
+    "shape": "int64"
+   }
+  ],
+  "tendermint.types.BlockID": [
+   {
+    "name": "hash",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "bytes"
+   },
+   {
+    "name": "part_set_header",
+    "json_name": "partSetHeader",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "M:tendermint.types.PartSetHeader"
+   }
+  ],
+  "tendermint.types.BlockParams": [
+   {
+    "name": "max_bytes",
+    "json_name": "maxBytes",
+    "number": 1,
+    "wire": "varint",
+    "shape": "int64"
+   },
+   {
+    "name": "max_gas",
+    "json_name": "maxGas",
+    "number": 2,
+    "wire": "varint",
+    "shape": "int64"
+   }
+  ],
+  "tendermint.types.Commit": [
+   {
+    "name": "height",
+    "number": 1,
+    "wire": "varint",
+    "shape": "int64"
+   },
+   {
+    "name": "round",
+    "number": 2,
+    "wire": "varint",
+    "shape": "int32"
+   },
+   {
+    "name": "block_id",
+    "json_name": "blockId",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "M:tendermint.types.BlockID"
+   },
+   {
+    "name": "signatures",
+    "number": 4,
+    "wire": "bytes",
+    "shape": "[ M:tendermint.types.CommitSig"
+   }
+  ],
+  "tendermint.types.CommitSig": [
+   {
+    "name": "block_id_flag",
+    "json_name": "blockIdFlag",
+    "number": 1,
+    "wire": "varint",
+    "enum": "tendermint.types.BlockIDFlag",
+    "shape": "int32"
+   },
+   {
+    "name": "validator_address",
+    "json_name": "validatorAddress",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "bytes"
+   },
+   {
+    "name": "timestamp",
+    "number": 3,
+    "wire": "bytes",
+    "shape": "Time"
+   },
+   {
+    "name": "signature",
+    "number": 4,
+    "wire": "bytes",
+    "shape": "bytes"
+   }
+  ],
+  "tendermint.types.EvidenceParams": [
+   {
+    "name": "max_age_num_blocks",
+    "json_name": "maxAgeNumBlocks",
+    "number": 1,
+    "wire": "varint",
+    "shape": "int64"
+   },
+   {
+    "name": "max_age_duration",
+    "json_name": "maxAgeDuration",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "Duration"
+   },
+   {
+    "name": "max_bytes",
+    "json_name": "maxBytes",
+    "number": 3,
+    "wire": "varint",
+    "shape": "int64"
+   }
+  ],
+  "tendermint.types.Header": [
+   {
+    "name": "version",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "M:tendermint.version.Consensus"
+   },
+   {
+    "name": "chain_id",
+    "json_name": "chainId",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "string"
+   },
+   {
+    "name": "height",
+    "number": 3,
+    "wire": "varint",
+    "shape": "int64"
+   },
+   {
+    "name": "time",
+    "number": 4,
+    "wire": "bytes",
+    "shape": "Time"
+   },
+   {
+    "name": "last_block_id",
+    "json_name": "lastBlockId",
+    "number": 5,
+    "wire": "bytes",
+    "shape": "M:tendermint.types.BlockID"
+   },
+   {
+    "name": "last_commit_hash",
+    "json_name": "lastCommitHash",
+    "number": 6,
+    "wire": "bytes",
+    "shape": "bytes"
+   },
+   {
+    "name": "data_hash",
+    "json_name": "dataHash",
+    "number": 7,
+    "wire": "bytes",
+    "shape": "bytes"
+   },
+   {
+    "name": "validators_hash",
+    "json_name": "validatorsHash",
+    "number": 8,
+    "wire": "bytes",
+    "shape": "bytes"
+   },
+   {
+    "name": "next_validators_hash",
+    "json_name": "nextValidatorsHash",
+    "number": 9,
+    "wire": "bytes",
+    "shape": "bytes"
+   },
+   {
+    "name": "consensus_hash",
+    "json_name": "consensusHash",
+    "number": 10,
+    "wire": "bytes",
+    "shape": "bytes"
+   },
+   {
+    "name": "app_hash",
+    "json_name": "appHash",
+    "number": 11,
+    "wire": "bytes",
+    "shape": "bytes"
+   },
+   {
+    "name": "last_results_hash",
+    "json_name": "lastResultsHash",
+    "number": 12,
+    "wire": "bytes",
+    "shape": "bytes"
+   },
+   {
+    "name": "evidence_hash",
+    "json_name": "evidenceHash",
+    "number": 13,
+    "wire": "bytes",
+    "shape": "bytes"
+   },
+   {
+    "name": "proposer_address",
+    "json_name": "proposerAddress",
+    "number": 14,
+    "wire": "bytes",
+    "shape": "bytes"
+   }
+  ],
+  "tendermint.types.PartSetHeader": [
+   {
+    "name": "total",
+    "number": 1,
+    "wire": "varint",
+    "shape": "uint32"
+   },
+   {
+    "name": "hash",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "bytes"
+   }
+  ],
+  "tendermint.types.SignedHeader": [
+   {
+    "name": "header",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "* M:tendermint.types.Header"
+   },
+   {
+    "name": "commit",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "* M:tendermint.types.Commit"
+   }
+  ],
+  "tendermint.types.Validator": [
+   {
+    "name": "address",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "bytes"
+   },
+   {
+    "name": "pub_key",
+    "json_name": "pubKey",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "M:tendermint.crypto.PublicKey"
+   },
+   {
+    "name": "voting_power",
+    "json_name": "votingPower",
+    "number": 3,
+    "wire": "varint",
+    "shape": "int64"
+   },
+   {
+    "name": "proposer_priority",
+    "json_name": "proposerPriority",
+    "number": 4,
+    "wire": "varint",
+    "shape": "int64"
+   }
+  ],
+  "tendermint.types.ValidatorParams": [
+   {
+    "name": "pub_key_types",
+    "json_name": "pubKeyTypes",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "[ string"
+   }
+  ],
+  "tendermint.types.ValidatorSet": [
+   {
+    "name": "validators",
+    "number": 1,
+    "wire": "bytes",
+    "shape": "[ * M:tendermint.types.Validator"
+   },
+   {
+    "name": "proposer",
+    "number": 2,
+    "wire": "bytes",
+    "shape": "* M:tendermint.types.Validator"
+   },
+   {
+    "name": "total_voting_power",
+    "json_name": "totalVotingPower",
+    "number": 3,
+    "wire": "varint",
+    "shape": "int64"
+   }
+  ],
+  "tendermint.version.Consensus": [
+   {
+    "name": "block",
+    "number": 1,
+    "wire": "varint",
+    "shape": "uint64"
+   },
+   {
+    "name": "app",
+    "number": 2,
+    "wire": "varint",
+    "shape": "uint64"
+   }
+  ]
+ },
+ "enums": {
+  "cosmos.gov.v1.VoteOption": {
+   "VOTE_OPTION_ABSTAIN": 2,
+   "VOTE_OPTION_NO": 3,
+   "VOTE_OPTION_NO_WITH_VETO": 4,
+   "VOTE_OPTION_UNSPECIFIED": 0,
+   "VOTE_OPTION_YES": 1
+  },
+  "cosmos.gov.v1beta1.VoteOption": {
+   "VOTE_OPTION_ABSTAIN": 2,
+   "VOTE_OPTION_NO": 3,
+   "VOTE_OPTION_NO_WITH_VETO": 4,
+   "VOTE_OPTION_UNSPECIFIED": 0,
+   "VOTE_OPTION_YES": 1
+  },
+  "cosmos.ics23.v1.HashOp": {
+   "BITCOIN": 5,
+   "BLAKE2B_512": 7,
+   "BLAKE2S_256": 8,
+   "BLAKE3": 9,
+   "KECCAK256": 3,
+   "NO_HASH": 0,
+   "RIPEMD160": 4,
+   "SHA256": 1,
+   "SHA512": 2,
+   "SHA512_256": 6
+  },
+  "cosmos.ics23.v1.LengthOp": {
+   "FIXED32_BIG": 3,
+   "FIXED32_LITTLE": 4,
+   "FIXED64_BIG": 5,
+   "FIXED64_LITTLE": 6,
+   "NO_PREFIX": 0,
+   "REQUIRE_32_BYTES": 7,
+   "REQUIRE_64_BYTES": 8,
+   "VAR_PROTO": 1,
+   "VAR_RLP": 2
+  },
+  "cosmos.staking.v1beta1.AuthorizationType": {
+   "AUTHORIZATION_TYPE_CANCEL_UNBONDING_DELEGATION": 4,
+   "AUTHORIZATION_TYPE_DELEGATE": 1,
+   "AUTHORIZATION_TYPE_REDELEGATE": 3,
+   "AUTHORIZATION_TYPE_UNDELEGATE": 2,
+   "AUTHORIZATION_TYPE_UNSPECIFIED": 0
+  },
+  "cosmos.tx.signing.v1beta1.SignMode": {
+   "SIGN_MODE_DIRECT": 1,
+   "SIGN_MODE_DIRECT_AUX": 3,
+   "SIGN_MODE_EIP_191": 191,
+   "SIGN_MODE_LEGACY_AMINO_JSON": 127,
+   "SIGN_MODE_TEXTUAL": 2,
+   "SIGN_MODE_UNSPECIFIED": 0
+  },
+  "cosmwasm.wasm.v1.AccessType": {
+   "ACCESS_TYPE_ANY_OF_ADDRESSES": 4,
+   "ACCESS_TYPE_EVERYBODY": 3,
+   "ACCESS_TYPE_NOBODY": 1,
+   "ACCESS_TYPE_UNSPECIFIED": 0
+  },
+  "ibc.applications.interchain_accounts.v1.Type": {
+   "TYPE_EXECUTE_TX": 1,
+   "TYPE_UNSPECIFIED": 0
+  },
+  "ibc.core.channel.v1.Order": {
+   "ORDER_NONE_UNSPECIFIED": 0,
+   "ORDER_ORDERED": 2,
+   "ORDER_UNORDERED": 1
+  },
+  "ibc.core.channel.v1.ResponseResultType": {
+   "RESPONSE_RESULT_TYPE_FAILURE": 3,
+   "RESPONSE_RESULT_TYPE_NOOP": 1,
+   "RESPONSE_RESULT_TYPE_SUCCESS": 2,
+   "RESPONSE_RESULT_TYPE_UNSPECIFIED": 0
+  },
+  "ibc.core.channel.v1.State": {
+   "STATE_CLOSED": 4,
+   "STATE_INIT": 1,
+   "STATE_OPEN": 3,
+   "STATE_TRYOPEN": 2,
+   "STATE_UNINITIALIZED_UNSPECIFIED": 0
+  },
+  "ibc.core.channel.v2.ResponseResultType": {
+   "RESPONSE_RESULT_TYPE_FAILURE": 3,
+   "RESPONSE_RESULT_TYPE_NOOP": 1,
+   "RESPONSE_RESULT_TYPE_SUCCESS": 2,
+   "RESPONSE_RESULT_TYPE_UNSPECIFIED": 0
+  },
+  "tendermint.types.BlockIDFlag": {
+   "BLOCK_ID_FLAG_ABSENT": 1,
+   "BLOCK_ID_FLAG_COMMIT": 2,
+   "BLOCK_ID_FLAG_NIL": 3,
+   "BLOCK_ID_FLAG_UNKNOWN": 0
+  }
+ }
+}

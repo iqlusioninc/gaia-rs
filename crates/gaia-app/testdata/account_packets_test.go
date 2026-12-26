@@ -16,6 +16,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/cosmos/gogoproto/proto"
+
 	"cosmossdk.io/math"
 
 	codectypes "github.com/cosmos/cosmos-sdk/codec/types"
@@ -63,7 +65,7 @@ func TestAccountPackets(t *testing.T) {
 			app.IBCKeeper.ConnectionKeeper.SetConnection(ctx, link, connection.NewConnectionEnd(connection.OPEN, "08-wasm-0", connection.NewCounterparty("07-tendermint-5", "connection-7", commitment.NewMerklePrefix([]byte("ibc"))), connection.GetCompatibleVersions(), 0))
 			metadata := icatypes.NewDefaultMetadata("connection-7", link)
 			metadata.Address = account.String()
-			for i, encoding := range []string{icatypes.EncodingProtobuf, "other"} {
+			for i, encoding := range []string{icatypes.EncodingProtobuf, "other", icatypes.EncodingProto3JSON} {
 				metadata.Encoding = encoding
 				version := string(icatypes.ModuleCdc.MustMarshalJSON(&metadata))
 				app.IBCKeeper.ChannelKeeper.SetChannel(ctx, "icahost", fmt.Sprintf("channel-%d", i), channel.NewChannel(channel.OPEN, channel.UNORDERED, channel.NewCounterparty(owner, "channel-9"), []string{link}, version))
@@ -168,5 +170,28 @@ func TestAccountPackets(t *testing.T) {
 	for _, data := range []string{"x", "{}", "[]", "null", `{"type":0}`, `{"type":1}`, `{"type":2}`, `{"type":"TYPE_EXECUTE_TX"}`, `{"type":"x"}`, `{"type":1,"data":"!"}`, `{"type":1,"data":"eA"}`, `{"type":1,"data":"eA=="}`, `{"type":1,"other":1}`, `{"type":1} x`, `{"data":"eA==","memo":1,"type":1}`} {
 		receive("the packet data "+data, "channel-0", []byte(data))
 	}
+	inJSON := func(name string, data string) {
+		receive("in JSON "+name, "channel-2", icatypes.InterchainAccountPacketData{Type: icatypes.EXECUTE_TX, Data: []byte(data)}.GetBytes())
+	}
+	asJSON := func(messages ...proto.Message) string {
+		bz, err := icatypes.SerializeCosmosTx(app.AppCodec(), messages, icatypes.EncodingProto3JSON)
+		require.NoError(t, err)
+		return string(bz)
+	}
+	payment := asJSON(send)
+	inJSON("a payment", payment)
+	inJSON("two payments", asJSON(send, send))
+	inJSON("a payment by another", asJSON(bank.NewMsgSend(authtypes.NewModuleAddress("other"), account, coins)))
+	inJSON("a payment that is too large", asJSON(send, bank.NewMsgSend(account, account, sdk.NewCoins(sdk.NewInt64Coin("stake", 1<<60)))))
+	inJSON("a payment in another", asJSON(&authz.MsgExec{Grantee: account.String(), Msgs: []*codectypes.Any{pack(send)}}))
+	inJSON("a payment with spaces", " "+strings.ReplaceAll(payment, ":", " : "))
+	inJSON("a payment with its amount written otherwise", strings.Replace(payment, `"5"`, `"05"`, 1))
+	inJSON("a payment without an amount", strings.Replace(payment, `,"amount":[{"denom":"stake","amount":"5"}]`, "", 1))
+	inJSON("a payment with other names", strings.Replace(payment, "from_address", "fromAddress", 1))
+	inJSON("no messages", `{"messages":[]}`)
+	inJSON("an empty message", `{"messages":[null]}`)
+	inJSON("a payment and an empty message", strings.Replace(payment, "]}", "]},null]}", 1))
+	inJSON("a nil in a list", `{"messages":[{"@type":"/cosmos.gov.v1.MsgVoteWeighted","options":[null]}]}`)
+	inJSON("a removed message", `{"messages":[{"@type":"/interchain_security.ccv.provider.v1.MsgOptIn"}]}`)
 	r.save()
 }

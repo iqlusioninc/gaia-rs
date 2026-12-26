@@ -96,6 +96,8 @@ long range of blocks. This decides whether the later stages are worth doing.
    And with edits of validators whose fields are empty or there twice.
    And with evidence against validators that signed two blocks. No block that was
    replayed has any.
+   And with messages in JSON for this chain's interchain accounts. No channel on
+   mainnet used JSON at height 34394000.
    Most messages that succeed there are also tried with less gas than they take.
    The other listed messages are not checked against mainnet's app hashes yet.
    Nor are x/wasm's messages other than those above, the other messages that
@@ -113,10 +115,9 @@ long range of blocks. This decides whether the later stages are worth doing.
    - Transactions while the fee market is off.
    - Storing packed code that is corrupt, for which Go's error has where, or that
      has exactly the maximum size.
-   - Messages in JSON for this chain's interchain accounts. No channel on mainnet
-     used JSON at height 34394000.
-   - Messages of the removed interchain security module inside others for these
-     accounts.
+   - Some messages inside others: those of the removed interchain security module,
+     old proposals about contracts, what only contracts send, and handshakes of
+     connections with something else as the client's state.
 
 | Modules | Starting point |
 |---|---|

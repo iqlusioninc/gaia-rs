@@ -1,6 +1,7 @@
 //! Interchain accounts (ICS-27) that accounts of this chain control on others.
 
 pub(crate) mod host;
+mod json;
 pub(crate) mod queries;
 
 pub(crate) use celestia_proto::ibc::applications::interchain_accounts::controller::v1::{
@@ -512,6 +513,8 @@ fn reopen(
     Ok(())
 }
 
+#[cfg(test)]
+mod json_tests;
 #[cfg(test)]
 mod packet_tests;
 #[cfg(test)]

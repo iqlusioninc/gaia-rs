@@ -42,6 +42,18 @@ const REMOVED_MESSAGES: [&str; 14] = [
     "MsgUpdateParams",
 ];
 
+const REMOVED_PROPOSALS: [&str; 5] = [
+    "ChangeRewardDenomsProposal",
+    "ConsumerAdditionProposal",
+    "ConsumerModificationProposal",
+    "ConsumerRemovalProposal",
+    "EquivocationProposal",
+];
+
+fn is_removed_proposal(name: &str) -> bool {
+    REMOVED_PROPOSALS.contains(&name)
+}
+
 fn is_removed(type_url: &str) -> bool {
     type_url
         .strip_prefix(REMOVED)
@@ -203,9 +215,9 @@ fn run_packet(ctx: &mut Context<'_>, router: Router<'_>, packet: &Packet) -> Res
 }
 
 /// `DeserializeCosmosTx`. A message can be empty.
-fn read_messages(data: &[u8], encoding: &str) -> Result<Vec<Option<Any>>> {
+pub(super) fn read_messages(data: &[u8], encoding: &str) -> Result<Vec<Option<Any>>> {
     if encoding == ENCODINGS[1] {
-        return Err(unsupported("an interchain account's messages in JSON"));
+        return read_json_messages(data);
     }
     if encoding != ENCODINGS[0] {
         let log = format!("unsupported encoding format {encoding}");
@@ -218,6 +230,34 @@ fn read_messages(data: &[u8], encoding: &str) -> Result<Vec<Option<Any>>> {
     messages.into_iter().map(read_message).collect()
 }
 
+/// The same for messages in JSON. All errors have the same code, but not
+/// always Go's text.
+fn read_json_messages(data: &[u8]) -> Result<Vec<Option<Any>>> {
+    let unreadable = |problem: &str, log: &str| {
+        ibc_errors::invalid_type(format!("cannot {problem} CosmosTx with proto3 json: {log}"))
+    };
+    let (messages, written) = json::read_messages(data).map_err(|fail| match fail {
+        json::Fail::Error(log) => unreadable("unmarshal", &log),
+        json::Fail::Panic(log) => go_panic(log),
+    })?;
+    let messages = messages.into_iter().map(|message| match message {
+        Some((type_url, value)) => read_message(Any { type_url, value }),
+        None => Ok(None),
+    });
+    let messages = messages.collect::<Result<Vec<_>>>()?;
+    match json::is_equal(data, &written) {
+        Ok(true) => Ok(messages),
+        Ok(false) => Err(ibc_errors::invalid_type(format!(
+            "original and reconstructed JSON objects do not match, original: {}, reconstructed: {}",
+            String::from_utf8_lossy(data),
+            String::from_utf8_lossy(&written)
+        ))),
+        Err(log) => Err(ibc_errors::invalid_type(format!(
+            "cannot compare original and reconstructed JSON: {log}"
+        ))),
+    }
+}
+
 /// `UnpackInterfaces` for one of the messages.
 fn read_message(message: Any) -> Result<Option<Any>> {
     let kind = message.type_url.as_str();
@@ -227,6 +267,11 @@ fn read_message(message: Any) -> Result<Option<Any>> {
     if is_removed(kind) {
         let value = vec![];
         return Ok(Some(Any { value, ..message }));
+    }
+    if kind.strip_prefix(REMOVED).is_some_and(is_removed_proposal) {
+        return Err(unreadable(&format!(
+            "no concrete type registered for type URL {kind} against interface *proto.Message"
+        )));
     }
     if CONTRACT_MESSAGES.contains(&kind) {
         let name = kind.trim_start_matches('/');
@@ -246,13 +291,36 @@ fn read_message(message: Any) -> Result<Option<Any>> {
             if error.is_panic() {
                 return error;
             }
-            // Go would know it if the message were not in another one.
-            if error.log.contains(&format!("type URL {REMOVED}")) {
-                return unsupported("a message in another of a removed module");
+            if let Some(what) = known_to_gaia(&alone, &error.log) {
+                return unsupported(what);
             }
             // ibc-go v10 has another code for this than v8.
             ibc_errors::invalid_type(error.log)
         })
+}
+
+/// What a message has that the shared crates refuse, but Gaia does not.
+fn known_to_gaia(message: &CosmosTx, log: &str) -> Option<&'static str> {
+    let is_unknown = |kind: &str| log.contains(&format!("type URL {kind}"));
+    if is_unknown(REMOVED) {
+        return Some("a message in another of a removed module");
+    }
+    if log.contains("against interface *v1beta1.Content") && is_unknown("/cosmwasm.wasm.v1.") {
+        return Some("an old kind of proposal about contracts");
+    }
+    if CONTRACT_MESSAGES.iter().any(|kind| is_unknown(kind)) {
+        return Some("a message in another that only contracts send");
+    }
+    // ibc-go v10 ignores the client's state in these.
+    let handshake = b"/ibc.core.connection.v1.MsgConnectionOpen";
+    let has_handshake = message.messages.iter().any(|message| {
+        let mut parts = message.value.windows(handshake.len());
+        message.type_url.as_bytes().starts_with(handshake) || parts.any(|part| part == handshake)
+    });
+    if has_handshake && log.contains("against interface *exported.ClientState") {
+        return Some("another type as the client's state of a connection");
+    }
+    None
 }
 
 fn unreadable(log: &str) -> SdkError {
