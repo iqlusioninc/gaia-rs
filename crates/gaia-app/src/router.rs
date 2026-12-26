@@ -13,8 +13,8 @@ use crate::liquid::messages as liquid;
 use crate::transfer::send as transfer;
 use crate::wasm::{self, Contracts};
 use crate::{
-    distribution as rewards, gov as votes, ibc, ibc_v2, interchain, mint, multisend, tokenfactory,
-    unsupported, validators,
+    distribution as rewards, gov as votes, handshake, ibc, ibc_v2, interchain, mint, multisend,
+    tokenfactory, unsupported, validators,
 };
 
 pub(crate) fn decode<M: Message + Default>(msg: &Any) -> Result<M> {
@@ -100,6 +100,32 @@ routes! {
     ibc::MsgRecvPacket => |ctx: &mut _, msg: &_| ibc::recv_packet(ctx, router, msg),
     ibc::MsgAcknowledgement => |ctx: &mut _, msg: &_| ibc::acknowledge(ctx, router, msg),
     ibc::MsgTimeout => |ctx: &mut _, msg: &_| ibc::time_out(ctx, router, msg),
+    ibc::MsgTimeoutOnClose => |ctx: &mut _, msg: &_| {
+        ibc::time_out_on_close(ctx, router, msg)
+    },
+    handshake::MsgCreateClient => handshake::create_client,
+    handshake::MsgConnectionOpenInit => handshake::connection_open_init,
+    handshake::MsgConnectionOpenTry => handshake::connection_open_try,
+    handshake::MsgConnectionOpenAck => handshake::connection_open_ack,
+    handshake::MsgConnectionOpenConfirm => handshake::connection_open_confirm,
+    handshake::MsgChannelOpenInit => |ctx: &mut _, msg: &_| {
+        handshake::channel_open_init(ctx, router, msg)
+    },
+    handshake::MsgChannelOpenTry => |ctx: &mut _, msg: &_| {
+        handshake::channel_open_try(ctx, router, msg)
+    },
+    handshake::MsgChannelOpenAck => |ctx: &mut _, msg: &_| {
+        handshake::channel_open_ack(ctx, router, msg)
+    },
+    handshake::MsgChannelOpenConfirm => |ctx: &mut _, msg: &_| {
+        handshake::channel_open_confirm(ctx, router, msg)
+    },
+    handshake::MsgChannelCloseInit => |ctx: &mut _, msg: &_| {
+        handshake::channel_close_init(ctx, router, msg)
+    },
+    handshake::MsgChannelCloseConfirm => |ctx: &mut _, msg: &_| {
+        handshake::channel_close_confirm(ctx, router, msg)
+    },
     ibc_v2::MsgTimeout => |ctx: &mut _, msg: &_| {
         ibc_v2::time_out(ctx, router.contracts, msg)
     },
@@ -189,7 +215,9 @@ impl MsgRouter for Router<'_> {
         {
             return checked;
         }
-        x_ibc::msgs::validate_basic(msg).unwrap_or(Ok(()))
+        handshake::check_supported(msg)?;
+        x_ibc::msgs::validate_basic(msg).unwrap_or(Ok(()))?;
+        handshake::check_limits(msg)
     }
 
     fn handle(&self, ctx: &mut Context<'_>, msg: &Any) -> Result<Any> {

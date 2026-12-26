@@ -7,6 +7,7 @@
 
 mod administer;
 mod authz;
+mod channels;
 mod distribution;
 mod grpc;
 pub(crate) mod light_client;
