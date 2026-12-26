@@ -13,7 +13,7 @@ use crate::liquid::messages as liquid;
 use crate::transfer::send as transfer;
 use crate::wasm::{self, Contracts};
 use crate::{
-    distribution as rewards, gov as votes, ibc, ibc_v2, interchain, multisend, tokenfactory,
+    distribution as rewards, gov as votes, ibc, ibc_v2, interchain, mint, multisend, tokenfactory,
     unsupported, validators,
 };
 
@@ -78,6 +78,12 @@ routes! {
         x_bank::vesting_msgs::handle_create_permanent_locked_account,
     vesting::v1beta1::MsgCreatePeriodicVestingAccount =>
         x_bank::vesting_msgs::handle_create_periodic_vesting_account,
+    bank::v1beta1::MsgUpdateParams => x_bank::msgs::handle_update_params,
+    staking::v1beta1::MsgUpdateParams => x_staking::msgs::handle_update_params,
+    slashing::v1beta1::MsgUpdateParams => x_slashing::handle_update_params,
+    distribution::v1beta1::MsgUpdateParams => x_distribution::msgs::handle_update_params,
+    gov::v1::MsgUpdateParams => x_gov::msgs::update_params,
+    mint::MsgUpdateParams => mint::update_params,
     liquid::MsgTokenizeShares => liquid::tokenize,
     liquid::MsgRedeemTokensForShares => liquid::redeem,
     liquid::MsgTransferTokenizeShareRecord => liquid::transfer_record,
@@ -88,6 +94,7 @@ routes! {
     ibc::MsgUpdateClient => |ctx: &mut _, msg: &_| {
         ibc::update_client(ctx, router.contracts, msg)
     },
+    ibc::MsgRecoverClient => ibc::recover_client,
     ibc::MsgRecvPacket => |ctx: &mut _, msg: &_| ibc::recv_packet(ctx, router, msg),
     ibc::MsgAcknowledgement => |ctx: &mut _, msg: &_| ibc::acknowledge(ctx, router, msg),
     ibc::MsgTimeout => |ctx: &mut _, msg: &_| ibc::time_out(ctx, router, msg),

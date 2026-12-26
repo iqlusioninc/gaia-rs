@@ -26,7 +26,7 @@ long range of blocks. This decides whether the later stages are worth doing.
    occurs in them, so those paths are not checked against mainnet yet.
 3. Execute transactions, one module at a time. **Started** (`gaia-app`): the
    ante and post handlers, and the messages listed in `router.rs`. Blocks
-   34394008 to 34418941 give mainnet's app hashes, gas, results and events.
+   34394008 to 34428090 give mainnet's app hashes, gas, results and events.
    Among their transactions are sends, delegations, reward withdrawals, authz,
    a fee grant, IBC client updates (two of them of a client in CosmWasm),
    transfers received, sent, forwarded and acknowledged, contracts stored,
@@ -38,7 +38,7 @@ long range of blocks. This decides whether the later stages are worth doing.
    such shares' rewards.
    The other listed messages, such as timeouts of IBC v2, editing validators and
    registering interchain accounts, are not checked against mainnet's app hashes
-   yet, nor are transfers that return a token to its chain, packets that
+   yet, nor are the messages that only governance can send, transfers that return a token to its chain, packets that
    contracts send or acknowledge later, coins that they burn, and tokenfactory's
    JSON messages other than minting and burning.
    Anything else stops the block:
@@ -46,7 +46,8 @@ long range of blocks. This decides whether the later stages are worth doing.
      and changing their admins: x/wasm's other messages, and the messages and
      queries of contracts that `wasm/messages.rs` and `wasm/query.rs` do not
      have.
-   - `MsgUpdateParams` of `liquid`.
+   - Scheduling an upgrade, and `MsgUpdateParams` of `auth`, `consensus`, `liquid`
+     and IBC.
    - Validators with a commission over 60%, which the shared x/staking rejects.
    - Light clients in CosmWasm beyond updating them and proving with them that a
      packet was not received: storing their code, creating clients, and

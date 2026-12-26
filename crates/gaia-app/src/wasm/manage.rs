@@ -52,6 +52,11 @@ pub(super) struct AccessConfig {
     pub(super) addresses: Vec<String>,
 }
 
+/// Go prints every other type like the unspecified one.
+fn unknown_access() -> SdkError {
+    wasm_error(14, "unknown type: \"Unspecified\"")
+}
+
 const UNSPECIFIED: i32 = 0;
 const NOBODY: i32 = 1;
 pub(super) const EVERYBODY: i32 = 3;
@@ -77,7 +82,7 @@ impl AccessConfig {
             UNSPECIFIED => Err(wasm_error(12, "type")),
             NOBODY | EVERYBODY => Ok(()),
             ANY_OF_ADDRESSES => self.validate_addresses().map_err(|e| e.wrap("addresses")),
-            other => Err(wasm_error(14, &format!("unknown type: \"{other}\""))),
+            _ => Err(unknown_access()),
         }
     }
 
@@ -128,6 +133,20 @@ pub(super) struct Params {
     pub(super) code_upload_access: Option<AccessConfig>,
     #[prost(int32, tag = "2")]
     pub(super) instantiate_default_permission: i32,
+}
+
+impl Params {
+    /// `ValidateBasic`.
+    fn validate(&self) -> sdk::Result<()> {
+        match self.instantiate_default_permission {
+            NOBODY | EVERYBODY | ANY_OF_ADDRESSES => Ok(()),
+            UNSPECIFIED => Err(wasm_error(12, "type")),
+            _ => Err(unknown_access()),
+        }
+        .map_err(|e| e.wrap("instantiate default permission"))?;
+        let upload = self.code_upload_access.clone().unwrap_or_default();
+        upload.validate().map_err(|e| e.wrap("upload access"))
+    }
 }
 
 /// `AbsoluteTxPosition`.
@@ -276,6 +295,24 @@ pub(super) struct MsgClearAdmin {
 #[derive(Clone, PartialEq, Message)]
 struct MsgClearAdminResponse {}
 
+#[derive(Clone, PartialEq, Message)]
+pub(super) struct MsgUpdateParams {
+    #[prost(string, tag = "1")]
+    pub(super) authority: String,
+    #[prost(message, optional, tag = "2")]
+    pub(super) params: Option<Params>,
+}
+
+#[derive(Clone, PartialEq, Message)]
+struct MsgUpdateParamsResponse {}
+
+impl MsgUpdateParams {
+    fn validate(&self) -> sdk::Result<()> {
+        parse_address(&self.authority, "authority")?;
+        self.params.clone().unwrap_or_default().validate()
+    }
+}
+
 super::name!(
     MsgStoreCode,
     MsgStoreCodeResponse,
@@ -289,6 +326,8 @@ super::name!(
     MsgUpdateAdminResponse,
     MsgClearAdmin,
     MsgClearAdminResponse,
+    MsgUpdateParams,
+    MsgUpdateParamsResponse,
 );
 
 impl MsgStoreCode {
@@ -443,6 +482,7 @@ routes! {
     MsgMigrateContract => migrate_contract,
     MsgUpdateAdmin => update_admin,
     MsgClearAdmin => clear_admin,
+    MsgUpdateParams => update_params,
 }
 
 /// `MigrateInfo`, in Go's order.
@@ -780,6 +820,22 @@ impl Router<'_> {
         Ok((address, data.unwrap_or_default().to_vec()))
     }
 
+    /// `UpdateParams`.
+    fn update_params(self, ctx: &mut Context<'_>, msg: &MsgUpdateParams) -> Result<Any> {
+        msg.validate()?;
+        if !is_governance(&msg.authority)? {
+            let log = format!(
+                "invalid authority; expected {}, got {}",
+                x_staking::msgs::gov_authority()?,
+                msg.authority
+            );
+            return Err(wasm_error(14, &log).into());
+        }
+        let params = msg.params.clone().unwrap_or_default();
+        ctx.set(STORE, PARAMS.to_vec(), params.encode_to_vec())?;
+        Ok(Any::pack(&MsgUpdateParamsResponse {}))
+    }
+
     /// `migrate`.
     fn migrate_contract(self, ctx: &mut Context<'_>, msg: &MsgMigrateContract) -> Result<Any> {
         msg.validate()?;
@@ -950,6 +1006,44 @@ mod tests {
         assert!(!access(UNSPECIFIED, &[]).is_subset(&everybody));
         assert!(fewer.allows("b").unwrap() && !fewer.allows("a").unwrap());
         assert!(everybody.allows("a").unwrap() && !nobody.allows("a").unwrap());
+    }
+
+    #[test]
+    fn checks_parameters() {
+        let check = |upload: AccessConfig, instantiate_default_permission| {
+            let params = Params {
+                code_upload_access: Some(upload),
+                instantiate_default_permission,
+            };
+            params.validate().map_err(|e| e.log)
+        };
+        crate::configure_shared_crates().unwrap();
+        let [one, other] = [[1; 20], [2; 20]].map(|a| x_auth::bech32(&a).unwrap());
+        check(access(ANY_OF_ADDRESSES, &[&one, &other]), EVERYBODY).unwrap();
+        for (upload, default, log) in [
+            (
+                access(NOBODY, &[]),
+                UNSPECIFIED,
+                "instantiate default permission: type: empty",
+            ),
+            (
+                access(NOBODY, &[]),
+                2,
+                "instantiate default permission: unknown type: \"Unspecified\": invalid",
+            ),
+            (
+                access(UNSPECIFIED, &[]),
+                NOBODY,
+                "upload access: type: empty",
+            ),
+            (
+                access(ANY_OF_ADDRESSES, &[&one, &one]),
+                NOBODY,
+                "upload access: addresses: duplicate addresses: duplicate",
+            ),
+        ] {
+            assert_eq!(check(upload, default).unwrap_err(), log);
+        }
     }
 
     #[test]
