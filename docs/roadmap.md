@@ -26,18 +26,19 @@ long range of blocks. This decides whether the later stages are worth doing.
    occurs in them.
 3. Execute transactions, one module at a time. **Started** (`gaia-app`): the
    ante and post handlers, and the messages listed in `router.rs`. Blocks
-   34394008 to 34447461 give mainnet's app hashes, gas, results and events.
+   34394008 to 34449816 give mainnet's app hashes, gas, results and events.
    Among their transactions are sends, delegations, reward withdrawals, authz,
    fee grants, IBC client updates (two of them of a client in CosmWasm),
    transfers received, sent, forwarded and acknowledged, contracts stored,
    instantiated and called, a packet that a contract receives, tokenfactory
    mints and burns by contracts, a denom that a contract creates, describes and
-   gives to another admin, a contract that is migrated, a transfer that is
+   gives to another admin, a contract that is migrated, a grant for calls of contracts,
+   a validator that is edited, a transfer that is
    refunded after a timeout, an inscription, governance votes, a delegation that becomes tokenized
    shares and shares that become one again, and a withdrawal and transfers of
    such shares' rewards. A validator is slashed in one, and in another a
    proposal passes that changes x/wasm's parameters.
-   The other listed messages, such as timeouts of IBC v2, editing validators and
+   The other listed messages, such as timeouts of IBC v2 and
    registering interchain accounts, are not checked against mainnet's app hashes
    yet, nor are the other messages that only governance can send, calls
    that a grant with a limit on funds allows, transfers that return a token to its chain, packets that
@@ -49,8 +50,9 @@ long range of blocks. This decides whether the later stages are worth doing.
      queries of contracts that `wasm/messages.rs` and `wasm/query.rs` do not
      have.
    - Grants for storing contracts' code.
-   - Scheduling an upgrade, and `MsgUpdateParams` of `auth`, `consensus`, `liquid`
-     and IBC.
+   - An upgrade itself, and the block before one that also upgrades this chain's
+     IBC clients. Blocks between scheduling an upgrade and its height run.
+   - `MsgUpdateParams` of `auth`, `consensus`, `liquid` and IBC.
    - Validators with a commission over 60%, which the shared x/staking rejects.
    - Light clients in CosmWasm beyond updating them and proving with them that a
      packet was not received: storing their code, creating clients, and

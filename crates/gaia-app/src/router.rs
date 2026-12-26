@@ -2,7 +2,7 @@
 
 use celestia_proto::Any;
 use celestia_proto::cosmos::{
-    authz, bank, distribution, feegrant, gov, slashing, staking, vesting,
+    authz, bank, distribution, feegrant, gov, slashing, staking, upgrade, vesting,
 };
 use prost::{Message, Name};
 use sdk::error::sdk as errors;
@@ -84,6 +84,8 @@ routes! {
     distribution::v1beta1::MsgUpdateParams => x_distribution::msgs::handle_update_params,
     gov::v1::MsgUpdateParams => x_gov::msgs::update_params,
     mint::MsgUpdateParams => mint::update_params,
+    upgrade::v1beta1::MsgSoftwareUpgrade => x_upgrade::handle_software_upgrade,
+    upgrade::v1beta1::MsgCancelUpgrade => x_upgrade::handle_cancel_upgrade,
     liquid::MsgTokenizeShares => liquid::tokenize,
     liquid::MsgRedeemTokensForShares => liquid::redeem,
     liquid::MsgTransferTokenizeShareRecord => liquid::transfer_record,
