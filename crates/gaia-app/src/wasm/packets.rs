@@ -371,7 +371,12 @@ impl Router<'_> {
 }
 
 /// `IBCRawPacketHandler.DispatchMsg`, for the contract with the port `port`.
-pub(super) fn dispatch(ctx: &mut Context<'_>, port: &str, message: IbcMsg) -> Result<Answer> {
+pub(super) fn dispatch(
+    ctx: &mut Context<'_>,
+    contracts: &Contracts,
+    port: &str,
+    message: IbcMsg,
+) -> Result<Answer> {
     let check = |channel: &str| {
         if port.is_empty() {
             return Err(wasm_error(17, "ibc not supported"));
@@ -396,7 +401,7 @@ pub(super) fn dispatch(ctx: &mut Context<'_>, port: &str, message: IbcMsg) -> Re
                 timeout_timestamp: timeout.timestamp().map_or(0, |time| time.nanos()),
                 ..Packet::default()
             };
-            let packet = ibc::send_packet(ctx, packet).map_err(|e| e.wrap("channel"))?;
+            let packet = ibc::send_packet(ctx, contracts, packet).map_err(|e| e.wrap("channel"))?;
             Ok(Answer::new(Any::pack(&MsgIBCSendResponse {
                 sequence: packet.sequence,
             })))

@@ -27,6 +27,7 @@ use x_ibc::{channel, connection, host as identifiers};
 use x_icahost::host::{metadata_from_version, metadata_json};
 
 use crate::handshake::{self, Proposal};
+use crate::wasm::Contracts;
 use crate::{ibc, params, unsupported, wasm};
 
 const STORE: &str = "icacontroller";
@@ -99,6 +100,7 @@ pub(crate) fn validate_register(msg: &MsgRegisterInterchainAccount) -> Result<()
 /// other chain creates when it answers.
 pub(crate) fn register(
     ctx: &mut Context<'_>,
+    contracts: &Contracts,
     msg: &MsgRegisterInterchainAccount,
 ) -> Result<MsgRegisterInterchainAccountResponse> {
     let port = format!("{PORT_PREFIX}{}", msg.owner);
@@ -130,7 +132,7 @@ pub(crate) fn register(
         version: msg.version.clone(),
         upgrade_sequence: 0,
     };
-    let opened = handshake::open_init(ctx, &port, &channel, open_init)?;
+    let opened = handshake::open_init(ctx, contracts, &port, &channel, open_init)?;
     Ok(MsgRegisterInterchainAccountResponse {
         channel_id: opened.channel_id,
         port_id: port,
@@ -172,7 +174,11 @@ pub(crate) fn validate_send(msg: &MsgSendTx) -> Result<()> {
 }
 
 /// The message server's `SendTx`: sends messages for an account to run.
-pub(crate) fn send(ctx: &mut Context<'_>, msg: &MsgSendTx) -> Result<MsgSendTxResponse> {
+pub(crate) fn send(
+    ctx: &mut Context<'_>,
+    contracts: &Contracts,
+    msg: &MsgSendTx,
+) -> Result<MsgSendTxResponse> {
     let port = format!("{PORT_PREFIX}{}", msg.owner);
     let now = u64::try_from(x_ibc::lightclients::tendermint::block_time(ctx))
         .map_err(|e| go_panic(e.to_string()))?;
@@ -198,7 +204,7 @@ pub(crate) fn send(ctx: &mut Context<'_>, msg: &MsgSendTx) -> Result<MsgSendTxRe
         timeout_timestamp,
         ..Packet::default()
     };
-    let packet = ibc::send_packet(ctx, packet)?;
+    let packet = ibc::send_packet(ctx, contracts, packet)?;
     check_callback(ctx, &packet)?;
     Ok(MsgSendTxResponse {
         sequence: packet.sequence,
@@ -587,10 +593,15 @@ mod tests {
         }
     }
 
+    /// None, as the client is one of Tendermint.
+    fn contracts() -> Contracts {
+        Contracts::new(std::path::PathBuf::new())
+    }
+
     /// The closed or open channel that an owner had before.
     fn set_previous(ctx: &mut Context<'_>, state: State) {
         let port = format!("{PORT_PREFIX}{OWNER}");
-        register(ctx, &message("")).unwrap();
+        register(ctx, &contracts(), &message("")).unwrap();
         let mut previous = channel::get_channel(ctx, &port, "channel-1949")
             .unwrap()
             .unwrap();
@@ -608,7 +619,7 @@ mod tests {
     #[test]
     fn opens_a_channel_as_mainnet_did() {
         with_connection(|ctx| {
-            let response = register(ctx, &message("")).unwrap();
+            let response = register(ctx, &contracts(), &message("")).unwrap();
             let port = format!("{PORT_PREFIX}{OWNER}");
             assert_eq!(response.channel_id, "channel-1949");
             assert_eq!(response.port_id, port);
@@ -633,7 +644,7 @@ mod tests {
             assert_eq!(events.len(), 2);
             let opened = channel::get_channel(ctx, &port, "channel-1949").unwrap();
             assert_eq!(opened.unwrap().state(), State::Init);
-            let next = register(ctx, &message(AGREED)).unwrap();
+            let next = register(ctx, &contracts(), &message(AGREED)).unwrap();
             assert_eq!(next.channel_id, "channel-1950");
         });
     }
@@ -654,13 +665,13 @@ mod tests {
         ] {
             with_connection(|ctx| {
                 let version = AGREED.replace(from, to);
-                let error = register(ctx, &message(&version)).unwrap_err();
+                let error = register(ctx, &contracts(), &message(&version)).unwrap_err();
                 assert_eq!((error.codespace, error.code), (codespace, code), "{to}");
             });
         }
         with_connection(|ctx| {
             set_enabled(ctx, false);
-            let error = register(ctx, &message("")).unwrap_err();
+            let error = register(ctx, &contracts(), &message("")).unwrap_err();
             assert_eq!((error.codespace, error.code), ("icacontroller", 2));
         });
     }
@@ -669,20 +680,20 @@ mod tests {
     fn only_a_closed_channel_can_be_replaced() {
         with_connection(|ctx| {
             set_previous(ctx, State::Closed);
-            let response = register(ctx, &message("")).unwrap();
+            let response = register(ctx, &contracts(), &message("")).unwrap();
             assert_eq!(response.channel_id, "channel-1950");
             let mut ordered = message("");
             ordered.set_ordering(Order::Ordered);
-            let error = register(ctx, &ordered).unwrap_err();
+            let error = register(ctx, &contracts(), &ordered).unwrap_err();
             assert_eq!((error.codespace, error.code), ("channel", 6));
             let encoding = AGREED.replace(r#""proto3""#, r#""proto3json""#);
-            let error = register(ctx, &message(&encoding)).unwrap_err();
+            let error = register(ctx, &contracts(), &message(&encoding)).unwrap_err();
             assert_eq!((error.codespace, error.code), ("interchainaccounts", 12));
         });
         for state in [State::Open, State::Init] {
             with_connection(|ctx| {
                 set_previous(ctx, state);
-                let error = register(ctx, &message("")).unwrap_err();
+                let error = register(ctx, &contracts(), &message("")).unwrap_err();
                 assert_eq!((error.codespace, error.code), ("interchainaccounts", 10));
             });
         }

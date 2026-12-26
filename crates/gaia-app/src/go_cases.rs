@@ -53,7 +53,7 @@ fn or_none<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<Entry>, D::E
     Option::deserialize(from).map(Option::unwrap_or_default)
 }
 
-const STORES: [&str; 21] = [
+const STORES: [&str; 22] = [
     "acc",
     "bank",
     "consensus",
@@ -75,6 +75,7 @@ const STORES: [&str; 21] = [
     "evidence",
     "feemarket",
     "08-wasm",
+    "packetfowardmiddleware",
 ];
 
 /// Go's JSON has U+FFFD for each byte of a text that is not UTF-8.

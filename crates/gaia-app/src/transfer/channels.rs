@@ -18,7 +18,8 @@ fn invalid_version(version: &str) -> SdkError {
 fn validate(ctx: &mut Context<'_>, proposal: &Proposal<'_>) -> Result<()> {
     if proposal.ordering != i32::from(Order::Unordered) {
         let order = channel::order_name(proposal.ordering);
-        return Err(channel_errors::invalid_channel_ordering(order));
+        let log = format!("expected ORDER_UNORDERED channel, got {order} ");
+        return Err(channel_errors::invalid_channel_ordering(log));
     }
     let (port, expected) = (proposal.port, x_transfer::get_port(ctx)?);
     if port != expected {
