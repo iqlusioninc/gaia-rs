@@ -59,7 +59,7 @@ fn client_state(ctx: &mut Context<'_>, client_id: &str) -> Result<TendermintStat
 }
 
 /// Finds a client and checks that its status is active.
-fn active_client(ctx: &mut Context<'_>, client_id: &str) -> Result<()> {
+pub(crate) fn active_client(ctx: &mut Context<'_>, client_id: &str) -> Result<()> {
     route(ctx, client_id)?;
     let status = match client::client_state(ctx, client_id)? {
         Some(ClientState::Tendermint(state)) => tm::status(ctx, client_id, &state)?,

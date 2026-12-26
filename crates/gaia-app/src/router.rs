@@ -13,8 +13,8 @@ use crate::liquid::messages as liquid;
 use crate::transfer::send as transfer;
 use crate::wasm::{self, Contracts};
 use crate::{
-    distribution as rewards, gov as votes, ibc, ibc_v2, multisend, tokenfactory, unsupported,
-    validators,
+    distribution as rewards, gov as votes, ibc, ibc_v2, interchain, multisend, tokenfactory,
+    unsupported, validators,
 };
 
 pub(crate) fn decode<M: Message + Default>(msg: &Any) -> Result<M> {
@@ -94,6 +94,7 @@ routes! {
     ibc_v2::MsgTimeout => |ctx: &mut _, msg: &_| {
         ibc_v2::time_out(ctx, router.contracts, msg)
     },
+    interchain::MsgRegisterInterchainAccount => interchain::register,
     transfer::MsgTransfer => transfer::transfer,
     tokenfactory::MsgMint => tokenfactory::handle_mint,
     tokenfactory::MsgBurn => tokenfactory::handle_burn,
@@ -166,6 +167,9 @@ impl MsgRouter for Router<'_> {
         }
         if msg.type_url == tokenfactory::MsgSetDenomMetadata::type_url() {
             return tokenfactory::validate_set_denom_metadata(&decode(msg)?);
+        }
+        if msg.type_url == interchain::MsgRegisterInterchainAccount::type_url() {
+            return interchain::validate_register(&decode(msg)?);
         }
         if msg.type_url == ibc_v2::MsgTimeout::type_url() {
             return ibc_v2::validate_timeout(&decode(msg)?);

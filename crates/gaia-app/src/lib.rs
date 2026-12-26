@@ -13,6 +13,7 @@ mod feemarket;
 mod gov;
 mod ibc;
 mod ibc_v2;
+mod interchain;
 mod liquid;
 mod mint;
 mod multisend;
