@@ -1,10 +1,11 @@
 //! x/wasm (wasmd v0.60): runs `CosmWasm` contracts.
 //!
 //! Contracts can be stored, instantiated, executed and migrated, and their
-//! messages, replies and queries are handled. Not implemented are x/wasm's
-//! other messages, those that [`manage`] does not route, and the messages and
-//! queries of contracts that [`messages`] and [`query`] do not know.
+//! messages, replies and queries are handled. All of x/wasm's messages are
+//! implemented, but not the messages and queries of contracts that
+//! [`messages`] and [`query`] do not know.
 
+mod administer;
 mod authz;
 mod distribution;
 mod grpc;
