@@ -4,7 +4,8 @@
 use std::error::Error;
 use std::path::Path;
 
-const FILES: [&str; 5] = [
+const FILES: [&str; 6] = [
+    "cosmwasm/wasm/v1/authz.proto",
     "cosmwasm/wasm/v1/tx.proto",
     "gaia/liquid/v1beta1/tx.proto",
     "gaia/metaprotocols/extensions.proto",

@@ -21,6 +21,7 @@ flate2.workspace = true
 gaia-state.workspace = true
 hex.workspace = true
 kvstore.workspace = true
+gostr.workspace = true
 math.workspace = true
 multistore.workspace = true
 prost.workspace = true

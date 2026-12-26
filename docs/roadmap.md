@@ -23,10 +23,10 @@ long range of blocks. This decides whether the later stages are worth doing.
    slashing, staking, ratelimit, authz, liquid, gov, feegrant and feemarket.
    **Done** (`gaia-app`): blocks 34394001 to 34394007 give mainnet's app hashes
    and events. No quota reset, slash, passed proposal or validator set change
-   occurs in them, so those paths are not checked against mainnet yet.
+   occurs in them.
 3. Execute transactions, one module at a time. **Started** (`gaia-app`): the
    ante and post handlers, and the messages listed in `router.rs`. Blocks
-   34394008 to 34434229 give mainnet's app hashes, gas, results and events.
+   34394008 to 34447461 give mainnet's app hashes, gas, results and events.
    Among their transactions are sends, delegations, reward withdrawals, authz,
    fee grants, IBC client updates (two of them of a client in CosmWasm),
    transfers received, sent, forwarded and acknowledged, contracts stored,
@@ -35,10 +35,12 @@ long range of blocks. This decides whether the later stages are worth doing.
    gives to another admin, a contract that is migrated, a transfer that is
    refunded after a timeout, an inscription, governance votes, a delegation that becomes tokenized
    shares and shares that become one again, and a withdrawal and transfers of
-   such shares' rewards.
+   such shares' rewards. A validator is slashed in one, and in another a
+   proposal passes that changes x/wasm's parameters.
    The other listed messages, such as timeouts of IBC v2, editing validators and
    registering interchain accounts, are not checked against mainnet's app hashes
-   yet, nor are the messages that only governance can send, transfers that return a token to its chain, packets that
+   yet, nor are the other messages that only governance can send, calls
+   that a grant with a limit on funds allows, transfers that return a token to its chain, packets that
    contracts send or acknowledge later, coins that they burn, and tokenfactory's
    JSON messages other than minting and burning.
    Anything else stops the block:
@@ -46,6 +48,7 @@ long range of blocks. This decides whether the later stages are worth doing.
      and changing their admins: x/wasm's other messages, and the messages and
      queries of contracts that `wasm/messages.rs` and `wasm/query.rs` do not
      have.
+   - Grants for storing contracts' code.
    - Scheduling an upgrade, and `MsgUpdateParams` of `auth`, `consensus`, `liquid`
      and IBC.
    - Validators with a commission over 60%, which the shared x/staking rejects.
@@ -96,5 +99,5 @@ these are upstream:
   bank balances stored before cosmos-sdk v0.46.
 - `celestia_proto::extension::register_known`, not proposed upstream yet, registers
   types that Celestia only has the messages of. Neither are the changes that let
-  registered messages be extension options of transactions, and that encode
+  registered messages be extension options of transactions and authorizations, and that encode
   messages inside others again, as cosmos-sdk v0.53 does.
