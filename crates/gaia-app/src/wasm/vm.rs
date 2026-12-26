@@ -628,9 +628,11 @@ impl Querier for Bridge {
                         router.answer(ctx, contract, q)
                     })
                 }
-                Owner::LightClient(_) => query::sub_query(host.ctx, &request, gas_limit, |_, q| {
-                    light_client::answer(q)
-                }),
+                Owner::LightClient(contracts) => {
+                    query::sub_query(host.ctx, &request, gas_limit, |ctx, q| {
+                        light_client::answer(ctx, contracts, q)
+                    })
+                }
             })
         })
     }

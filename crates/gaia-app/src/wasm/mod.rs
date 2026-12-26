@@ -150,7 +150,7 @@ enum FailureKind {
     System(cosmwasm_std::SystemError),
 }
 
-type Result<T> = core::result::Result<T, Failure>;
+pub(crate) type Result<T> = core::result::Result<T, Failure>;
 
 impl From<SdkError> for Failure {
     fn from(error: SdkError) -> Self {

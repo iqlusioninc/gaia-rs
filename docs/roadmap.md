@@ -83,7 +83,7 @@ long range of blocks. This decides whether the later stages are worth doing.
    Gaia allows. For these the test also compares the answers, and the gas of those
    that fail without a panic.
    And with 535 queries that a contract makes, of every kind that Gaia answers or
-   refuses.
+   refuses, and with 374 queries of a light client.
    The other listed messages are not checked against mainnet's app hashes yet.
    Nor are x/wasm's messages other than those above, the other messages that
    only governance can send, calls that a grant with a limit on funds allows,
@@ -93,8 +93,7 @@ long range of blocks. This decides whether the later stages are worth doing.
    Anything else stops the block:
    - Queries by an interchain account for a page whose key is present but empty.
    - Queries of contracts with values of other types than Go expects, or about
-     several things at once. Queries of light clients about clients, connections
-     and proofs.
+     several things at once.
    - Information to verify the code of a contract that is stored and instantiated
      at once.
    - Grants for storing contracts' code.

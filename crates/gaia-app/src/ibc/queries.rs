@@ -1,18 +1,24 @@
-//! The query that interchain accounts can make.
+//! The queries that interchain accounts and light clients can make.
 
-use celestia_proto::ibc::core::client::v1::{Height, QueryVerifyMembershipResponse};
+use celestia_proto::Any;
+use celestia_proto::ibc::core::client::v1::{
+    Height, QueryClientStateRequest, QueryClientStateResponse, QueryConsensusStateRequest,
+    QueryConsensusStateResponse, QueryVerifyMembershipResponse,
+};
+use celestia_proto::ibc::core::connection::v1::{QueryConnectionRequest, QueryConnectionResponse};
 use grpc_query::error::{invalid_arg, not_found};
 use grpc_query::{Code, QResult, QueryError, decode_request};
 use kvstore::GasMeter;
 use prost::{Message, Name};
 use sdk::Context;
+use sdk::error::{go_panic, internal};
 use x_ibc::client::{self, Status};
 use x_ibc::errors::client as client_errors;
-use x_ibc::height;
+use x_ibc::{connection, height, host};
 
 use super::light_clients::LightClient;
 use super::validate::client_identifier;
-use super::{parse_identifier, route_any};
+use super::{parse_identifier, route_any, tendermint_state};
 use crate::wasm::{Contracts, settle_out_of_gas};
 
 /// What a byte costs to read, three times, for each byte of a proof.
@@ -57,6 +63,109 @@ pub(crate) fn answer(
 ) -> Option<QResult<Vec<u8>>> {
     (path == "/ibc.core.client.v1.Query/VerifyMembership")
         .then(|| verify_membership(ctx, contracts, request))
+}
+
+/// The same for a light client that is a contract. It can also ask about
+/// clients and connections.
+pub(crate) fn answer_client(
+    ctx: &mut Context<'_>,
+    contracts: &Contracts,
+    path: &str,
+    request: &[u8],
+) -> Option<crate::wasm::Result<Vec<u8>>> {
+    let answer = match path {
+        "/ibc.core.client.v1.Query/ClientState" => find_client_state(ctx, request),
+        "/ibc.core.client.v1.Query/ConsensusState" => find_consensus_state(ctx, contracts, request),
+        "/ibc.core.connection.v1.Query/Connection" => find_connection(ctx, request),
+        _ => answer(ctx, contracts, path, request)?,
+    };
+    // The contract sees the code only, and a status has none.
+    Some(answer.map_err(|e| {
+        let error = match e {
+            QueryError::Sdk(error) => error,
+            QueryError::Panic(log) => go_panic(log),
+            QueryError::Status(_, log) | QueryError::Plain(log) | QueryError::Decode(log) => {
+                internal(log)
+            }
+        };
+        error.into()
+    }))
+}
+
+fn find_client_state(ctx: &mut Context<'_>, request: &[u8]) -> QResult<Vec<u8>> {
+    let request: QueryClientStateRequest = decode_request(request)?;
+    let id = request.client_id.as_str();
+    client_identifier(id).map_err(|e| invalid_arg(e.log))?;
+    let state = client::get_client_state(ctx, id)?;
+    let state = state.ok_or_else(|| not_found(client_errors::client_not_found(id).log))?;
+    let response = QueryClientStateResponse {
+        client_state: Some(state),
+        proof: vec![],
+        proof_height: Some(client::get_self_height(ctx)?),
+    };
+    Ok(response.encode_to_vec())
+}
+
+fn find_consensus_state(
+    ctx: &mut Context<'_>,
+    contracts: &Contracts,
+    request: &[u8],
+) -> QResult<Vec<u8>> {
+    let request: QueryConsensusStateRequest = decode_request(request)?;
+    let id = request.client_id.as_str();
+    client_identifier(id).map_err(|e| invalid_arg(e.log))?;
+    let missing = || not_found(format!("a consensus state of {id}"));
+    let height = if request.latest_height {
+        // Go does not tell what is wrong with the client.
+        route_any(ctx, id).map_err(|_| missing())?;
+        stored_height(ctx, contracts, id)?
+    } else if request.revision_height == 0 {
+        return Err(invalid_arg("consensus state height cannot be 0"));
+    } else {
+        Height {
+            revision_number: request.revision_number,
+            revision_height: request.revision_height,
+        }
+    };
+    let state = ctx.get(super::STORE, &host::full_consensus_state_key(id, &height))?;
+    let state = state
+        .filter(|state| !state.is_empty())
+        .ok_or_else(missing)?;
+    let state = Any::decode(state.as_slice()).map_err(|e| go_panic(e.to_string()))?;
+    let response = QueryConsensusStateResponse {
+        consensus_state: Some(state),
+        proof: vec![],
+        proof_height: Some(client::get_self_height(ctx)?),
+    };
+    Ok(response.encode_to_vec())
+}
+
+/// `LatestHeight` of the client's module: zero if there is no such client.
+fn stored_height(ctx: &mut Context<'_>, contracts: &Contracts, id: &str) -> QResult<Height> {
+    let client = LightClient { contracts, id };
+    if let Some(client) = client.in_wasm() {
+        return Ok(client.stored_height(ctx)?);
+    }
+    if client.is_localhost() {
+        return Ok(client::get_self_height(ctx)?);
+    }
+    let state = tendermint_state(ctx, id)?;
+    Ok(state
+        .and_then(|state| state.latest_height)
+        .unwrap_or_default())
+}
+
+fn find_connection(ctx: &mut Context<'_>, request: &[u8]) -> QResult<Vec<u8>> {
+    let request: QueryConnectionRequest = decode_request(request)?;
+    let id = request.connection_id.as_str();
+    host::connection_identifier_validator(id).map_err(|e| invalid_arg(e.log))?;
+    let connection = connection::get_connection(ctx, id)?;
+    let response = QueryConnectionResponse {
+        connection: Some(connection.ok_or_else(|| not_found(format!("{id}: not found")))?),
+        proof: vec![],
+        proof_height: Some(client::get_self_height(ctx)?),
+    };
+    Ok(response.encode_to_vec())
 }
 
 fn verify_membership(
