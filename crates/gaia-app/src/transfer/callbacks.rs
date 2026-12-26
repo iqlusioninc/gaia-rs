@@ -1,9 +1,9 @@
 //! ibc-go's callbacks middleware: calls the contract that a transfer's memo
 //! names when its packet is sent, acknowledged, timed out or received.
 
+use gojson::Kind;
 use kvstore::GasMeter;
 use kvstore::unwind::{self, Unwind};
-use serde_json::Value;
 
 use super::*;
 use crate::wasm;
@@ -31,19 +31,22 @@ struct Callback {
 
 /// `GetCallbackData`. `None` if the memo does not ask for a callback.
 fn find(memo: &str, key: &str, gas_left: u64) -> Result<Option<Callback>> {
-    // `packet_data` has rejected what Go's parser may read differently.
-    let memo: Option<Value> = serde_json::from_str(memo).ok();
-    let Some(Value::Object(callback)) = memo.as_ref().and_then(|memo| memo.get(key)) else {
+    let found = instruction(memo, key);
+    let Some(Kind::Object(callback)) = found.as_ref().map(|value| &value.kind) else {
         return Ok(None);
     };
-    let address = callback.get("address").and_then(Value::as_str);
-    let Some(address) = address.filter(|address| !address.trim().is_empty()) else {
-        return Err(invalid_data());
+    let get = |key| {
+        let found = callback.iter().rev().find(|(name, _)| name == key);
+        found.map(|(_, value)| &value.kind)
     };
-    let mut full_gas_limit = match callback.get("gas_limit") {
+    let address = match get("address") {
+        Some(Kind::String(address)) if !address.trim().is_empty() => address.clone(),
+        _ => return Err(invalid_data()),
+    };
+    let mut full_gas_limit = match get("gas_limit") {
         None => 0,
-        Some(Value::String(limit)) if limit.is_empty() => 0,
-        Some(Value::String(limit)) if limit.bytes().all(|b| b.is_ascii_digit()) => limit
+        Some(Kind::String(limit)) if limit.is_empty() => 0,
+        Some(Kind::String(limit)) if limit.bytes().all(|b| b.is_ascii_digit()) => limit
             .parse()
             .map_err(|_| invalid_data().wrap("gas limit must be a valid uint64"))?,
         Some(_) => return Err(invalid_data().wrap("gas limit must be a string with a uint64")),
@@ -51,13 +54,13 @@ fn find(memo: &str, key: &str, gas_left: u64) -> Result<Option<Callback>> {
     if full_gas_limit == 0 || full_gas_limit > MAX_GAS {
         full_gas_limit = MAX_GAS;
     }
-    match callback.get("calldata") {
+    match get("calldata") {
         None => {}
-        Some(Value::String(data)) if hex::decode(data).is_ok() => {}
+        Some(Kind::String(data)) if hex::decode(data).is_ok() => {}
         Some(_) => return Err(invalid_data().wrap("calldata must be a hex string")),
     }
     Ok(Some(Callback {
-        address: address.to_owned(),
+        address,
         gas_limit: gas_left.min(full_gas_limit),
         full_gas_limit,
     }))

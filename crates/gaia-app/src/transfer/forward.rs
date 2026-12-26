@@ -12,6 +12,10 @@ use x_packetforward::{STORE_KEY, refund_packet_key, set_in_flight_packet};
 use super::*;
 use crate::{ibc, ratelimit};
 
+/// Where builds of Celestia, and thus the shared crate, have ibc-go from.
+const CELESTIA_IBC: &str = " [celestiaorg/ibc-go/v8@v8.7.2/";
+const GAIA_IBC: &str = " [cosmos/ibc-go/v10@v10.7.0/";
+
 /// The middleware's `OnRecvPacket`. `None` if the packet was sent on.
 pub(crate) fn receive_packet(
     ctx: &mut Context<'_>,
@@ -22,9 +26,10 @@ pub(crate) fn receive_packet(
     let metadata = match on_recv(&data.memo, Pfm::Upstream) {
         Recv::NotForward => return super::receive_packet(ctx, router, packet).map(Some),
         Recv::Forward(metadata) => metadata,
-        Recv::Error(error) if is_go_error(&error) => return Ok(Some(refuse(&error))),
-        Recv::Error(_) | Recv::NilForwardPanic => {
-            return Err(unsupported("an invalid memo to forward a packet"));
+        Recv::Error(error) => return Ok(Some(refuse(&as_in_gaia(error)))),
+        Recv::NilForwardPanic => {
+            let error = "invalid memory address or nil pointer dereference";
+            return Err(sdk::error::go_panic(error));
         }
     };
     match receive_and_send(ctx, router, packet, &data, &metadata) {
@@ -39,14 +44,22 @@ fn refuse(error: &str) -> Acknowledgement {
     Acknowledgement::error_string(&format!("packet-forward-middleware error: {error}"))
 }
 
-/// Whether this error of an invalid memo has the text that Go gives it, which
-/// the other chain gets. Those about a port or channel name a line of the Go
-/// source, and the JSON decoder's depend on Go's version.
-fn is_go_error(error: &str) -> bool {
-    match error.strip_prefix("error parsing forward metadata: ") {
-        Some(reason) => reason == "invalid duration" || reason.starts_with("time: "),
-        None => error == "failed to validate metadata. receiver cannot be empty",
+fn amount(data: &PacketData) -> Result<Int> {
+    let amount = &data.amount;
+    Int::parse(amount).map_err(|_| {
+        x_ibc::errors::unregistered(format!("error parsing amount for forward: {amount}"))
+    })
+}
+
+/// Errors about an identifier end with the place in Go's source where they are
+/// made. The other chain gets this text.
+fn as_in_gaia(error: String) -> String {
+    if error.starts_with("failed to validate metadata: ")
+        && let Some((reason, place)) = error.rsplit_once(CELESTIA_IBC)
+    {
+        return format!("{reason}{GAIA_IBC}{place}");
     }
+    error
 }
 
 fn receive_and_send(
@@ -56,10 +69,6 @@ fn receive_and_send(
     data: &PacketData,
     metadata: &ForwardMetadata,
 ) -> Result<()> {
-    if metadata.port != PORT {
-        let port = &metadata.port;
-        return Err(unsupported(&format!("forwarding to the port {port}")));
-    }
     // An account of the sender, so that they cannot use someone else's.
     let account = get_receiver(&packet.destination_channel, &data.sender);
     let mut received = packet.clone();
@@ -78,7 +87,7 @@ fn receive_and_send(
     }
 
     let denom = Denom::received(packet, &data.denom)?.0.local_name();
-    let token = relay::new_coin(&denom, validate(data)?)?;
+    let token = relay::new_coin(&denom, amount(data)?)?;
     let (timeout, retries) = PacketForwardMiddleware::new(()).timeout_and_retries(metadata);
     let height = packet.timeout_height.unwrap_or_default();
     let original = InFlightPacket {
@@ -95,13 +104,14 @@ fn receive_and_send(
         timeout: timeout.unsigned_abs(),
         nonrefundable: false,
     };
-    send_on(ctx, &original, metadata, &token, &account)
+    send_on(ctx, router, &original, metadata, &token, &account)
 }
 
 /// The part of `ForwardTransferPacket` that is the same for a retry. `original`
 /// is saved for when the packet that is sent here is acknowledged.
 fn send_on(
     ctx: &mut Context<'_>,
+    router: Router<'_>,
     original: &InFlightPacket,
     metadata: &ForwardMetadata,
     token: &Coin,
@@ -109,7 +119,7 @@ fn send_on(
 ) -> Result<()> {
     let timeout = original.timeout.cast_signed();
     let msg = forward_msg_transfer(ctx, metadata, token, sender, timeout)?;
-    let sent = send::transfer_forwarded(ctx, &msg).map_err(|error| {
+    let sent = send::transfer_forwarded(ctx, router, &msg).map_err(|error| {
         if error.is_panic() {
             return error;
         }
@@ -177,14 +187,14 @@ pub(crate) fn time_out_packet(
         ..ForwardMetadata::default()
     };
     let denom = Denom::parse(&data.denom)?.local_name();
-    let token = relay::new_coin(&denom, validate(data)?)?;
+    let token = relay::new_coin(&denom, amount(data)?)?;
     if original.nonrefundable {
         return Err(x_ibc::errors::unregistered(
             "unsupported feature: nonrefundable",
         ));
     }
     original.retries_remaining -= 1;
-    send_on(ctx, &original, &metadata, &token, &data.sender)
+    send_on(ctx, router, &original, &metadata, &token, &data.sender)
 }
 
 fn in_flight_key(packet: &Packet) -> Vec<u8> {
@@ -495,15 +505,6 @@ mod tests {
             let expected = r#"failed to validate metadata. receiver cannot be empty"}"#;
             let ack = receive(r#""channel":"channel-141""#).unwrap();
             assert_eq!(ack, format!("{start}{expected}"));
-
-            // Texts that may not be Go's.
-            for memo in [
-                r#""receiver":"a","channel":"no""#,
-                r#""receiver":"a","channel":"channel-141","retries":256"#,
-                r#""receiver":5,"channel":"channel-141""#,
-            ] {
-                receive(memo).unwrap_err();
-            }
         });
     }
 
@@ -574,5 +575,91 @@ mod tests {
         assert_eq!(tokens, ["0", "0", "0", "0"]);
         let (tokens, _) = acknowledge("transfer/channel-141/uosmo", &failed);
         assert_eq!(tokens, ["40", "0", "40", "40"]);
+    }
+
+    #[derive(serde::Deserialize)]
+    struct Fixtures {
+        state: Vec<(String, cosmwasm_std::Binary, cosmwasm_std::Binary)>,
+        cases: Vec<Case>,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct Case {
+        data: String,
+        /// `None` if Go panicked.
+        ack: Option<String>,
+        gas: u64,
+        events: Vec<crate::handshake::tests::EmittedEvent>,
+    }
+
+    /// Receives packets as Gaia v29.2.1 did in a test.
+    #[test]
+    fn answers_as_go_does() {
+        crate::configure_shared_crates().unwrap();
+        sdk::version::set_app_version(12);
+        let fixtures = include_str!("../../testdata/forwards.json");
+        let fixtures: Fixtures = serde_json::from_str(fixtures).unwrap();
+        let mut stores = MultiStore::new();
+        for store in [
+            "acc",
+            "bank",
+            "ibc",
+            "transfer",
+            "ratelimit",
+            STORE_KEY,
+            "08-wasm",
+        ] {
+            stores.mount(store, Kind::Iavl).unwrap();
+        }
+        let header = Header {
+            height: 100,
+            time: protobuf_wkt::Timestamp {
+                seconds: 1_700_000_000,
+                nanos: 0,
+            },
+            ..Header::default()
+        };
+        let ctx = &mut Context::new(&mut stores, header, ExecMode::Finalize);
+        for (store, key, value) in &fixtures.state {
+            ctx.set(store, key.to_vec(), value.to_vec()).unwrap();
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let contracts = crate::wasm::Contracts::new(dir.path().to_owned());
+        let router = Router::new(&contracts, None, 0);
+        let mut differences = vec![];
+        for case in &fixtures.cases {
+            let packet = Packet {
+                sequence: 1,
+                source_port: PORT.into(),
+                source_channel: "channel-0".into(),
+                destination_port: PORT.into(),
+                destination_channel: "channel-1".into(),
+                data: case.data.clone().into_bytes(),
+                timeout_timestamp: 1_800_000_000_000_000_000,
+                ..Packet::default()
+            };
+            let branch = ctx.branch();
+            let gas = ctx.gas.consumed();
+            let ack = sdk::error::recover(|| ratelimit::receive_packet(ctx, router, &packet));
+            let gas = ctx.gas.consumed() - gas;
+            let events = crate::handshake::tests::take_events(ctx);
+            ctx.discard(branch);
+            let ack = match ack {
+                Ok(ack) => ack.map(|ack| String::from_utf8(ack.bytes).unwrap()),
+                Err(error) => {
+                    assert!(error.is_panic(), "{}: {error}", case.data);
+                    None
+                }
+            };
+            if ack != case.ack || ack.is_some() && (gas != case.gas || events != case.events) {
+                differences.push(format!(
+                    "{}\n  {ack:?} with gas {gas} and {events:?} instead of\n  {:?} with {} and {:?}",
+                    case.data, case.ack, case.gas, case.events
+                ));
+            }
+            assert!(crate::UNSUPPORTED.take().is_none(), "{}", case.data);
+        }
+        let count = differences.len();
+        assert!(count == 0, "{count} differ:\n{}", differences.join("\n"));
     }
 }
