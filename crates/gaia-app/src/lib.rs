@@ -267,6 +267,18 @@ static KNOWN_TYPES: &[(&str, &str)] = &[
         "/cosmos.mint.v1beta1.MsgUpdateParams",
         "/cosmos.bank.v1beta1.MsgUpdateParams",
     ),
+    (
+        "/ibc.lightclients.wasm.v1.MsgMigrateContract",
+        "/cosmos.bank.v1beta1.MsgUpdateParams",
+    ),
+    (
+        "/ibc.lightclients.wasm.v1.MsgRemoveChecksum",
+        "/cosmos.bank.v1beta1.MsgUpdateParams",
+    ),
+    (
+        "/ibc.lightclients.wasm.v1.MsgStoreCode",
+        "/cosmos.bank.v1beta1.MsgUpdateParams",
+    ),
 ];
 
 /// `MaxMetadataLen` of x/gov, which Gaia sets in `NewAppKeeper`.

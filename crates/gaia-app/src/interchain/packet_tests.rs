@@ -250,3 +250,9 @@ fn calls_contracts_back_as_go_does() {
     let fixtures = include_str!("../../testdata/callbacks.json");
     crate::go_cases::repeat(fixtures, 1_700_000_000);
 }
+
+#[test]
+fn receives_packets_for_accounts_as_go_does() {
+    let fixtures = include_str!("../../testdata/account_packets.json");
+    crate::go_cases::repeat(fixtures, 1_700_000_000);
+}
