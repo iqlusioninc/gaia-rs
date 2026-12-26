@@ -10,12 +10,14 @@ use sdk::coins::Coin as SdkCoin;
 use sdk::store::{Kind, MultiStore};
 use sdk::{ExecMode, Header};
 use x_ibc::router::Acknowledgement;
+use x_transfer::relay::PacketData;
 
 use super::manage::{
     MsgClearAdmin, MsgInstantiateContract, MsgInstantiateContract2, MsgInstantiateContractResponse,
     MsgMigrateContract, MsgStoreCode, MsgStoreCodeResponse, MsgUpdateAdmin,
 };
 use super::*;
+use crate::transfer::callbacks;
 
 const CONTRACT: [u8; 32] = [7; 32];
 const SENDER: [u8; 20] = [1; 20];
@@ -54,6 +56,9 @@ pub(crate) fn code_with_queries(response: &str, answer: &str) -> Vec<u8> {
             (func (export "migrate") (param i32 i32) (result i32) (i32.const 16))
             (func (export "query") (param i32 i32) (result i32) (i32.const 32720))
             (func (export "sudo") (param i32 i32) (result i32) (i32.const 16))
+            (func (export "ibc_source_callback") (param i32 i32) (result i32) (i32.const 16))
+            (func (export "ibc_destination_callback") (param i32 i32) (result i32)
+                (i32.const 16))
             (func (export "ibc_packet_receive") (param i32 i32) (result i32) (i32.const 16))
             (func (export "ibc_packet_ack") (param i32 i32) (result i32) (i32.const 16))
             (func (export "ibc_packet_timeout") (param i32 i32) (result i32) (i32.const 16)))"#
@@ -590,5 +595,130 @@ fn tells_contracts_what_became_of_a_packet() {
         let error = router.time_out_packet(ctx, &packet(), relayer).unwrap_err();
         assert_eq!((error.codespace, error.code), ("wasm", 5));
         assert_eq!(error.log, "on timeout: no: execute wasm contract failed");
+    });
+}
+
+/// Runs `test` with a transfer of the contract that asks for callbacks, on an
+/// open channel. The contract returns `response`.
+fn with_callback(
+    response: &str,
+    memo: &str,
+    test: impl FnOnce(&mut Context<'_>, Router<'_>, &Packet, &PacketData),
+) {
+    with_contract(response, |ctx, router| {
+        let channel = Channel {
+            state: State::Open.into(),
+            version: "ics20-1".into(),
+            ..Channel::default()
+        };
+        let packet = Packet {
+            source_port: "transfer".into(),
+            destination_port: "transfer".into(),
+            ..packet()
+        };
+        for id in [&packet.source_channel, &packet.destination_channel] {
+            x_ibc::channel::set_channel(ctx, "transfer", id, &channel).unwrap();
+        }
+        let data = PacketData {
+            sender: bech32(&CONTRACT),
+            memo: memo.replace("ADDRESS", &bech32(&CONTRACT)),
+            ..PacketData::default()
+        };
+        test(ctx, router, &packet, &data);
+    });
+}
+
+const SOURCE: &str = r#"{"src_callback":{"address":"ADDRESS","gas_limit":"200000"}}"#;
+const DESTINATION: &str = r#"{"dest_callback":{"address":"ADDRESS"}}"#;
+const NOTED: &str =
+    r#"{"ok":{"messages":[],"attributes":[{"key":"noted","value":"yes"}],"events":[]}}"#;
+
+/// The events' types, and the result and error of the last one.
+fn reported(ctx: &mut Context<'_>) -> (Vec<String>, String, Option<String>) {
+    let events = ctx.events.take();
+    let find = |key: &str| {
+        let mut attributes = events.last().unwrap().attributes.iter();
+        attributes.find(|a| a.key == key).map(|a| a.value.clone())
+    };
+    let (result, error) = (find("callback_result").unwrap(), find("callback_error"));
+    let kinds = events.into_iter().map(|event| event.r#type).collect();
+    (kinds, result, error)
+}
+
+#[test]
+fn contracts_are_called_about_their_transfers() {
+    with_callback(NOTED, SOURCE, |ctx, router, packet, data| {
+        for ack in [Some(&b"1"[..]), None] {
+            callbacks::settle_packet(ctx, router, packet, data, ack, &bech32(&SENDER)).unwrap();
+            let (kinds, result, error) = reported(ctx);
+            assert_eq!(kinds, ["wasm", "ibc_src_callback"]);
+            assert_eq!((result.as_str(), error), ("success", None));
+        }
+
+        // Sending only checks who sends.
+        callbacks::send_packet(ctx, packet, data).unwrap();
+        assert_eq!(reported(ctx).0, ["ibc_src_callback"]);
+        let mut others = data.clone();
+        others.sender = bech32(&SENDER);
+        let error = callbacks::send_packet(ctx, packet, &others).unwrap_err();
+        assert_eq!((error.codespace, error.code), ("wasm", 5));
+    });
+    with_callback(r#"{"error":"no"}"#, SOURCE, |ctx, router, packet, data| {
+        callbacks::settle_packet(ctx, router, packet, data, None, &bech32(&SENDER)).unwrap();
+        let (kinds, result, error) = reported(ctx);
+        assert_eq!(kinds, ["ibc_src_callback"]);
+        assert_eq!(result, "failure");
+        let expected = "on source chain callback timeout: no: execute wasm contract failed";
+        assert_eq!(error.unwrap(), expected);
+    });
+}
+
+#[test]
+fn contracts_can_refuse_what_is_received_for_them() {
+    let receive = |response: &str, expected: Option<u32>| {
+        with_callback(response, DESTINATION, |ctx, router, packet, data| {
+            let result = callbacks::receive_packet(ctx, router, packet, data, b"1").unwrap();
+            assert_eq!(result.err().map(|e| e.code), expected);
+            let (kinds, ..) = reported(ctx);
+            assert_eq!(kinds.last().unwrap(), "ibc_dest_callback");
+        });
+    };
+    receive(NOTED, None);
+    receive(r#"{"error":"no"}"#, Some(5));
+    let invalid = r#"{"dest_callback":{}}"#;
+    with_callback(NOTED, invalid, |ctx, router, packet, data| {
+        let result = callbacks::receive_packet(ctx, router, packet, data, b"1").unwrap();
+        assert_eq!(result.unwrap_err().code, 8);
+        assert!(ctx.events.take().is_empty());
+    });
+}
+
+#[test]
+fn callbacks_have_their_own_gas_limit() {
+    let settle = |ctx: &mut Context<'_>, router: Router<'_>, packet: &Packet, data: &PacketData| {
+        let relayer = bech32(&SENDER);
+        unwind::scope(|| callbacks::settle_packet(ctx, router, packet, data, None, &relayer))
+    };
+    // Loading the contract costs 60000.
+    let low = r#"{"src_callback":{"address":"ADDRESS","gas_limit":"50000"}}"#;
+    with_callback(NOTED, low, |ctx, router, packet, data| {
+        ctx.gas = GasMeter::new(1_000_000);
+        let (result, unwound) = settle(ctx, router, packet, data);
+        assert!(unwound.is_none());
+        result.unwrap();
+        assert!((50_000..60_000).contains(&ctx.gas.consumed()));
+        let (kinds, result, error) = reported(ctx);
+        assert_eq!(kinds, ["ibc_src_callback"]);
+        assert_eq!(result, "failure");
+        let expected = "ibc timeout_packet callback out of gas: callback out of gas";
+        assert_eq!(error.unwrap(), expected);
+    });
+    // The transaction has less left than the callback may use.
+    with_callback(NOTED, SOURCE, |ctx, router, packet, data| {
+        ctx.gas = GasMeter::new(50_000);
+        let (_, unwound) = settle(ctx, router, packet, data);
+        assert!(matches!(unwound, Some(Unwind::OutOfGas)));
+        settle_out_of_gas(&mut ctx.gas);
+        assert_eq!(ctx.gas.consumed(), 50_000);
     });
 }

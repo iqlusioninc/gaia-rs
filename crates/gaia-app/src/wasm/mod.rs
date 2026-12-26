@@ -50,7 +50,7 @@ const MAX_CALL_DEPTH: u32 = 100;
 /// `ReplyPayloadMaxBytes`.
 const MAX_PAYLOAD: usize = 128 * 1024;
 /// Where Go reports that a contract used all gas and no more.
-const AT_THE_LIMIT: &str = "Wasm engine function execution";
+pub(crate) const AT_THE_LIMIT: &str = "Wasm engine function execution";
 
 /// Names x/wasm's types.
 macro_rules! name {
@@ -206,6 +206,11 @@ fn wasm_error(code: u32, log: &str) -> SdkError {
         format!("{log}: {description}")
     };
     SdkError::new("wasm", code, log)
+}
+
+/// `ErrExecuteFailed`.
+pub(crate) fn execute_failed(log: &str) -> SdkError {
+    wasm_error(5, log)
 }
 
 /// Like Go's `json.Marshal`, which also escapes what is special in HTML.

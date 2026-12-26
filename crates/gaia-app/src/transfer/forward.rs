@@ -15,11 +15,12 @@ use crate::{ibc, ratelimit};
 /// The middleware's `OnRecvPacket`. `None` if the packet was sent on.
 pub(crate) fn receive_packet(
     ctx: &mut Context<'_>,
+    router: Router<'_>,
     packet: &Packet,
 ) -> Result<Option<Acknowledgement>> {
     let data = packet_data(packet, &[])?;
     let metadata = match on_recv(&data.memo, Pfm::Upstream) {
-        Recv::NotForward => return super::receive_packet(ctx, packet).map(Some),
+        Recv::NotForward => return super::receive_packet(ctx, router, packet).map(Some),
         Recv::Forward(metadata) => metadata,
         // The acknowledgement has the error's text, which can name a file of
         // the Go source.
@@ -27,7 +28,7 @@ pub(crate) fn receive_packet(
             return Err(unsupported("an invalid memo to forward a packet"));
         }
     };
-    match receive_and_send(ctx, packet, &data, &metadata) {
+    match receive_and_send(ctx, router, packet, &data, &metadata) {
         Ok(()) => Ok(None),
         Err(error) if error.is_panic() || ctx.gas.first_out_of_gas().is_some() => Err(error),
         Err(error) => Ok(Some(Acknowledgement::error_string(&format!(
@@ -39,6 +40,7 @@ pub(crate) fn receive_packet(
 
 fn receive_and_send(
     ctx: &mut Context<'_>,
+    router: Router<'_>,
     packet: &Packet,
     data: &PacketData,
     metadata: &ForwardMetadata,
@@ -56,7 +58,7 @@ fn receive_and_send(
         ..data.clone()
     }
     .marshal_unsorted();
-    let ack = super::receive_packet(ctx, &received)?;
+    let ack = super::receive_packet(ctx, router, &received)?;
     if !ack.success {
         let ack = String::from_utf8_lossy(&ack.bytes);
         return Err(x_ibc::errors::unregistered(format!(
@@ -131,12 +133,14 @@ pub(crate) fn acknowledge_packet(
 /// until there are no retries left.
 pub(crate) fn time_out_packet(
     ctx: &mut Context<'_>,
+    router: Router<'_>,
     packet: &Packet,
     data: &PacketData,
+    relayer: &str,
 ) -> Result<()> {
     let key = in_flight_key(packet);
     let Some(mut original) = in_flight_packet(ctx, &key)? else {
-        return send::refund_timed_out(ctx, packet, data);
+        return send::refund_timed_out(ctx, router, packet, data, relayer);
     };
     // `RemoveInFlightPacket` looks again.
     if ctx.has(STORE_KEY, &key)? {
@@ -150,7 +154,7 @@ pub(crate) fn time_out_packet(
         );
         return pass_on(ctx, packet, data, original, &AckResponse::Error(error));
     }
-    send::refund_timed_out(ctx, packet, data)?;
+    send::refund_timed_out(ctx, router, packet, data, relayer)?;
 
     let next = retry_next(&data.memo, Pfm::Upstream)
         .map_err(|e| x_ibc::errors::unregistered(format!("error unmarshaling memo json: {e}")))?;
@@ -453,11 +457,17 @@ mod tests {
         x_bank::set_params(ctx, bank).unwrap();
     }
 
+    fn time_out(ctx: &mut Context<'_>, packet: &Packet, data: &PacketData) {
+        let contracts = crate::wasm::Contracts::new(std::path::PathBuf::new());
+        let router = Router::new(&contracts, None, 0);
+        time_out_packet(ctx, router, packet, data, "").unwrap();
+    }
+
     #[test]
     fn forwards_again_after_a_timeout() {
         forwarded("uatom", 1, |ctx, packet, data| {
             open_channel(ctx);
-            time_out_packet(ctx, packet, data).unwrap();
+            time_out(ctx, packet, data);
             // They are in escrow again, for the packet 10.
             assert_eq!(tokens(ctx, data), ["0", "40", "40", "40"]);
             assert_eq!(written(ctx), None);
@@ -471,7 +481,7 @@ mod tests {
             // That was the last time.
             let mut last = packet.clone();
             last.sequence = 10;
-            time_out_packet(ctx, &last, data).unwrap();
+            time_out(ctx, &last, data);
             assert_eq!(tokens(ctx, data), ["40", "0", "40", "40"]);
             let error = br#"{"error":"packet-forward-middleware error: giving up on packet on channel (channel-339) port (transfer) after max retries"}"#;
             assert_eq!(written(ctx).unwrap(), commitment(error));
@@ -484,7 +494,7 @@ mod tests {
             open_channel(ctx);
             let mut other = packet.clone();
             other.sequence = 8;
-            time_out_packet(ctx, &other, data).unwrap();
+            time_out(ctx, &other, data);
             let balance = x_bank::get_balance(ctx, &ACCOUNT, "uatom").unwrap();
             assert_eq!(balance.amount.to_string(), "40");
             let events = ctx.events.take();

@@ -457,10 +457,11 @@ pub(crate) fn acknowledge(
     }
     ctx.write(branch);
     let ack = &msg.acknowledgement;
+    let relayer = x_auth::bech32(&relayer)?;
     if is_contract_s {
-        router.acknowledge_packet(ctx, &packet, ack, &x_auth::bech32(&relayer)?)
+        router.acknowledge_packet(ctx, &packet, ack, &relayer)
     } else {
-        transfer::send::acknowledge_packet(ctx, &packet, ack)
+        transfer::send::acknowledge_packet(ctx, *router, &packet, ack, &relayer)
     }
     .map_err(|e| e.wrap("acknowledge packet callback failed"))?;
     Ok(MsgAcknowledgementResponse {
@@ -584,10 +585,11 @@ pub(crate) fn time_out(
         });
     }
     ctx.write(branch);
+    let relayer = x_auth::bech32(&relayer)?;
     if is_contract_s {
-        router.time_out_packet(ctx, &packet, &x_auth::bech32(&relayer)?)
+        router.time_out_packet(ctx, &packet, &relayer)
     } else {
-        transfer::send::time_out_packet(ctx, &packet)
+        transfer::send::time_out_packet(ctx, *router, &packet, &relayer)
     }
     .map_err(|e| e.wrap("timeout packet callback failed"))?;
     Ok(MsgTimeoutResponse {
@@ -685,7 +687,7 @@ pub(crate) fn recv_packet(
     let ack = if is_contract_s {
         router.receive_packet(ctx, &packet, &x_auth::bech32(&relayer)?)?
     } else {
-        ratelimit::receive_packet(ctx, &packet)?
+        ratelimit::receive_packet(ctx, *router, &packet)?
     };
     if ack.as_ref().is_none_or(|ack| ack.success) {
         ctx.write(branch);

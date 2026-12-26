@@ -154,6 +154,7 @@ fn own_channel(direction: Direction, packet: &Packet) -> &str {
 /// The middleware's `OnRecvPacket`. `None` if the acknowledgement comes later.
 pub(crate) fn receive_packet(
     ctx: &mut Context<'_>,
+    router: crate::router::Router<'_>,
     packet: &Packet,
 ) -> Result<Option<Acknowledgement>> {
     let direction = Direction::Receive;
@@ -169,7 +170,7 @@ pub(crate) fn receive_packet(
         Ok(false) => {}
         Err(error) => return Ok(Some(Acknowledgement::error(&error))),
     }
-    let ack = transfer::forward::receive_packet(ctx, packet)?;
+    let ack = transfer::forward::receive_packet(ctx, router, packet)?;
     if ack.is_some() {
         ctx.delete(STORE, &pending)?;
     }
