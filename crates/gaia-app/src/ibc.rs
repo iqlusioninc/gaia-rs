@@ -10,7 +10,7 @@ mod upgrade;
 mod validate;
 
 pub(crate) use recover::{MsgRecoverClient, recover_client};
-pub(crate) use upgrade::{MsgUpgradeClient, upgrade_client};
+pub(crate) use upgrade::{MsgUpgradeClient, check_later, read_as, upgrade_client};
 pub(crate) use validate::{as_in_v10, client_identifier, validate_basic};
 
 use celestia_core_proto::abci::Event;
@@ -86,10 +86,25 @@ pub(crate) fn route(ctx: &mut Context<'_>, client_id: &str) -> Result<()> {
     route_to(ctx, client_id, TENDERMINT)
 }
 
+/// The Tendermint module's `getClientState`.
+fn tendermint_state(ctx: &mut Context<'_>, client_id: &str) -> Result<Option<TendermintState>> {
+    let Some(state) = client::get_client_state(ctx, client_id)? else {
+        return Ok(None);
+    };
+    if light_client::is_state(&state) {
+        // The other module's client, as a substitute for one of this module.
+        let log = "cannot convert *types.ClientState into *tendermint.ClientState";
+        return Err(go_panic(log));
+    }
+    match ClientState::from_any(&state).map_err(|e| go_panic(e.log))? {
+        ClientState::Tendermint(state) => Ok(Some(*state)),
+        _ => Err(unsupported(&format!("the light client {client_id}"))),
+    }
+}
+
 pub(crate) fn client_state(ctx: &mut Context<'_>, client_id: &str) -> Result<TendermintState> {
-    match client::client_state(ctx, client_id)? {
-        Some(ClientState::Tendermint(state)) => Ok(*state),
-        Some(_) => Err(unsupported(&format!("the light client {client_id}"))),
+    match tendermint_state(ctx, client_id)? {
+        Some(state) => Ok(state),
         None => Err(client_errors::client_not_found(client_id)),
     }
 }
@@ -175,9 +190,8 @@ pub(crate) fn check_status(
 }
 
 pub(crate) fn status(ctx: &mut Context<'_>, client_id: &str) -> Result<Status> {
-    match client::client_state(ctx, client_id)? {
-        Some(ClientState::Tendermint(state)) => tm::status(ctx, client_id, &state),
-        Some(_) => Err(unsupported(&format!("the light client {client_id}"))),
+    match tendermint_state(ctx, client_id)? {
+        Some(state) => tm::status(ctx, client_id, &state),
         None => Ok(Status::Unknown),
     }
 }
@@ -1200,18 +1214,19 @@ mod tests {
             tm::set_consensus_state(ctx, id, &consensus, &height).unwrap();
             tm::set_consensus_metadata(ctx, id, &height).unwrap();
         }
+        let contracts = &Contracts::new(std::path::PathBuf::new());
         let message = |subject: &str, substitute: &str| MsgRecoverClient {
             subject_client_id: subject.into(),
             substitute_client_id: substitute.into(),
             signer: x_staking::msgs::gov_authority().unwrap(),
         };
-        let error = recover_client(ctx, &message(new, old)).unwrap_err();
+        let error = recover_client(ctx, contracts, &message(new, old)).unwrap_err();
         assert_eq!(
             error.log,
             "client recovery failed: cannot recover subject client (07-tendermint-2) with status \
              Active: invalid recovery client"
         );
-        let error = recover_client(ctx, &message(old, "07-tendermint-3")).unwrap_err();
+        let error = recover_client(ctx, contracts, &message(old, "07-tendermint-3")).unwrap_err();
         assert_eq!(
             error.log,
             "client recovery failed: cannot recover client using substitute client \
@@ -1219,7 +1234,7 @@ mod tests {
         );
         assert_eq!(status(ctx, old).unwrap(), Status::Expired);
         ctx.events.take();
-        recover_client(ctx, &message(old, new)).unwrap();
+        recover_client(ctx, contracts, &message(old, new)).unwrap();
         assert_eq!(status(ctx, old).unwrap(), Status::Active);
         let events = ctx.events.take();
         assert_eq!(events[0].r#type, "recover_client");

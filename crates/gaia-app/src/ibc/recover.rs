@@ -10,23 +10,37 @@ use x_ibc::errors::client as client_errors;
 use x_ibc::height;
 use x_ibc::lightclients::tendermint as tm;
 
-use super::{TENDERMINT, client_state, route, route_to, status};
+use super::{TENDERMINT, client_state, client_type, route, route_to, status};
 use crate::params::check_signer;
+use crate::wasm::Contracts;
+use crate::wasm::light_client::{CLIENT_TYPE, WasmClient};
 
 pub(crate) fn recover_client(
     ctx: &mut Context<'_>,
+    contracts: &Contracts,
     msg: &MsgRecoverClient,
 ) -> Result<MsgRecoverClientResponse> {
     check_signer(&msg.signer)?;
-    recover(ctx, &msg.subject_client_id, &msg.substitute_client_id)
-        .map_err(|e| e.wrap("client recovery failed"))?;
+    recover(
+        ctx,
+        contracts,
+        &msg.subject_client_id,
+        &msg.substitute_client_id,
+    )
+    .map_err(|e| e.wrap("client recovery failed"))?;
     Ok(MsgRecoverClientResponse {})
 }
 
-fn recover(ctx: &mut Context<'_>, subject: &str, substitute: &str) -> Result<()> {
-    let is_local = subject == LOCALHOST_CLIENT_ID;
-    let routed = if is_local {
-        route_to(ctx, subject, subject)
+fn recover(
+    ctx: &mut Context<'_>,
+    contracts: &Contracts,
+    subject: &str,
+    substitute: &str,
+) -> Result<()> {
+    let kind = client_type(subject).unwrap_or_default();
+    let is_known = [TENDERMINT, CLIENT_TYPE, LOCALHOST_CLIENT_ID].contains(&kind);
+    let routed = if is_known {
+        route_to(ctx, subject, kind)
     } else {
         route(ctx, subject)
     };
@@ -34,11 +48,14 @@ fn recover(ctx: &mut Context<'_>, subject: &str, substitute: &str) -> Result<()>
         let log = format!("{subject}: light client module route not found");
         SdkError::new(client_errors::CODESPACE, 32, log)
     })?;
-    let found = if is_local {
-        Status::Active
-    } else {
-        status(ctx, subject)?
+    // The subject's module also reads the substitute, of whatever type it is.
+    let in_wasm = |id| (kind == CLIENT_TYPE).then_some(WasmClient { contracts, id });
+    let status = |ctx: &mut Context<'_>, id| match in_wasm(id) {
+        Some(client) => client.status(ctx),
+        None if kind == LOCALHOST_CLIENT_ID => Ok(Status::Active),
+        None => status(ctx, id),
     };
+    let found = status(ctx, subject)?;
     if found == Status::Active {
         return Err(client_errors::invalid_recovery_client(format!(
             "cannot recover subject client ({subject}) with status {}",
@@ -53,6 +70,9 @@ fn recover(ctx: &mut Context<'_>, subject: &str, substitute: &str) -> Result<()>
         )));
     }
     let mut latest = |id| -> Result<_> {
+        if let Some(client) = in_wasm(id) {
+            return client.stored_height(ctx);
+        }
         let state = client_state(ctx, id)?;
         Ok(state.latest_height.unwrap_or_default())
     };
@@ -65,15 +85,29 @@ fn recover(ctx: &mut Context<'_>, subject: &str, substitute: &str) -> Result<()>
             height::to_string(&new)
         )));
     }
-    let state = client_state(ctx, subject)?;
-    let other = ClientState::Tendermint(Box::new(client_state(ctx, substitute)?));
-    tm::check_substitute_and_update_state(ctx, subject, &state, substitute, &other.to_any())?;
+    if let Some(client) = in_wasm(subject) {
+        client.recover(ctx, substitute)?;
+    } else {
+        let state = client_state(ctx, subject)?;
+        let other = ClientState::Tendermint(Box::new(client_state(ctx, substitute)?));
+        tm::check_substitute_and_update_state(ctx, subject, &state, substitute, &other.to_any())?;
+    }
     ctx.events.emit_all([
         event(
             "recover_client",
-            [("subject_client_id", subject), ("client_type", TENDERMINT)],
+            [("subject_client_id", subject), ("client_type", kind)],
         ),
         event("message", [("module", "ibc_client")]),
     ]);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    /// Upgrades clients too.
+    #[test]
+    fn moves_clients_as_gaia_does() {
+        let fixtures = include_str!("../../testdata/moves.json");
+        crate::go_cases::repeat(fixtures, 1_700_000_000);
+    }
 }
