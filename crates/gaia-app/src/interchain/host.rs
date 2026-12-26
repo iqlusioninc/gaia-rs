@@ -13,7 +13,6 @@ use x_icahost::host::{Registry, deserialize_cosmos_tx, generate_address, packet_
 
 use super::*;
 use crate::router::{Router, has_handler};
-use crate::tx;
 
 fn check_enabled(ctx: &mut Context<'_>) -> Result<()> {
     if !x_icahost::get_params(ctx)?.host_enabled {
@@ -240,11 +239,6 @@ fn authenticate(ctx: &mut Context<'_>, messages: &[Any], hop: &str, owner: &str)
         if !x_icahost::contains_msg_type(&allowed, kind) {
             let log = format!("message type not allowed: {kind}");
             return Err(ibc_errors::unauthorized(log));
-        }
-        if tx::names_disputed_account(&message.value)?.is_some() {
-            return Err(unsupported(
-                "an interchain account that names a module account",
-            ));
         }
         let signers = x_ante::txview::msg_signers(message)
             .map_err(|e| unsupported(&format!("an interchain account's signers ({})", e.log)))?;

@@ -37,7 +37,7 @@ use super::{
     packets, wasm_error,
 };
 use crate::router::Router;
-use crate::{gov, tokenfactory, tx, unsupported};
+use crate::{gov, tokenfactory, unsupported};
 
 /// `MaxAnyMsgValueSize`.
 const MAX_ANY_SIZE: usize = 512 * 1024;
@@ -319,9 +319,6 @@ impl Router<'_> {
         contract: &[u8],
         message: &Any,
     ) -> Result<Answer> {
-        if tx::names_disputed_account(&message.value)?.is_some() {
-            return Err(unsupported("a contract that names a module account").into());
-        }
         if !self.has_handler(&message.type_url) {
             return Err(errors::unknown_request("can't route message").into());
         }

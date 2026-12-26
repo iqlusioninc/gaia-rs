@@ -135,6 +135,14 @@ func TestFixtures(t *testing.T) {
 	} {
 		addPacket(data)
 	}
+	for _, name := range []string{
+		"fee_collector", "distribution", "interchainaccounts", "mint", "bonded_tokens_pool", "not_bonded_tokens_pool",
+		"gov", "transfer", "wasm", "feemarket", "feemarket-fee-collector", "tokenfactory",
+		"consumer_rewards_pool", "hyperlane", "warp", "forwarding", "fibre",
+	} {
+		addPacket(transfer.NewFungibleTokenPacketData("uother", "7", sender, authtypes.NewModuleAddress(name).String(), ""))
+	}
+
 	var out strings.Builder
 	lines := func(name string, n int, line func(int) any) {
 		out.WriteString(`"` + name + `":[`)

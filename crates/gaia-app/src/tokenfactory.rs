@@ -13,10 +13,9 @@ use sdk::event::event;
 use sdk::{Context, Result, SdkError};
 use serde::Deserialize;
 use serde_json::Value;
-use x_auth::Account;
 use x_transfer::relay::acc_address;
 
-use crate::{tx, unsupported};
+use crate::unsupported;
 
 const STORE: &str = "tokenfactory";
 /// `DenomMetadataPrefix` of x/bank.
@@ -408,9 +407,6 @@ pub(crate) fn burn_coins(ctx: &mut Context<'_>, contract: &[u8], coins: &Coins) 
 fn mint_tokens(ctx: &mut Context<'_>, contract: &[u8], message: &MintTokens) -> Result<()> {
     let recipient =
         acc_address(&message.mint_to_address).map_err(|e| e.wrap("address from bech32"))?;
-    if tx::is_disputed(&recipient) {
-        return Err(unsupported("tokens minted to a module account"));
-    }
     let coins = positive(json_coin(&message.denom, &message.amount)?)?;
     mint(ctx, &x_auth::bech32(contract)?, &coins, "")
         .map_err(|e| e.wrap("minting coins from message"))?;
@@ -607,9 +603,6 @@ fn charge(ctx: &mut Context<'_>, creator: &str) -> Result<()> {
         Params::decode(params.as_slice()).map_err(|e| sdk::error::go_panic(e.to_string()))?;
     if !params.denom_creation_fee.is_empty() {
         let creator = acc_address(creator)?;
-        if tx::is_disputed(&creator) {
-            return Err(unsupported("a denom created by a module account"));
-        }
         let fee = Coins::from_proto(&params.denom_creation_fee)?;
         x_distribution::keeper::fund_community_pool(ctx, &fee, &creator)?;
     }
@@ -796,9 +789,6 @@ fn burn(ctx: &mut Context<'_>, msg: &MsgBurn, coins: &Coins) -> Result<()> {
     }
     check_denom(denom)?;
     let address = acc_address(&msg.sender)?;
-    if tx::is_disputed(&address) {
-        return Err(unsupported("tokens burned from a module account"));
-    }
     if x_bank::is_blocked(&address) {
         return Err(sdk::error::internal(format!(
             "failed to burn from blocked address: {}",
@@ -850,9 +840,6 @@ fn mint(ctx: &mut Context<'_>, sender: &str, coins: &Coins, recipient: &str) -> 
     };
     let module = mint_to_module(ctx, coins)?;
     let address = acc_address(recipient)?;
-    if tx::is_disputed(&address) {
-        return Err(unsupported("tokens minted to a module account"));
-    }
     if x_bank::is_blocked(&address) {
         return Err(sdk::error::internal(format!(
             "failed to mint to blocked address: {}",
@@ -879,18 +866,17 @@ fn check_denom(denom: &str) -> Result<()> {
     }
 }
 
-/// The address of the account of a module that the shared crates do not know.
+/// The address of a module's account, which is created on its first use.
 fn module_account(ctx: &mut Context<'_>, module: &str, permission: &str) -> Result<Vec<u8>> {
-    let address = x_auth::module_address(module);
-    let account = x_auth::get_account(ctx, &address)?;
-    let is_permitted = matches!(
-        account,
-        Some(Account::Module(account)) if account.permissions.iter().any(|p| p == permission)
-    );
-    if !is_permitted {
-        return Err(unsupported(&format!("the first use of {module}'s account")));
+    let account = x_auth::get_module_account(ctx, module)?;
+    if !account.is_some_and(|account| account.permissions.iter().any(|p| p == permission)) {
+        // `MintCoins` and `BurnCoins` panic.
+        return Err(sdk::error::go_panic(format!(
+            "module account {module} does not have permissions to {} tokens",
+            permission.trim_end_matches("er")
+        )));
     }
-    Ok(address.to_vec())
+    Ok(x_auth::module_address(module))
 }
 
 /// `BurnCoins`.
@@ -976,7 +962,7 @@ mod tests {
             name: STORE.into(),
             permissions: vec!["minter".into(), "burner".into()],
         };
-        x_auth::set_account(ctx, &Account::Module(account)).unwrap();
+        x_auth::set_account(ctx, &x_auth::Account::Module(account)).unwrap();
         let admin = x_auth::bech32(&CONTRACT).unwrap();
         let denom = format!("factory/{admin}/share");
         ctx.set(x_bank::STORE_KEY, metadata_key(&denom), vec![])
@@ -1157,7 +1143,7 @@ mod tests {
                 name: "wasm".into(),
                 permissions: vec!["burner".into()],
             };
-            x_auth::set_account(ctx, &Account::Module(account)).unwrap();
+            x_auth::set_account(ctx, &x_auth::Account::Module(account)).unwrap();
             x_bank::set_balance(ctx, &CONTRACT, &Coin::new("uatom", 15)).unwrap();
             x_bank::set_supply(ctx, &Coin::new("uatom", 100)).unwrap();
             burn_coins(ctx, &CONTRACT, &Coins(vec![Coin::new("uatom", 5)])).unwrap();

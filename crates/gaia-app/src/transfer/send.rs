@@ -227,7 +227,7 @@ fn take_tokens(
     if !x_transfer::get_params(ctx)?.send_enabled {
         return Err(transfer_errors::send_disabled(""));
     }
-    if x_bank::is_blocked(sender) {
+    if is_blocked(sender) {
         return Err(errors::unauthorized(format!(
             "{} is not allowed to send funds",
             x_auth::bech32(sender)?
@@ -383,7 +383,7 @@ fn refund_and_report(ctx: &mut Context<'_>, packet: &Packet, data: &PacketData) 
 /// `refundPacketTokens`.
 fn refund(ctx: &mut Context<'_>, packet: &Packet, data: &PacketData, amount: Int) -> Result<()> {
     let sender = sdk::address::acc_codec_to_bytes(&data.sender)?;
-    if x_bank::is_blocked(&sender) {
+    if is_blocked(&sender) {
         return Err(errors::unauthorized(format!(
             "{} is not allowed to receive funds",
             data.sender

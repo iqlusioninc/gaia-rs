@@ -38,13 +38,22 @@ struct Case {
     error: Option<(String, u32, String)>,
     gas: u64,
     events: Vec<EmittedEvent>,
+    #[serde(deserialize_with = "or_none")]
     changes: Vec<Entry>,
+    /// What changes in the state first.
+    #[serde(default)]
+    before: Vec<Entry>,
     /// Whether the state goes back to the start afterwards.
     #[serde(default)]
     reset: bool,
 }
 
-const STORES: [&str; 10] = [
+/// Go writes an empty list as `null`.
+fn or_none<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<Entry>, D::Error> {
+    Option::deserialize(from).map(Option::unwrap_or_default)
+}
+
+const STORES: [&str; 15] = [
     "acc",
     "bank",
     "consensus",
@@ -55,6 +64,11 @@ const STORES: [&str; 10] = [
     "tokenfactory",
     "liquid",
     "ratelimit",
+    "distribution",
+    "staking",
+    "slashing",
+    "authz",
+    "feegrant",
 ];
 
 type State = Vec<(&'static str, Vec<u8>, Vec<u8>)>;
@@ -72,6 +86,7 @@ fn state(ctx: &mut Context<'_>) -> State {
 /// in seconds.
 pub(crate) fn repeat(fixtures: &str, seconds: i64) {
     crate::configure_shared_crates().unwrap();
+    crate::install_staking_hooks();
     sdk::version::set_app_version(SHARED_MODULE_RULES);
     let fixtures: Fixtures = serde_json::from_str(fixtures).unwrap();
     let mut stores = MultiStore::new();
@@ -97,6 +112,9 @@ pub(crate) fn repeat(fixtures: &str, seconds: i64) {
     let router = &Router::new(&contracts, None, 0);
     let mut differences = vec![];
     for case in &fixtures.cases {
+        for entry in &case.before {
+            apply(ctx, entry).unwrap();
+        }
         let before = state(ctx);
         let message = Any {
             type_url: case.r#type.clone(),

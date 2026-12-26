@@ -4,6 +4,8 @@
 //! a change of a delegation withdraws. The Cosmos SDK pays them at once. The
 //! fork also refuses a withdraw address for vesting accounts.
 
+use std::cell::Cell;
+
 use celestia_proto::cosmos::distribution::v1beta1::{
     MsgSetWithdrawAddress, MsgSetWithdrawAddressResponse, MsgWithdrawDelegatorReward,
     MsgWithdrawDelegatorRewardResponse, MsgWithdrawValidatorCommission,
@@ -19,26 +21,100 @@ use x_distribution::{MODULE_NAME, STORE_KEY, errors as distribution_errors, keep
 use x_staking::StakingHooks;
 use x_staking::types::{Delegation, Validator};
 
-use crate::{tx, unsupported};
-
 /// The denom that the SDK reports for no rewards: Gaia registers no base denom.
 const NO_REWARDS_DENOM: &str = "stake";
 
-/// `resolveWithdrawDestination`. Only an account that became blocked after it
-/// was chosen has the rewards go elsewhere, or not at all.
-fn destination(ctx: &mut Context<'_>, owner: &[u8]) -> Result<Vec<u8>> {
+thread_local! {
+    /// `IsStrictWithdraw`.
+    static IS_STRICT: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Runs a message of x/staking. If it withdraws rewards that cannot go to the
+/// address chosen for them, it fails. In all other cases they go elsewhere.
+pub(crate) fn strictly<M, R>(
+    ctx: &mut Context<'_>,
+    msg: &M,
+    handle: fn(&mut Context<'_>, &M) -> Result<R>,
+) -> Result<R> {
+    struct Reset(bool);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            IS_STRICT.set(self.0);
+        }
+    }
+    let _reset = Reset(IS_STRICT.replace(true));
+    handle(ctx, msg)
+}
+
+/// Where rewards go.
+struct Destination {
+    /// The address that the owner chose.
+    chosen: Vec<u8>,
+    /// `None` is the community pool.
+    actual: Option<Vec<u8>>,
+}
+
+/// `resolveWithdrawDestinationStrict`.
+fn chosen_destination(ctx: &mut Context<'_>, owner: &[u8]) -> Result<Vec<u8>> {
     let address = store::get_withdraw_addr(ctx, owner)?;
-    if x_bank::is_blocked(&address) || tx::is_disputed(&address) {
-        return Err(unsupported("rewards for a module account"));
+    if x_bank::is_blocked(&address) {
+        let address = x_auth::bech32(&address)?;
+        return Err(errors::unauthorized(format!(
+            "{address} is not allowed to receive funds"
+        )));
     }
     Ok(address)
 }
 
+/// `resolveWithdrawDestination`. An address can become blocked after it was
+/// chosen.
+fn destination(ctx: &mut Context<'_>, owner: &[u8]) -> Result<Destination> {
+    if IS_STRICT.get() {
+        let chosen = chosen_destination(ctx, owner)?;
+        let actual = Some(chosen.clone());
+        return Ok(Destination { chosen, actual });
+    }
+    let chosen = store::get_withdraw_addr(ctx, owner)?;
+    let actual = [chosen.as_slice(), owner]
+        .into_iter()
+        .find(|address| !x_bank::is_blocked(address))
+        .map(<[u8]>::to_vec);
+    Ok(Destination { chosen, actual })
+}
+
+/// `emitWithdrawDestinationRedirectedEvent`, if they do not go where they were
+/// meant to.
+fn report_redirection(
+    ctx: &mut Context<'_>,
+    to: &Destination,
+    operator: String,
+    delegator: Option<String>,
+) -> Result<()> {
+    let actual = match &to.actual {
+        Some(actual) if *actual == to.chosen => return Ok(()),
+        Some(actual) => x_auth::bech32(actual)?,
+        None => "community_pool".into(),
+    };
+    let mut attributes = vec![
+        ("original_withdraw_address", x_auth::bech32(&to.chosen)?),
+        ("withdraw_address", actual),
+        ("validator", operator),
+    ];
+    attributes.extend(delegator.map(|delegator| ("delegator", delegator)));
+    let event = event("withdraw_addr_redirected", attributes);
+    ctx.events.emit(event);
+    Ok(())
+}
+
 /// `sendCoinsToDestination`: the remainder goes to the community pool.
-fn pay(ctx: &mut Context<'_>, coins: &DecCoins, to: &[u8]) -> Result<Coins> {
-    let (whole, remainder) = coins.truncate_decimal()?;
-    if !whole.is_empty() {
-        x_bank::send_from_module_to_account(ctx, MODULE_NAME, to, &whole)?;
+fn pay(ctx: &mut Context<'_>, coins: &DecCoins, to: Option<&[u8]>) -> Result<Coins> {
+    let (whole, mut remainder) = coins.truncate_decimal()?;
+    match to {
+        Some(to) if !whole.is_empty() => {
+            x_bank::send_from_module_to_account(ctx, MODULE_NAME, to, &whole)?;
+        }
+        Some(_) => {}
+        None => remainder = remainder.add(&DecCoins::from_coins(&whole)?)?,
     }
     if !remainder.is_zero() {
         let pool = store::get_fee_pool(ctx)?.add(&remainder)?;
@@ -52,7 +128,7 @@ fn withdraw_rewards(
     ctx: &mut Context<'_>,
     validator: &Validator,
     delegation: &Delegation,
-    to: &[u8],
+    to: Option<&[u8]>,
 ) -> Result<Coins> {
     let delegator = x_auth::parse_bech32(&delegation.delegator_address)?;
     let operator = x_staking::addr::val_from_string(&delegation.validator_address)?;
@@ -115,8 +191,8 @@ pub(crate) fn withdraw_delegation_rewards(
 ) -> Result<Coins> {
     let validator = x_staking::store::validator(ctx, operator)?;
     let delegation = delegation(ctx, delegator, operator)?;
-    let to = destination(ctx, delegator)?;
-    let paid = withdraw_rewards(ctx, &validator, &delegation, &to)?;
+    let to = chosen_destination(ctx, delegator)?;
+    let paid = withdraw_rewards(ctx, &validator, &delegation, Some(&to))?;
     keeper::initialize_delegation(ctx, operator, delegator)?;
     Ok(paid)
 }
@@ -149,7 +225,7 @@ pub(crate) fn withdraw_validator_commission(
     let left = outstanding.sub(&DecCoins::from_coins(&commission)?)?;
     store::set_outstanding(ctx, &operator, &left)?;
     if !commission.is_empty() {
-        let to = destination(ctx, &operator)?;
+        let to = chosen_destination(ctx, &operator)?;
         x_bank::send_from_module_to_account(ctx, MODULE_NAME, &to, &commission)?;
     }
     ctx.events.emit(event(
@@ -180,7 +256,9 @@ impl StakingHooks for Hooks {
         if !commission.is_zero() {
             outstanding = outstanding.sub(&commission)?;
             let to = destination(ctx, validator)?;
-            pay(ctx, &commission, &to)?;
+            pay(ctx, &commission, to.actual.as_deref())?;
+            let operator = x_staking::addr::val_to_string(validator)?;
+            report_redirection(ctx, &to, operator, None)?;
         }
         let pool = store::get_fee_pool(ctx)?.add(&outstanding)?;
         store::set_fee_pool(ctx, &pool)?;
@@ -209,7 +287,9 @@ impl StakingHooks for Hooks {
         let validator = x_staking::store::validator(ctx, operator)?;
         let delegation = delegation(ctx, delegator, operator)?;
         let to = destination(ctx, delegator)?;
-        withdraw_rewards(ctx, &validator, &delegation, &to).map(|_| ())
+        withdraw_rewards(ctx, &validator, &delegation, to.actual.as_deref())?;
+        let delegator = Some(delegation.delegator_address);
+        report_redirection(ctx, &to, validator.operator_address, delegator)
     }
 
     fn after_delegation_modified(

@@ -313,8 +313,7 @@ fn receive_tokens(
         let receiver = &data.receiver;
         errors::invalid_address(format!("failed to decode receiver address: {receiver}"))
     })?;
-    // The accounts for which this differs in Gaia are rejected in `tx`.
-    if x_bank::is_blocked(&receiver) {
+    if is_blocked(&receiver) {
         return Err(errors::unauthorized(format!(
             "{} is not allowed to receive funds",
             data.receiver
@@ -362,6 +361,12 @@ fn release(
         )
     })?;
     relay::sub_escrow(ctx, coin)
+}
+
+/// `IsBlockedAddr`: unlike other modules' accounts, this one's may send and
+/// receive.
+fn is_blocked(address: &[u8]) -> bool {
+    x_auth::module_address(x_transfer::MODULE_NAME) != address && x_bank::is_blocked(address)
 }
 
 fn mint(ctx: &mut Context<'_>, coin: &Coin, receiver: &[u8]) -> Result<()> {
