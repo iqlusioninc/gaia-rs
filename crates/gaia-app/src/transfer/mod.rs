@@ -7,6 +7,7 @@ pub(crate) mod send;
 
 use celestia_proto::cosmos::bank::v1beta1::{DenomUnit, Metadata};
 use celestia_proto::ibc::core::channel::v1::Packet;
+use gojson::Kind;
 use math::Int;
 use prost::Message;
 use sdk::coins::{Coin, Coins};
@@ -197,35 +198,59 @@ fn is_client_id(id: &str) -> bool {
             && number.parse::<u64>().is_ok()
 }
 
+/// What a memo has under a key, if it is a JSON object as `encoding/json` reads
+/// one into a map. Others are plain text.
+fn instruction(memo: &str, key: &str) -> Option<gojson::Value> {
+    let memo = memo.as_bytes();
+    gojson::on_large_stack(memo.len(), || {
+        let mut memo = gojson::parse(memo).ok()?;
+        let is_float = |n: &str| n.parse::<f64>().is_ok_and(f64::is_finite);
+        if !memo.all(|v| !matches!(&v.kind, Kind::Number(n) if !is_float(n))) {
+            return None;
+        }
+        let Kind::Object(members) = &mut memo.kind else {
+            return None;
+        };
+        let found = members.iter().rposition(|(name, _)| name == key)?;
+        Some(members.swap_remove(found).1)
+    })
+}
+
 /// Packet data that Go's various decoders could read differently, or whose memo
 /// has one of the `instructions`, is not supported.
 pub(crate) fn packet_data(packet: &Packet, instructions: &[&str]) -> Result<PacketData> {
     let data = PacketData::decode(&packet.data)
         .map_err(|e| unsupported(&format!("transfer packet data ({e})")))?;
-    if data.memo.trim_start().starts_with('{') {
-        let memo: Option<serde_json::Value> = serde_json::from_str(&data.memo).ok();
-        let plain = memo.is_some_and(|memo| {
-            let mut instructions = instructions.iter();
-            instructions.all(|instruction| memo.get(instruction).is_none())
-        });
-        if !plain {
-            return Err(unsupported("a transfer with instructions in its memo"));
-        }
+    let has = |key: &&str| {
+        let found = instruction(&data.memo, key);
+        found.is_some_and(|value| matches!(value.kind, Kind::Object(_)))
+    };
+    if instructions.iter().any(has) {
+        return Err(unsupported("a transfer with instructions in its memo"));
     }
     Ok(data)
 }
 
 /// `FungibleTokenPacketData.ValidateBasic`.
 fn validate(data: &PacketData) -> Result<Int> {
-    let amount = Int::parse(&data.amount)
-        .map_err(|_| transfer_errors::invalid_amount("unable to parse transfer amount"))?;
+    let amount = Int::parse(&data.amount).map_err(|_| {
+        let log = format!(
+            "unable to parse transfer amount ({}) into math.Int",
+            data.amount
+        );
+        transfer_errors::invalid_amount(&log)
+    })?;
     if !amount.is_positive() {
+        // Go adds where the number is in its memory.
         return Err(transfer_errors::invalid_amount(
             "amount must be strictly positive",
         ));
     }
-    if data.sender.trim().is_empty() || data.receiver.trim().is_empty() {
-        return Err(errors::invalid_address("address cannot be blank"));
+    if data.sender.trim().is_empty() {
+        return Err(errors::invalid_address("sender address cannot be blank"));
+    }
+    if data.receiver.trim().is_empty() {
+        return Err(errors::invalid_address("receiver address cannot be blank"));
     }
     Denom::parse(&data.denom)?.validate()?;
     Ok(amount)
@@ -284,8 +309,10 @@ fn receive_tokens(
     if !x_transfer::get_params(ctx)?.receive_enabled {
         return Err(transfer_errors::receive_disabled(""));
     }
-    let receiver = relay::acc_address(&data.receiver)
-        .map_err(|_| errors::invalid_address("failed to decode receiver address"))?;
+    let receiver = relay::acc_address(&data.receiver).map_err(|_| {
+        let receiver = &data.receiver;
+        errors::invalid_address(format!("failed to decode receiver address: {receiver}"))
+    })?;
     // The accounts for which this differs in Gaia are rejected in `tx`.
     if x_bank::is_blocked(&receiver) {
         return Err(errors::unauthorized(format!(
@@ -328,8 +355,12 @@ fn release(
     receiver: &[u8],
 ) -> Result<()> {
     let escrow = x_transfer::escrow_address(port, channel);
-    x_bank::send_coins(ctx, &escrow, receiver, &Coins(vec![coin.clone()]))
-        .map_err(|e| e.wrap("unable to unescrow tokens"))?;
+    x_bank::send_coins(ctx, &escrow, receiver, &Coins(vec![coin.clone()])).map_err(|e| {
+        e.wrap(
+            "unable to unescrow tokens, this may be caused by a malicious counterparty module \
+                 or a bug: please open an issue on counterparty module",
+        )
+    })?;
     relay::sub_escrow(ctx, coin)
 }
 
@@ -415,10 +446,31 @@ mod tests {
             .marshal_unsorted();
             packet_data(&packet, &["dest_callback"])
         };
-        for memo in ["", "forward", r#"{"note":"forward"}"#] {
+        let nested = |depth: usize, inner: &str| {
+            format!(
+                r#"{{"a":{}{},"dest_callback":{inner}}}"#,
+                "[".repeat(depth),
+                "]".repeat(depth)
+            )
+        };
+        for memo in [
+            "",
+            "forward",
+            "{",
+            r#"{"note":"forward"}"#,
+            r#"{"dest_callback":{}} x"#,
+            r#"{"dest_callback":{},"a":1e400}"#,
+            r#"{"dest_callback":{},"dest_callback":null}"#,
+            r#"{"DEST_CALLBACK":{}}"#,
+            &nested(10_000, "{}"),
+        ] {
             assert!(data(memo).is_ok(), "{memo}");
         }
-        for memo in [r#"{"dest_callback":{}}"#, "{"] {
+        for memo in [
+            r#"{"dest_callback":{}}"#,
+            r#"{"dest_callback":null,"dest_callback":{},"a":"\ud800"}"#,
+            &nested(9_999, "{}"),
+        ] {
             assert!(data(memo).is_err(), "{memo}");
         }
     }

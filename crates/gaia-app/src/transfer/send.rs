@@ -67,9 +67,20 @@ pub(crate) fn transfer(
     msg: &MsgTransfer,
 ) -> Result<MsgTransferResponse> {
     transfer_with(ctx, msg, send_packet, |ctx, data| {
-        let (client, timeout) = (&msg.source_channel, msg.timeout_timestamp);
-        crate::ibc_v2::send_transfer(ctx, router.contracts, client, timeout, data)
+        send_v2(ctx, router, msg, data)
     })
+}
+
+/// `transferV2Packet`, for a channel that does not exist. It fails unless that
+/// names a client of IBC v2.
+fn send_v2(
+    ctx: &mut Context<'_>,
+    router: Router<'_>,
+    msg: &MsgTransfer,
+    data: Vec<u8>,
+) -> Result<u64> {
+    let (client, timeout) = (&msg.source_channel, msg.timeout_timestamp);
+    crate::ibc_v2::send_transfer(ctx, router.contracts, client, timeout, data)
 }
 
 /// `Transfer` of the packet-forward middleware's keeper. Gaia copies the
@@ -77,13 +88,12 @@ pub(crate) fn transfer(
 /// without them.
 pub(super) fn transfer_forwarded(
     ctx: &mut Context<'_>,
+    router: Router<'_>,
     msg: &MsgTransfer,
 ) -> Result<MsgTransferResponse> {
     let send =
         |ctx: &mut Context<'_>, packet, _: &PacketData| Ok(ibc::send_packet(ctx, packet)?.sequence);
-    transfer_with(ctx, msg, send, |_, _| {
-        Err(unsupported("a packet that is forwarded with IBC v2"))
-    })
+    transfer_with(ctx, msg, send, |ctx, data| send_v2(ctx, router, msg, data))
 }
 
 fn transfer_with(

@@ -53,6 +53,8 @@ long range of blocks. This decides whether the later stages are worth doing.
    257 messages for clients of a made-up chain with what Gaia v29.2.1 did.
    A proof that fails gives Go's error code, but describes the error in other
    words. A failed proposal would store them.
+   Nor do these blocks have many packets that cannot be forwarded. The tests
+   compare the answers to 681 with those of Gaia v29.2.1.
    The other listed messages are not checked against mainnet's app hashes yet.
    Nor are x/wasm's messages other than those above, the other messages that
    only governance can send, calls that a grant with a limit on funds allows,
@@ -73,9 +75,8 @@ long range of blocks. This decides whether the later stages are worth doing.
    - IBC v2 other than sending tokens through such a light client, and timeouts
      of these packets.
    - Messages in JSON for this chain's interchain accounts, and any that cannot
-     be read.
+     be read. No channel on mainnet used JSON at height 34394000.
    - Creating light clients other than Tendermint's, and upgrades to them.
-   - Most invalid memos to forward a packet.
    - Callbacks for transfers over IBC v2 and from interchain accounts.
 
 | Modules | Starting point |

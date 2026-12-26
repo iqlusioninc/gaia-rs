@@ -29,6 +29,7 @@ panic = "warn"
 [workspace.dependencies]
 celestia-core-proto = { git = "https://github.com/zmanian/celestia-rs", rev = "91157fe67cacea7273286ce246f49b7f05010c38" }
 celestia-proto = { git = "https://github.com/zmanian/celestia-rs", rev = "91157fe67cacea7273286ce246f49b7f05010c38" }
+gojson = { git = "https://github.com/zmanian/celestia-rs", rev = "91157fe67cacea7273286ce246f49b7f05010c38" }
 gostr = { git = "https://github.com/zmanian/celestia-rs", rev = "91157fe67cacea7273286ce246f49b7f05010c38" }
 math = { git = "https://github.com/zmanian/celestia-rs", rev = "91157fe67cacea7273286ce246f49b7f05010c38" }
 protobuf-wkt = { git = "https://github.com/zmanian/celestia-rs", rev = "91157fe67cacea7273286ce246f49b7f05010c38" }
