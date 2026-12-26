@@ -10,6 +10,7 @@ use std::sync::LazyLock;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
+use celestia_proto::extension::RegisteredType;
 use gojson::{Kind, Value};
 use math::{Int, LegacyDec};
 use prost::encoding::{WireType, encode_key, encode_varint};
@@ -33,11 +34,45 @@ fn fail<T>(log: impl Into<String>) -> Result<T> {
 /// The message types that Gaia knows, from `json_types_test.go`.
 #[derive(Deserialize)]
 struct Types {
-    /// The message's name for each type URL. It is empty for those of the
-    /// removed interchain security, which read anything and keep nothing.
-    urls: BTreeMap<String, String>,
+    /// By type URL, which is the message's name after a `/`.
+    urls: BTreeMap<String, Registered>,
     messages: BTreeMap<String, Vec<Field>>,
     enums: BTreeMap<String, BTreeMap<String, i32>>,
+}
+
+#[derive(Deserialize)]
+struct Registered {
+    #[serde(default)]
+    interfaces: Vec<String>,
+    /// For those of the removed interchain security.
+    #[serde(default)]
+    ignores_bytes: bool,
+    #[serde(default)]
+    unpacks_interfaces: bool,
+}
+
+/// Gaia's interface registry.
+pub(crate) fn registry() -> Vec<RegisteredType> {
+    let types = TYPES.urls.iter();
+    types
+        .map(|(type_url, registered)| RegisteredType {
+            type_url: type_url.clone(),
+            interfaces: registered.interfaces.clone(),
+            ignores_bytes: registered.ignores_bytes,
+            unpacks_interfaces: registered.unpacks_interfaces,
+        })
+        .collect()
+}
+
+pub(super) fn is_registered(type_url: &str) -> bool {
+    TYPES.urls.contains_key(type_url)
+}
+
+/// Whether it is registered as an `sdk.Msg`.
+pub(super) fn is_message(type_url: &str) -> bool {
+    let is_message = |interface: &String| interface == "cosmos.base.v1beta1.Msg";
+    let registered = TYPES.urls.get(type_url);
+    registered.is_some_and(|registered| registered.interfaces.iter().any(is_message))
 }
 
 #[derive(Deserialize)]
@@ -364,17 +399,17 @@ impl<'s> Reader<'s> {
             Some(Kind::String(url)) => url.clone(),
             Some(_) => return fail("can't unmarshal Any's '@type'"),
         };
-        let Some(name) = TYPES.urls.get(&url) else {
+        let Some(registered) = TYPES.urls.get(&url) else {
             return fail(format!("unable to resolve type URL {url}"));
         };
         let mut json = b"{\"@type\":".to_vec();
         json.extend(quoted(&url));
-        if name.is_empty() {
+        if registered.ignores_bytes {
             json.push(b'}');
             return Ok((url, vec![], json));
         }
         let mut has_nil = false;
-        let (bytes, fields) = self.message(name, members, &mut has_nil)?;
+        let (bytes, fields) = self.message(url.trim_start_matches('/'), members, &mut has_nil)?;
         if has_nil {
             return Err(Fail::Panic(NIL.to_owned()));
         }

@@ -23,6 +23,8 @@ import (
 	"github.com/cosmos/gogoproto/jsonpb"
 	"github.com/cosmos/gogoproto/proto"
 
+	codectypes "github.com/cosmos/cosmos-sdk/codec/types"
+
 	icatypes "github.com/cosmos/ibc-go/v10/modules/apps/27-interchain-accounts/types"
 
 	gaia "github.com/cosmos/gaia/v29/app"
@@ -44,8 +46,15 @@ type jsonField struct {
 	Members []jsonField `json:"members,omitempty"`
 }
 
+type registered struct {
+	Interfaces []string `json:"interfaces,omitempty"`
+	// Reads anything and keeps nothing
+	IgnoresBytes      bool `json:"ignores_bytes,omitempty"`
+	UnpacksInterfaces bool `json:"unpacks_interfaces,omitempty"`
+}
+
 type jsonTypes struct {
-	URLs     map[string]string           `json:"urls"`
+	URLs     map[string]registered       `json:"urls"`
 	Messages map[string][]jsonField      `json:"messages"`
 	Enums    map[string]map[string]int32 `json:"enums"`
 }
@@ -60,7 +69,7 @@ func TestJSONTypes(t *testing.T) {
 }
 
 func jsonTypesOf(t *testing.T, app *gaia.GaiaApp) jsonTypes {
-	all := jsonTypes{URLs: map[string]string{}, Messages: map[string][]jsonField{}, Enums: map[string]map[string]int32{}}
+	all := jsonTypes{URLs: map[string]registered{}, Messages: map[string][]jsonField{}, Enums: map[string]map[string]int32{}}
 	var add func(reflect.Type) string
 	var shape func(reflect.Type) string
 	implements := func(kind reflect.Type, i any) bool {
@@ -155,17 +164,25 @@ func jsonTypesOf(t *testing.T, app *gaia.GaiaApp) jsonTypes {
 		all.Messages[name] = fields
 		return name
 	}
+	interfaces := map[string][]string{}
+	for _, name := range app.InterfaceRegistry().ListAllInterfaces() {
+		for _, url := range app.InterfaceRegistry().ListImplementations(name) {
+			interfaces[url] = append(interfaces[url], name)
+			sort.Strings(interfaces[url])
+		}
+	}
 	urls := reflect.ValueOf(app.InterfaceRegistry()).Elem().FieldByName("typeURLMap")
 	urls = reflect.NewAt(urls.Type(), unsafe.Pointer(urls.UnsafeAddr())).Elem()
 	for url, kind := range urls.Interface().(map[string]reflect.Type) {
 		require.False(t, implements(kind.Elem(), (*wellKnown)(nil)), url)
+		at := registered{Interfaces: interfaces[url], UnpacksInterfaces: implements(kind.Elem(), (*codectypes.UnpackInterfacesMessage)(nil))}
 		if strings.HasPrefix(url, "/interchain_security.") {
-			// Reads anything and keeps nothing
 			require.True(t, implements(kind.Elem(), (*jsonpb.JSONPBUnmarshaler)(nil)), url)
-			all.URLs[url] = ""
-			continue
+			at.IgnoresBytes = true
+		} else {
+			require.Equal(t, url, "/"+add(kind.Elem()))
 		}
-		all.URLs[url] = add(kind.Elem())
+		all.URLs[url] = at
 	}
 	add(reflect.TypeOf(icatypes.CosmosTx{}))
 	return all

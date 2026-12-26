@@ -511,13 +511,8 @@ fn a_packet_that_is_not_pending_does_not_time_out_again() {
 }
 
 #[test]
-fn stops_at_what_only_older_versions_have() {
+fn stops_at_other_light_clients() {
     crate::configure_shared_crates().unwrap();
-    let mut channel = proposed(State::Init, ("transfer", ""), "");
-    check_supported(&open("transfer", channel.clone())).unwrap();
-    channel.upgrade_sequence = 1;
-    check_supported(&open("transfer", channel)).unwrap_err();
-    assert!(crate::UNSUPPORTED.take().is_some());
     // Go fails for the first one, but cannot even read the second.
     for (kind, stops) in [
         ("", false),

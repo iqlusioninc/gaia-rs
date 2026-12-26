@@ -1,335 +1,1722 @@
 {
  "urls": {
-  "/cosmos.auth.v1beta1.BaseAccount": "cosmos.auth.v1beta1.BaseAccount",
-  "/cosmos.auth.v1beta1.ModuleAccount": "cosmos.auth.v1beta1.ModuleAccount",
-  "/cosmos.auth.v1beta1.ModuleCredential": "cosmos.auth.v1beta1.ModuleCredential",
-  "/cosmos.auth.v1beta1.MsgUpdateParams": "cosmos.auth.v1beta1.MsgUpdateParams",
-  "/cosmos.authz.v1beta1.GenericAuthorization": "cosmos.authz.v1beta1.GenericAuthorization",
-  "/cosmos.authz.v1beta1.MsgExec": "cosmos.authz.v1beta1.MsgExec",
-  "/cosmos.authz.v1beta1.MsgExecResponse": "cosmos.authz.v1beta1.MsgExecResponse",
-  "/cosmos.authz.v1beta1.MsgGrant": "cosmos.authz.v1beta1.MsgGrant",
-  "/cosmos.authz.v1beta1.MsgGrantResponse": "cosmos.authz.v1beta1.MsgGrantResponse",
-  "/cosmos.authz.v1beta1.MsgRevoke": "cosmos.authz.v1beta1.MsgRevoke",
-  "/cosmos.authz.v1beta1.MsgRevokeResponse": "cosmos.authz.v1beta1.MsgRevokeResponse",
-  "/cosmos.bank.v1beta1.MsgMultiSend": "cosmos.bank.v1beta1.MsgMultiSend",
-  "/cosmos.bank.v1beta1.MsgMultiSendResponse": "cosmos.bank.v1beta1.MsgMultiSendResponse",
-  "/cosmos.bank.v1beta1.MsgSend": "cosmos.bank.v1beta1.MsgSend",
-  "/cosmos.bank.v1beta1.MsgSendResponse": "cosmos.bank.v1beta1.MsgSendResponse",
-  "/cosmos.bank.v1beta1.MsgSetSendEnabled": "cosmos.bank.v1beta1.MsgSetSendEnabled",
-  "/cosmos.bank.v1beta1.MsgSetSendEnabledResponse": "cosmos.bank.v1beta1.MsgSetSendEnabledResponse",
-  "/cosmos.bank.v1beta1.MsgUpdateParams": "cosmos.bank.v1beta1.MsgUpdateParams",
-  "/cosmos.bank.v1beta1.MsgUpdateParamsResponse": "cosmos.bank.v1beta1.MsgUpdateParamsResponse",
-  "/cosmos.bank.v1beta1.SendAuthorization": "cosmos.bank.v1beta1.SendAuthorization",
-  "/cosmos.bank.v1beta1.Supply": "cosmos.bank.v1beta1.Supply",
-  "/cosmos.consensus.v1.MsgUpdateParams": "cosmos.consensus.v1.MsgUpdateParams",
-  "/cosmos.consensus.v1.MsgUpdateParamsResponse": "cosmos.consensus.v1.MsgUpdateParamsResponse",
-  "/cosmos.crypto.ed25519.PrivKey": "cosmos.crypto.ed25519.PrivKey",
-  "/cosmos.crypto.ed25519.PubKey": "cosmos.crypto.ed25519.PubKey",
-  "/cosmos.crypto.multisig.LegacyAminoPubKey": "cosmos.crypto.multisig.LegacyAminoPubKey",
-  "/cosmos.crypto.secp256k1.PrivKey": "cosmos.crypto.secp256k1.PrivKey",
-  "/cosmos.crypto.secp256k1.PubKey": "cosmos.crypto.secp256k1.PubKey",
-  "/cosmos.crypto.secp256r1.PubKey": "cosmos.crypto.secp256r1.PubKey",
-  "/cosmos.distribution.v1beta1.CommunityPoolSpendProposal": "cosmos.distribution.v1beta1.CommunityPoolSpendProposal",
-  "/cosmos.distribution.v1beta1.MsgCommunityPoolSpend": "cosmos.distribution.v1beta1.MsgCommunityPoolSpend",
-  "/cosmos.distribution.v1beta1.MsgCommunityPoolSpendResponse": "cosmos.distribution.v1beta1.MsgCommunityPoolSpendResponse",
-  "/cosmos.distribution.v1beta1.MsgDepositValidatorRewardsPool": "cosmos.distribution.v1beta1.MsgDepositValidatorRewardsPool",
-  "/cosmos.distribution.v1beta1.MsgDepositValidatorRewardsPoolResponse": "cosmos.distribution.v1beta1.MsgDepositValidatorRewardsPoolResponse",
-  "/cosmos.distribution.v1beta1.MsgFundCommunityPool": "cosmos.distribution.v1beta1.MsgFundCommunityPool",
-  "/cosmos.distribution.v1beta1.MsgFundCommunityPoolResponse": "cosmos.distribution.v1beta1.MsgFundCommunityPoolResponse",
-  "/cosmos.distribution.v1beta1.MsgSetWithdrawAddress": "cosmos.distribution.v1beta1.MsgSetWithdrawAddress",
-  "/cosmos.distribution.v1beta1.MsgSetWithdrawAddressResponse": "cosmos.distribution.v1beta1.MsgSetWithdrawAddressResponse",
-  "/cosmos.distribution.v1beta1.MsgUpdateParams": "cosmos.distribution.v1beta1.MsgUpdateParams",
-  "/cosmos.distribution.v1beta1.MsgUpdateParamsResponse": "cosmos.distribution.v1beta1.MsgUpdateParamsResponse",
-  "/cosmos.distribution.v1beta1.MsgWithdrawDelegatorReward": "cosmos.distribution.v1beta1.MsgWithdrawDelegatorReward",
-  "/cosmos.distribution.v1beta1.MsgWithdrawDelegatorRewardResponse": "cosmos.distribution.v1beta1.MsgWithdrawDelegatorRewardResponse",
-  "/cosmos.distribution.v1beta1.MsgWithdrawValidatorCommission": "cosmos.distribution.v1beta1.MsgWithdrawValidatorCommission",
-  "/cosmos.distribution.v1beta1.MsgWithdrawValidatorCommissionResponse": "cosmos.distribution.v1beta1.MsgWithdrawValidatorCommissionResponse",
-  "/cosmos.evidence.v1beta1.Equivocation": "cosmos.evidence.v1beta1.Equivocation",
-  "/cosmos.evidence.v1beta1.MsgSubmitEvidence": "cosmos.evidence.v1beta1.MsgSubmitEvidence",
-  "/cosmos.evidence.v1beta1.MsgSubmitEvidenceResponse": "cosmos.evidence.v1beta1.MsgSubmitEvidenceResponse",
-  "/cosmos.feegrant.v1beta1.AllowedMsgAllowance": "cosmos.feegrant.v1beta1.AllowedMsgAllowance",
-  "/cosmos.feegrant.v1beta1.BasicAllowance": "cosmos.feegrant.v1beta1.BasicAllowance",
-  "/cosmos.feegrant.v1beta1.MsgGrantAllowance": "cosmos.feegrant.v1beta1.MsgGrantAllowance",
-  "/cosmos.feegrant.v1beta1.MsgGrantAllowanceResponse": "cosmos.feegrant.v1beta1.MsgGrantAllowanceResponse",
-  "/cosmos.feegrant.v1beta1.MsgPruneAllowances": "cosmos.feegrant.v1beta1.MsgPruneAllowances",
-  "/cosmos.feegrant.v1beta1.MsgPruneAllowancesResponse": "cosmos.feegrant.v1beta1.MsgPruneAllowancesResponse",
-  "/cosmos.feegrant.v1beta1.MsgRevokeAllowance": "cosmos.feegrant.v1beta1.MsgRevokeAllowance",
-  "/cosmos.feegrant.v1beta1.MsgRevokeAllowanceResponse": "cosmos.feegrant.v1beta1.MsgRevokeAllowanceResponse",
-  "/cosmos.feegrant.v1beta1.PeriodicAllowance": "cosmos.feegrant.v1beta1.PeriodicAllowance",
-  "/cosmos.gov.v1.MsgCancelProposal": "cosmos.gov.v1.MsgCancelProposal",
-  "/cosmos.gov.v1.MsgCancelProposalResponse": "cosmos.gov.v1.MsgCancelProposalResponse",
-  "/cosmos.gov.v1.MsgDeposit": "cosmos.gov.v1.MsgDeposit",
-  "/cosmos.gov.v1.MsgDepositResponse": "cosmos.gov.v1.MsgDepositResponse",
-  "/cosmos.gov.v1.MsgExecLegacyContent": "cosmos.gov.v1.MsgExecLegacyContent",
-  "/cosmos.gov.v1.MsgExecLegacyContentResponse": "cosmos.gov.v1.MsgExecLegacyContentResponse",
-  "/cosmos.gov.v1.MsgSubmitProposal": "cosmos.gov.v1.MsgSubmitProposal",
-  "/cosmos.gov.v1.MsgSubmitProposalResponse": "cosmos.gov.v1.MsgSubmitProposalResponse",
-  "/cosmos.gov.v1.MsgUpdateParams": "cosmos.gov.v1.MsgUpdateParams",
-  "/cosmos.gov.v1.MsgUpdateParamsResponse": "cosmos.gov.v1.MsgUpdateParamsResponse",
-  "/cosmos.gov.v1.MsgVote": "cosmos.gov.v1.MsgVote",
-  "/cosmos.gov.v1.MsgVoteResponse": "cosmos.gov.v1.MsgVoteResponse",
-  "/cosmos.gov.v1.MsgVoteWeighted": "cosmos.gov.v1.MsgVoteWeighted",
-  "/cosmos.gov.v1.MsgVoteWeightedResponse": "cosmos.gov.v1.MsgVoteWeightedResponse",
-  "/cosmos.gov.v1beta1.MsgDeposit": "cosmos.gov.v1beta1.MsgDeposit",
-  "/cosmos.gov.v1beta1.MsgDepositResponse": "cosmos.gov.v1beta1.MsgDepositResponse",
-  "/cosmos.gov.v1beta1.MsgSubmitProposal": "cosmos.gov.v1beta1.MsgSubmitProposal",
-  "/cosmos.gov.v1beta1.MsgSubmitProposalResponse": "cosmos.gov.v1beta1.MsgSubmitProposalResponse",
-  "/cosmos.gov.v1beta1.MsgVote": "cosmos.gov.v1beta1.MsgVote",
-  "/cosmos.gov.v1beta1.MsgVoteResponse": "cosmos.gov.v1beta1.MsgVoteResponse",
-  "/cosmos.gov.v1beta1.MsgVoteWeighted": "cosmos.gov.v1beta1.MsgVoteWeighted",
-  "/cosmos.gov.v1beta1.MsgVoteWeightedResponse": "cosmos.gov.v1beta1.MsgVoteWeightedResponse",
-  "/cosmos.gov.v1beta1.TextProposal": "cosmos.gov.v1beta1.TextProposal",
-  "/cosmos.mint.v1beta1.MsgUpdateParams": "cosmos.mint.v1beta1.MsgUpdateParams",
-  "/cosmos.mint.v1beta1.MsgUpdateParamsResponse": "cosmos.mint.v1beta1.MsgUpdateParamsResponse",
-  "/cosmos.params.v1beta1.ParameterChangeProposal": "cosmos.params.v1beta1.ParameterChangeProposal",
-  "/cosmos.slashing.v1beta1.MsgUnjail": "cosmos.slashing.v1beta1.MsgUnjail",
-  "/cosmos.slashing.v1beta1.MsgUnjailResponse": "cosmos.slashing.v1beta1.MsgUnjailResponse",
-  "/cosmos.slashing.v1beta1.MsgUpdateParams": "cosmos.slashing.v1beta1.MsgUpdateParams",
-  "/cosmos.slashing.v1beta1.MsgUpdateParamsResponse": "cosmos.slashing.v1beta1.MsgUpdateParamsResponse",
-  "/cosmos.staking.v1beta1.MsgBeginRedelegate": "cosmos.staking.v1beta1.MsgBeginRedelegate",
-  "/cosmos.staking.v1beta1.MsgBeginRedelegateResponse": "cosmos.staking.v1beta1.MsgBeginRedelegateResponse",
-  "/cosmos.staking.v1beta1.MsgCancelUnbondingDelegation": "cosmos.staking.v1beta1.MsgCancelUnbondingDelegation",
-  "/cosmos.staking.v1beta1.MsgCancelUnbondingDelegationResponse": "cosmos.staking.v1beta1.MsgCancelUnbondingDelegationResponse",
-  "/cosmos.staking.v1beta1.MsgCreateValidator": "cosmos.staking.v1beta1.MsgCreateValidator",
-  "/cosmos.staking.v1beta1.MsgCreateValidatorResponse": "cosmos.staking.v1beta1.MsgCreateValidatorResponse",
-  "/cosmos.staking.v1beta1.MsgDelegate": "cosmos.staking.v1beta1.MsgDelegate",
-  "/cosmos.staking.v1beta1.MsgDelegateResponse": "cosmos.staking.v1beta1.MsgDelegateResponse",
-  "/cosmos.staking.v1beta1.MsgEditValidator": "cosmos.staking.v1beta1.MsgEditValidator",
-  "/cosmos.staking.v1beta1.MsgEditValidatorResponse": "cosmos.staking.v1beta1.MsgEditValidatorResponse",
-  "/cosmos.staking.v1beta1.MsgUndelegate": "cosmos.staking.v1beta1.MsgUndelegate",
-  "/cosmos.staking.v1beta1.MsgUndelegateResponse": "cosmos.staking.v1beta1.MsgUndelegateResponse",
-  "/cosmos.staking.v1beta1.MsgUpdateParams": "cosmos.staking.v1beta1.MsgUpdateParams",
-  "/cosmos.staking.v1beta1.MsgUpdateParamsResponse": "cosmos.staking.v1beta1.MsgUpdateParamsResponse",
-  "/cosmos.staking.v1beta1.StakeAuthorization": "cosmos.staking.v1beta1.StakeAuthorization",
-  "/cosmos.tx.v1beta1.Tx": "cosmos.tx.v1beta1.Tx",
-  "/cosmos.upgrade.v1beta1.CancelSoftwareUpgradeProposal": "cosmos.upgrade.v1beta1.CancelSoftwareUpgradeProposal",
-  "/cosmos.upgrade.v1beta1.MsgCancelUpgrade": "cosmos.upgrade.v1beta1.MsgCancelUpgrade",
-  "/cosmos.upgrade.v1beta1.MsgCancelUpgradeResponse": "cosmos.upgrade.v1beta1.MsgCancelUpgradeResponse",
-  "/cosmos.upgrade.v1beta1.MsgSoftwareUpgrade": "cosmos.upgrade.v1beta1.MsgSoftwareUpgrade",
-  "/cosmos.upgrade.v1beta1.MsgSoftwareUpgradeResponse": "cosmos.upgrade.v1beta1.MsgSoftwareUpgradeResponse",
-  "/cosmos.upgrade.v1beta1.SoftwareUpgradeProposal": "cosmos.upgrade.v1beta1.SoftwareUpgradeProposal",
-  "/cosmos.vesting.v1beta1.BaseVestingAccount": "cosmos.vesting.v1beta1.BaseVestingAccount",
-  "/cosmos.vesting.v1beta1.ContinuousVestingAccount": "cosmos.vesting.v1beta1.ContinuousVestingAccount",
-  "/cosmos.vesting.v1beta1.DelayedVestingAccount": "cosmos.vesting.v1beta1.DelayedVestingAccount",
-  "/cosmos.vesting.v1beta1.MsgCreatePeriodicVestingAccount": "cosmos.vesting.v1beta1.MsgCreatePeriodicVestingAccount",
-  "/cosmos.vesting.v1beta1.MsgCreatePeriodicVestingAccountResponse": "cosmos.vesting.v1beta1.MsgCreatePeriodicVestingAccountResponse",
-  "/cosmos.vesting.v1beta1.MsgCreatePermanentLockedAccount": "cosmos.vesting.v1beta1.MsgCreatePermanentLockedAccount",
-  "/cosmos.vesting.v1beta1.MsgCreatePermanentLockedAccountResponse": "cosmos.vesting.v1beta1.MsgCreatePermanentLockedAccountResponse",
-  "/cosmos.vesting.v1beta1.MsgCreateVestingAccount": "cosmos.vesting.v1beta1.MsgCreateVestingAccount",
-  "/cosmos.vesting.v1beta1.MsgCreateVestingAccountResponse": "cosmos.vesting.v1beta1.MsgCreateVestingAccountResponse",
-  "/cosmos.vesting.v1beta1.PeriodicVestingAccount": "cosmos.vesting.v1beta1.PeriodicVestingAccount",
-  "/cosmos.vesting.v1beta1.PermanentLockedAccount": "cosmos.vesting.v1beta1.PermanentLockedAccount",
-  "/cosmwasm.wasm.v1.AcceptedMessageKeysFilter": "cosmwasm.wasm.v1.AcceptedMessageKeysFilter",
-  "/cosmwasm.wasm.v1.AcceptedMessagesFilter": "cosmwasm.wasm.v1.AcceptedMessagesFilter",
-  "/cosmwasm.wasm.v1.AllowAllMessagesFilter": "cosmwasm.wasm.v1.AllowAllMessagesFilter",
-  "/cosmwasm.wasm.v1.ClearAdminProposal": "cosmwasm.wasm.v1.ClearAdminProposal",
-  "/cosmwasm.wasm.v1.CombinedLimit": "cosmwasm.wasm.v1.CombinedLimit",
-  "/cosmwasm.wasm.v1.ContractExecutionAuthorization": "cosmwasm.wasm.v1.ContractExecutionAuthorization",
-  "/cosmwasm.wasm.v1.ContractMigrationAuthorization": "cosmwasm.wasm.v1.ContractMigrationAuthorization",
-  "/cosmwasm.wasm.v1.ExecuteContractProposal": "cosmwasm.wasm.v1.ExecuteContractProposal",
-  "/cosmwasm.wasm.v1.InstantiateContract2Proposal": "cosmwasm.wasm.v1.InstantiateContract2Proposal",
-  "/cosmwasm.wasm.v1.InstantiateContractProposal": "cosmwasm.wasm.v1.InstantiateContractProposal",
-  "/cosmwasm.wasm.v1.MaxCallsLimit": "cosmwasm.wasm.v1.MaxCallsLimit",
-  "/cosmwasm.wasm.v1.MaxFundsLimit": "cosmwasm.wasm.v1.MaxFundsLimit",
-  "/cosmwasm.wasm.v1.MigrateContractProposal": "cosmwasm.wasm.v1.MigrateContractProposal",
-  "/cosmwasm.wasm.v1.MsgAddCodeUploadParamsAddresses": "cosmwasm.wasm.v1.MsgAddCodeUploadParamsAddresses",
-  "/cosmwasm.wasm.v1.MsgAddCodeUploadParamsAddressesResponse": "cosmwasm.wasm.v1.MsgAddCodeUploadParamsAddressesResponse",
-  "/cosmwasm.wasm.v1.MsgClearAdmin": "cosmwasm.wasm.v1.MsgClearAdmin",
-  "/cosmwasm.wasm.v1.MsgClearAdminResponse": "cosmwasm.wasm.v1.MsgClearAdminResponse",
-  "/cosmwasm.wasm.v1.MsgExecuteContract": "cosmwasm.wasm.v1.MsgExecuteContract",
-  "/cosmwasm.wasm.v1.MsgExecuteContractResponse": "cosmwasm.wasm.v1.MsgExecuteContractResponse",
-  "/cosmwasm.wasm.v1.MsgIBCCloseChannel": "cosmwasm.wasm.v1.MsgIBCCloseChannel",
-  "/cosmwasm.wasm.v1.MsgIBCSend": "cosmwasm.wasm.v1.MsgIBCSend",
-  "/cosmwasm.wasm.v1.MsgInstantiateContract": "cosmwasm.wasm.v1.MsgInstantiateContract",
-  "/cosmwasm.wasm.v1.MsgInstantiateContract2": "cosmwasm.wasm.v1.MsgInstantiateContract2",
-  "/cosmwasm.wasm.v1.MsgInstantiateContract2Response": "cosmwasm.wasm.v1.MsgInstantiateContract2Response",
-  "/cosmwasm.wasm.v1.MsgInstantiateContractResponse": "cosmwasm.wasm.v1.MsgInstantiateContractResponse",
-  "/cosmwasm.wasm.v1.MsgMigrateContract": "cosmwasm.wasm.v1.MsgMigrateContract",
-  "/cosmwasm.wasm.v1.MsgMigrateContractResponse": "cosmwasm.wasm.v1.MsgMigrateContractResponse",
-  "/cosmwasm.wasm.v1.MsgPinCodes": "cosmwasm.wasm.v1.MsgPinCodes",
-  "/cosmwasm.wasm.v1.MsgPinCodesResponse": "cosmwasm.wasm.v1.MsgPinCodesResponse",
-  "/cosmwasm.wasm.v1.MsgRemoveCodeUploadParamsAddresses": "cosmwasm.wasm.v1.MsgRemoveCodeUploadParamsAddresses",
-  "/cosmwasm.wasm.v1.MsgRemoveCodeUploadParamsAddressesResponse": "cosmwasm.wasm.v1.MsgRemoveCodeUploadParamsAddressesResponse",
-  "/cosmwasm.wasm.v1.MsgStoreAndInstantiateContract": "cosmwasm.wasm.v1.MsgStoreAndInstantiateContract",
-  "/cosmwasm.wasm.v1.MsgStoreAndInstantiateContractResponse": "cosmwasm.wasm.v1.MsgStoreAndInstantiateContractResponse",
-  "/cosmwasm.wasm.v1.MsgStoreAndMigrateContract": "cosmwasm.wasm.v1.MsgStoreAndMigrateContract",
-  "/cosmwasm.wasm.v1.MsgStoreAndMigrateContractResponse": "cosmwasm.wasm.v1.MsgStoreAndMigrateContractResponse",
-  "/cosmwasm.wasm.v1.MsgStoreCode": "cosmwasm.wasm.v1.MsgStoreCode",
-  "/cosmwasm.wasm.v1.MsgStoreCodeResponse": "cosmwasm.wasm.v1.MsgStoreCodeResponse",
-  "/cosmwasm.wasm.v1.MsgSudoContract": "cosmwasm.wasm.v1.MsgSudoContract",
-  "/cosmwasm.wasm.v1.MsgSudoContractResponse": "cosmwasm.wasm.v1.MsgSudoContractResponse",
-  "/cosmwasm.wasm.v1.MsgUnpinCodes": "cosmwasm.wasm.v1.MsgUnpinCodes",
-  "/cosmwasm.wasm.v1.MsgUnpinCodesResponse": "cosmwasm.wasm.v1.MsgUnpinCodesResponse",
-  "/cosmwasm.wasm.v1.MsgUpdateAdmin": "cosmwasm.wasm.v1.MsgUpdateAdmin",
-  "/cosmwasm.wasm.v1.MsgUpdateAdminResponse": "cosmwasm.wasm.v1.MsgUpdateAdminResponse",
-  "/cosmwasm.wasm.v1.MsgUpdateContractLabel": "cosmwasm.wasm.v1.MsgUpdateContractLabel",
-  "/cosmwasm.wasm.v1.MsgUpdateContractLabelResponse": "cosmwasm.wasm.v1.MsgUpdateContractLabelResponse",
-  "/cosmwasm.wasm.v1.MsgUpdateInstantiateConfig": "cosmwasm.wasm.v1.MsgUpdateInstantiateConfig",
-  "/cosmwasm.wasm.v1.MsgUpdateInstantiateConfigResponse": "cosmwasm.wasm.v1.MsgUpdateInstantiateConfigResponse",
-  "/cosmwasm.wasm.v1.MsgUpdateParams": "cosmwasm.wasm.v1.MsgUpdateParams",
-  "/cosmwasm.wasm.v1.MsgUpdateParamsResponse": "cosmwasm.wasm.v1.MsgUpdateParamsResponse",
-  "/cosmwasm.wasm.v1.PinCodesProposal": "cosmwasm.wasm.v1.PinCodesProposal",
-  "/cosmwasm.wasm.v1.StoreAndInstantiateContractProposal": "cosmwasm.wasm.v1.StoreAndInstantiateContractProposal",
-  "/cosmwasm.wasm.v1.StoreCodeAuthorization": "cosmwasm.wasm.v1.StoreCodeAuthorization",
-  "/cosmwasm.wasm.v1.StoreCodeProposal": "cosmwasm.wasm.v1.StoreCodeProposal",
-  "/cosmwasm.wasm.v1.SudoContractProposal": "cosmwasm.wasm.v1.SudoContractProposal",
-  "/cosmwasm.wasm.v1.UnpinCodesProposal": "cosmwasm.wasm.v1.UnpinCodesProposal",
-  "/cosmwasm.wasm.v1.UpdateAdminProposal": "cosmwasm.wasm.v1.UpdateAdminProposal",
-  "/cosmwasm.wasm.v1.UpdateInstantiateConfigProposal": "cosmwasm.wasm.v1.UpdateInstantiateConfigProposal",
-  "/feemarket.feemarket.v1.MsgParams": "feemarket.feemarket.v1.MsgParams",
-  "/feemarket.feemarket.v1.MsgParamsResponse": "feemarket.feemarket.v1.MsgParamsResponse",
-  "/gaia.liquid.v1beta1.MsgDisableTokenizeShares": "gaia.liquid.v1beta1.MsgDisableTokenizeShares",
-  "/gaia.liquid.v1beta1.MsgDisableTokenizeSharesResponse": "gaia.liquid.v1beta1.MsgDisableTokenizeSharesResponse",
-  "/gaia.liquid.v1beta1.MsgEnableTokenizeShares": "gaia.liquid.v1beta1.MsgEnableTokenizeShares",
-  "/gaia.liquid.v1beta1.MsgEnableTokenizeSharesResponse": "gaia.liquid.v1beta1.MsgEnableTokenizeSharesResponse",
-  "/gaia.liquid.v1beta1.MsgRedeemTokensForShares": "gaia.liquid.v1beta1.MsgRedeemTokensForShares",
-  "/gaia.liquid.v1beta1.MsgRedeemTokensForSharesResponse": "gaia.liquid.v1beta1.MsgRedeemTokensForSharesResponse",
-  "/gaia.liquid.v1beta1.MsgTokenizeShares": "gaia.liquid.v1beta1.MsgTokenizeShares",
-  "/gaia.liquid.v1beta1.MsgTokenizeSharesResponse": "gaia.liquid.v1beta1.MsgTokenizeSharesResponse",
-  "/gaia.liquid.v1beta1.MsgTransferTokenizeShareRecord": "gaia.liquid.v1beta1.MsgTransferTokenizeShareRecord",
-  "/gaia.liquid.v1beta1.MsgTransferTokenizeShareRecordResponse": "gaia.liquid.v1beta1.MsgTransferTokenizeShareRecordResponse",
-  "/gaia.liquid.v1beta1.MsgUpdateParams": "gaia.liquid.v1beta1.MsgUpdateParams",
-  "/gaia.liquid.v1beta1.MsgUpdateParamsResponse": "gaia.liquid.v1beta1.MsgUpdateParamsResponse",
-  "/gaia.liquid.v1beta1.MsgWithdrawAllTokenizeShareRecordReward": "gaia.liquid.v1beta1.MsgWithdrawAllTokenizeShareRecordReward",
-  "/gaia.liquid.v1beta1.MsgWithdrawAllTokenizeShareRecordRewardResponse": "gaia.liquid.v1beta1.MsgWithdrawAllTokenizeShareRecordRewardResponse",
-  "/gaia.liquid.v1beta1.MsgWithdrawTokenizeShareRecordReward": "gaia.liquid.v1beta1.MsgWithdrawTokenizeShareRecordReward",
-  "/gaia.liquid.v1beta1.MsgWithdrawTokenizeShareRecordRewardResponse": "gaia.liquid.v1beta1.MsgWithdrawTokenizeShareRecordRewardResponse",
-  "/gaia.metaprotocols.ExtensionData": "gaia.metaprotocols.ExtensionData",
-  "/ibc.applications.interchain_accounts.controller.v1.MsgRegisterInterchainAccount": "ibc.applications.interchain_accounts.controller.v1.MsgRegisterInterchainAccount",
-  "/ibc.applications.interchain_accounts.controller.v1.MsgRegisterInterchainAccountResponse": "ibc.applications.interchain_accounts.controller.v1.MsgRegisterInterchainAccountResponse",
-  "/ibc.applications.interchain_accounts.controller.v1.MsgSendTx": "ibc.applications.interchain_accounts.controller.v1.MsgSendTx",
-  "/ibc.applications.interchain_accounts.controller.v1.MsgSendTxResponse": "ibc.applications.interchain_accounts.controller.v1.MsgSendTxResponse",
-  "/ibc.applications.interchain_accounts.controller.v1.MsgUpdateParams": "ibc.applications.interchain_accounts.controller.v1.MsgUpdateParams",
-  "/ibc.applications.interchain_accounts.controller.v1.MsgUpdateParamsResponse": "ibc.applications.interchain_accounts.controller.v1.MsgUpdateParamsResponse",
-  "/ibc.applications.interchain_accounts.host.v1.MsgModuleQuerySafe": "ibc.applications.interchain_accounts.host.v1.MsgModuleQuerySafe",
-  "/ibc.applications.interchain_accounts.host.v1.MsgModuleQuerySafeResponse": "ibc.applications.interchain_accounts.host.v1.MsgModuleQuerySafeResponse",
-  "/ibc.applications.interchain_accounts.host.v1.MsgUpdateParams": "ibc.applications.interchain_accounts.host.v1.MsgUpdateParams",
-  "/ibc.applications.interchain_accounts.host.v1.MsgUpdateParamsResponse": "ibc.applications.interchain_accounts.host.v1.MsgUpdateParamsResponse",
-  "/ibc.applications.interchain_accounts.v1.InterchainAccount": "ibc.applications.interchain_accounts.v1.InterchainAccount",
-  "/ibc.applications.transfer.v1.MsgTransfer": "ibc.applications.transfer.v1.MsgTransfer",
-  "/ibc.applications.transfer.v1.MsgTransferResponse": "ibc.applications.transfer.v1.MsgTransferResponse",
-  "/ibc.applications.transfer.v1.MsgUpdateParams": "ibc.applications.transfer.v1.MsgUpdateParams",
-  "/ibc.applications.transfer.v1.MsgUpdateParamsResponse": "ibc.applications.transfer.v1.MsgUpdateParamsResponse",
-  "/ibc.applications.transfer.v1.TransferAuthorization": "ibc.applications.transfer.v1.TransferAuthorization",
-  "/ibc.core.channel.v1.MsgAcknowledgement": "ibc.core.channel.v1.MsgAcknowledgement",
-  "/ibc.core.channel.v1.MsgAcknowledgementResponse": "ibc.core.channel.v1.MsgAcknowledgementResponse",
-  "/ibc.core.channel.v1.MsgChannelCloseConfirm": "ibc.core.channel.v1.MsgChannelCloseConfirm",
-  "/ibc.core.channel.v1.MsgChannelCloseConfirmResponse": "ibc.core.channel.v1.MsgChannelCloseConfirmResponse",
-  "/ibc.core.channel.v1.MsgChannelCloseInit": "ibc.core.channel.v1.MsgChannelCloseInit",
-  "/ibc.core.channel.v1.MsgChannelCloseInitResponse": "ibc.core.channel.v1.MsgChannelCloseInitResponse",
-  "/ibc.core.channel.v1.MsgChannelOpenAck": "ibc.core.channel.v1.MsgChannelOpenAck",
-  "/ibc.core.channel.v1.MsgChannelOpenAckResponse": "ibc.core.channel.v1.MsgChannelOpenAckResponse",
-  "/ibc.core.channel.v1.MsgChannelOpenConfirm": "ibc.core.channel.v1.MsgChannelOpenConfirm",
-  "/ibc.core.channel.v1.MsgChannelOpenConfirmResponse": "ibc.core.channel.v1.MsgChannelOpenConfirmResponse",
-  "/ibc.core.channel.v1.MsgChannelOpenInit": "ibc.core.channel.v1.MsgChannelOpenInit",
-  "/ibc.core.channel.v1.MsgChannelOpenInitResponse": "ibc.core.channel.v1.MsgChannelOpenInitResponse",
-  "/ibc.core.channel.v1.MsgChannelOpenTry": "ibc.core.channel.v1.MsgChannelOpenTry",
-  "/ibc.core.channel.v1.MsgChannelOpenTryResponse": "ibc.core.channel.v1.MsgChannelOpenTryResponse",
-  "/ibc.core.channel.v1.MsgRecvPacket": "ibc.core.channel.v1.MsgRecvPacket",
-  "/ibc.core.channel.v1.MsgRecvPacketResponse": "ibc.core.channel.v1.MsgRecvPacketResponse",
-  "/ibc.core.channel.v1.MsgTimeout": "ibc.core.channel.v1.MsgTimeout",
-  "/ibc.core.channel.v1.MsgTimeoutOnClose": "ibc.core.channel.v1.MsgTimeoutOnClose",
-  "/ibc.core.channel.v1.MsgTimeoutOnCloseResponse": "ibc.core.channel.v1.MsgTimeoutOnCloseResponse",
-  "/ibc.core.channel.v1.MsgTimeoutResponse": "ibc.core.channel.v1.MsgTimeoutResponse",
-  "/ibc.core.channel.v1.Packet": "ibc.core.channel.v1.Packet",
-  "/ibc.core.channel.v2.MsgAcknowledgement": "ibc.core.channel.v2.MsgAcknowledgement",
-  "/ibc.core.channel.v2.MsgAcknowledgementResponse": "ibc.core.channel.v2.MsgAcknowledgementResponse",
-  "/ibc.core.channel.v2.MsgRecvPacket": "ibc.core.channel.v2.MsgRecvPacket",
-  "/ibc.core.channel.v2.MsgRecvPacketResponse": "ibc.core.channel.v2.MsgRecvPacketResponse",
-  "/ibc.core.channel.v2.MsgSendPacket": "ibc.core.channel.v2.MsgSendPacket",
-  "/ibc.core.channel.v2.MsgSendPacketResponse": "ibc.core.channel.v2.MsgSendPacketResponse",
-  "/ibc.core.channel.v2.MsgTimeout": "ibc.core.channel.v2.MsgTimeout",
-  "/ibc.core.channel.v2.MsgTimeoutResponse": "ibc.core.channel.v2.MsgTimeoutResponse",
-  "/ibc.core.client.v1.ClientUpdateProposal": "ibc.core.client.v1.ClientUpdateProposal",
-  "/ibc.core.client.v1.Height": "ibc.core.client.v1.Height",
-  "/ibc.core.client.v1.MsgCreateClient": "ibc.core.client.v1.MsgCreateClient",
-  "/ibc.core.client.v1.MsgCreateClientResponse": "ibc.core.client.v1.MsgCreateClientResponse",
-  "/ibc.core.client.v1.MsgDeleteClientCreator": "ibc.core.client.v1.MsgDeleteClientCreator",
-  "/ibc.core.client.v1.MsgDeleteClientCreatorResponse": "ibc.core.client.v1.MsgDeleteClientCreatorResponse",
-  "/ibc.core.client.v1.MsgIBCSoftwareUpgrade": "ibc.core.client.v1.MsgIBCSoftwareUpgrade",
-  "/ibc.core.client.v1.MsgIBCSoftwareUpgradeResponse": "ibc.core.client.v1.MsgIBCSoftwareUpgradeResponse",
-  "/ibc.core.client.v1.MsgRecoverClient": "ibc.core.client.v1.MsgRecoverClient",
-  "/ibc.core.client.v1.MsgRecoverClientResponse": "ibc.core.client.v1.MsgRecoverClientResponse",
-  "/ibc.core.client.v1.MsgSubmitMisbehaviour": "ibc.core.client.v1.MsgSubmitMisbehaviour",
-  "/ibc.core.client.v1.MsgSubmitMisbehaviourResponse": "ibc.core.client.v1.MsgSubmitMisbehaviourResponse",
-  "/ibc.core.client.v1.MsgUpdateClient": "ibc.core.client.v1.MsgUpdateClient",
-  "/ibc.core.client.v1.MsgUpdateClientResponse": "ibc.core.client.v1.MsgUpdateClientResponse",
-  "/ibc.core.client.v1.MsgUpdateParams": "ibc.core.client.v1.MsgUpdateParams",
-  "/ibc.core.client.v1.MsgUpdateParamsResponse": "ibc.core.client.v1.MsgUpdateParamsResponse",
-  "/ibc.core.client.v1.MsgUpgradeClient": "ibc.core.client.v1.MsgUpgradeClient",
-  "/ibc.core.client.v1.MsgUpgradeClientResponse": "ibc.core.client.v1.MsgUpgradeClientResponse",
-  "/ibc.core.client.v1.UpgradeProposal": "ibc.core.client.v1.UpgradeProposal",
-  "/ibc.core.client.v2.MsgRegisterCounterparty": "ibc.core.client.v2.MsgRegisterCounterparty",
-  "/ibc.core.client.v2.MsgRegisterCounterpartyResponse": "ibc.core.client.v2.MsgRegisterCounterpartyResponse",
-  "/ibc.core.client.v2.MsgUpdateClientConfig": "ibc.core.client.v2.MsgUpdateClientConfig",
-  "/ibc.core.client.v2.MsgUpdateClientConfigResponse": "ibc.core.client.v2.MsgUpdateClientConfigResponse",
-  "/ibc.core.commitment.v1.MerklePrefix": "ibc.core.commitment.v1.MerklePrefix",
-  "/ibc.core.commitment.v1.MerkleRoot": "ibc.core.commitment.v1.MerkleRoot",
-  "/ibc.core.commitment.v2.MerklePath": "ibc.core.commitment.v2.MerklePath",
-  "/ibc.core.connection.v1.MsgConnectionOpenAck": "ibc.core.connection.v1.MsgConnectionOpenAck",
-  "/ibc.core.connection.v1.MsgConnectionOpenAckResponse": "ibc.core.connection.v1.MsgConnectionOpenAckResponse",
-  "/ibc.core.connection.v1.MsgConnectionOpenConfirm": "ibc.core.connection.v1.MsgConnectionOpenConfirm",
-  "/ibc.core.connection.v1.MsgConnectionOpenConfirmResponse": "ibc.core.connection.v1.MsgConnectionOpenConfirmResponse",
-  "/ibc.core.connection.v1.MsgConnectionOpenInit": "ibc.core.connection.v1.MsgConnectionOpenInit",
-  "/ibc.core.connection.v1.MsgConnectionOpenInitResponse": "ibc.core.connection.v1.MsgConnectionOpenInitResponse",
-  "/ibc.core.connection.v1.MsgConnectionOpenTry": "ibc.core.connection.v1.MsgConnectionOpenTry",
-  "/ibc.core.connection.v1.MsgConnectionOpenTryResponse": "ibc.core.connection.v1.MsgConnectionOpenTryResponse",
-  "/ibc.core.connection.v1.MsgUpdateParams": "ibc.core.connection.v1.MsgUpdateParams",
-  "/ibc.core.connection.v1.MsgUpdateParamsResponse": "ibc.core.connection.v1.MsgUpdateParamsResponse",
-  "/ibc.lightclients.tendermint.v1.ClientState": "ibc.lightclients.tendermint.v1.ClientState",
-  "/ibc.lightclients.tendermint.v1.ConsensusState": "ibc.lightclients.tendermint.v1.ConsensusState",
-  "/ibc.lightclients.tendermint.v1.Header": "ibc.lightclients.tendermint.v1.Header",
-  "/ibc.lightclients.tendermint.v1.Misbehaviour": "ibc.lightclients.tendermint.v1.Misbehaviour",
-  "/ibc.lightclients.wasm.v1.ClientMessage": "ibc.lightclients.wasm.v1.ClientMessage",
-  "/ibc.lightclients.wasm.v1.ClientState": "ibc.lightclients.wasm.v1.ClientState",
-  "/ibc.lightclients.wasm.v1.ConsensusState": "ibc.lightclients.wasm.v1.ConsensusState",
-  "/ibc.lightclients.wasm.v1.MsgMigrateContract": "ibc.lightclients.wasm.v1.MsgMigrateContract",
-  "/ibc.lightclients.wasm.v1.MsgMigrateContractResponse": "ibc.lightclients.wasm.v1.MsgMigrateContractResponse",
-  "/ibc.lightclients.wasm.v1.MsgRemoveChecksum": "ibc.lightclients.wasm.v1.MsgRemoveChecksum",
-  "/ibc.lightclients.wasm.v1.MsgRemoveChecksumResponse": "ibc.lightclients.wasm.v1.MsgRemoveChecksumResponse",
-  "/ibc.lightclients.wasm.v1.MsgStoreCode": "ibc.lightclients.wasm.v1.MsgStoreCode",
-  "/ibc.lightclients.wasm.v1.MsgStoreCodeResponse": "ibc.lightclients.wasm.v1.MsgStoreCodeResponse",
-  "/interchain_security.ccv.provider.v1.ChangeRewardDenomsProposal": "",
-  "/interchain_security.ccv.provider.v1.ConsumerAdditionProposal": "",
-  "/interchain_security.ccv.provider.v1.ConsumerModificationProposal": "",
-  "/interchain_security.ccv.provider.v1.ConsumerRemovalProposal": "",
-  "/interchain_security.ccv.provider.v1.EquivocationProposal": "",
-  "/interchain_security.ccv.provider.v1.MsgAssignConsumerKey": "",
-  "/interchain_security.ccv.provider.v1.MsgChangeRewardDenoms": "",
-  "/interchain_security.ccv.provider.v1.MsgConsumerAddition": "",
-  "/interchain_security.ccv.provider.v1.MsgConsumerModification": "",
-  "/interchain_security.ccv.provider.v1.MsgConsumerRemoval": "",
-  "/interchain_security.ccv.provider.v1.MsgCreateConsumer": "",
-  "/interchain_security.ccv.provider.v1.MsgOptIn": "",
-  "/interchain_security.ccv.provider.v1.MsgOptOut": "",
-  "/interchain_security.ccv.provider.v1.MsgRemoveConsumer": "",
-  "/interchain_security.ccv.provider.v1.MsgSetConsumerCommissionRate": "",
-  "/interchain_security.ccv.provider.v1.MsgSubmitConsumerDoubleVoting": "",
-  "/interchain_security.ccv.provider.v1.MsgSubmitConsumerMisbehaviour": "",
-  "/interchain_security.ccv.provider.v1.MsgUpdateConsumer": "",
-  "/interchain_security.ccv.provider.v1.MsgUpdateParams": "",
-  "/osmosis.tokenfactory.v1beta1.MsgBurn": "osmosis.tokenfactory.v1beta1.MsgBurn",
-  "/osmosis.tokenfactory.v1beta1.MsgBurnResponse": "osmosis.tokenfactory.v1beta1.MsgBurnResponse",
-  "/osmosis.tokenfactory.v1beta1.MsgChangeAdmin": "osmosis.tokenfactory.v1beta1.MsgChangeAdmin",
-  "/osmosis.tokenfactory.v1beta1.MsgChangeAdminResponse": "osmosis.tokenfactory.v1beta1.MsgChangeAdminResponse",
-  "/osmosis.tokenfactory.v1beta1.MsgCreateDenom": "osmosis.tokenfactory.v1beta1.MsgCreateDenom",
-  "/osmosis.tokenfactory.v1beta1.MsgCreateDenomResponse": "osmosis.tokenfactory.v1beta1.MsgCreateDenomResponse",
-  "/osmosis.tokenfactory.v1beta1.MsgForceTransfer": "osmosis.tokenfactory.v1beta1.MsgForceTransfer",
-  "/osmosis.tokenfactory.v1beta1.MsgForceTransferResponse": "osmosis.tokenfactory.v1beta1.MsgForceTransferResponse",
-  "/osmosis.tokenfactory.v1beta1.MsgMint": "osmosis.tokenfactory.v1beta1.MsgMint",
-  "/osmosis.tokenfactory.v1beta1.MsgMintResponse": "osmosis.tokenfactory.v1beta1.MsgMintResponse",
-  "/osmosis.tokenfactory.v1beta1.MsgSetDenomMetadata": "osmosis.tokenfactory.v1beta1.MsgSetDenomMetadata",
-  "/osmosis.tokenfactory.v1beta1.MsgSetDenomMetadataResponse": "osmosis.tokenfactory.v1beta1.MsgSetDenomMetadataResponse",
-  "/osmosis.tokenfactory.v1beta1.MsgUpdateParams": "osmosis.tokenfactory.v1beta1.MsgUpdateParams",
-  "/osmosis.tokenfactory.v1beta1.MsgUpdateParamsResponse": "osmosis.tokenfactory.v1beta1.MsgUpdateParamsResponse",
-  "/ratelimit.v1.MsgAddRateLimit": "ratelimit.v1.MsgAddRateLimit",
-  "/ratelimit.v1.MsgAddRateLimitResponse": "ratelimit.v1.MsgAddRateLimitResponse",
-  "/ratelimit.v1.MsgRemoveRateLimit": "ratelimit.v1.MsgRemoveRateLimit",
-  "/ratelimit.v1.MsgRemoveRateLimitResponse": "ratelimit.v1.MsgRemoveRateLimitResponse",
-  "/ratelimit.v1.MsgResetRateLimit": "ratelimit.v1.MsgResetRateLimit",
-  "/ratelimit.v1.MsgResetRateLimitResponse": "ratelimit.v1.MsgResetRateLimitResponse",
-  "/ratelimit.v1.MsgUpdateRateLimit": "ratelimit.v1.MsgUpdateRateLimit",
-  "/ratelimit.v1.MsgUpdateRateLimitResponse": "ratelimit.v1.MsgUpdateRateLimitResponse"
+  "/cosmos.auth.v1beta1.BaseAccount": {
+   "interfaces": [
+    "cosmos.auth.v1beta1.AccountI",
+    "cosmos.auth.v1beta1.GenesisAccount"
+   ],
+   "unpacks_interfaces": true
+  },
+  "/cosmos.auth.v1beta1.ModuleAccount": {
+   "interfaces": [
+    "cosmos.auth.v1beta1.AccountI",
+    "cosmos.auth.v1beta1.GenesisAccount"
+   ],
+   "unpacks_interfaces": true
+  },
+  "/cosmos.auth.v1beta1.ModuleCredential": {
+   "interfaces": [
+    "cosmos.auth.v1.ModuleCredential",
+    "cosmos.crypto.PubKey"
+   ]
+  },
+  "/cosmos.auth.v1beta1.MsgUpdateParams": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/cosmos.authz.v1beta1.GenericAuthorization": {
+   "interfaces": [
+    "cosmos.authz.v1beta1.Authorization"
+   ]
+  },
+  "/cosmos.authz.v1beta1.MsgExec": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ],
+   "unpacks_interfaces": true
+  },
+  "/cosmos.authz.v1beta1.MsgExecResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/cosmos.authz.v1beta1.MsgGrant": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ],
+   "unpacks_interfaces": true
+  },
+  "/cosmos.authz.v1beta1.MsgGrantResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/cosmos.authz.v1beta1.MsgRevoke": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg",
+    "cosmos.tx.v1beta1.TxExtensionOptionI"
+   ]
+  },
+  "/cosmos.authz.v1beta1.MsgRevokeResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/cosmos.bank.v1beta1.MsgMultiSend": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/cosmos.bank.v1beta1.MsgMultiSendResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/cosmos.bank.v1beta1.MsgSend": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/cosmos.bank.v1beta1.MsgSendResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/cosmos.bank.v1beta1.MsgSetSendEnabled": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/cosmos.bank.v1beta1.MsgSetSendEnabledResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/cosmos.bank.v1beta1.MsgUpdateParams": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/cosmos.bank.v1beta1.MsgUpdateParamsResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/cosmos.bank.v1beta1.SendAuthorization": {
+   "interfaces": [
+    "cosmos.authz.v1beta1.Authorization"
+   ]
+  },
+  "/cosmos.bank.v1beta1.Supply": {
+   "interfaces": [
+    "cosmos.bank.v1beta1.SupplyI"
+   ]
+  },
+  "/cosmos.consensus.v1.MsgUpdateParams": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/cosmos.consensus.v1.MsgUpdateParamsResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/cosmos.crypto.ed25519.PrivKey": {
+   "interfaces": [
+    "cosmos.crypto.PrivKey"
+   ]
+  },
+  "/cosmos.crypto.ed25519.PubKey": {
+   "interfaces": [
+    "cosmos.auth.v1.ModuleCredential",
+    "cosmos.crypto.PubKey"
+   ]
+  },
+  "/cosmos.crypto.multisig.LegacyAminoPubKey": {
+   "interfaces": [
+    "cosmos.auth.v1.ModuleCredential",
+    "cosmos.crypto.PubKey"
+   ],
+   "unpacks_interfaces": true
+  },
+  "/cosmos.crypto.secp256k1.PrivKey": {
+   "interfaces": [
+    "cosmos.crypto.PrivKey"
+   ]
+  },
+  "/cosmos.crypto.secp256k1.PubKey": {
+   "interfaces": [
+    "cosmos.auth.v1.ModuleCredential",
+    "cosmos.crypto.PubKey"
+   ]
+  },
+  "/cosmos.crypto.secp256r1.PubKey": {
+   "interfaces": [
+    "cosmos.auth.v1.ModuleCredential",
+    "cosmos.crypto.PubKey"
+   ]
+  },
+  "/cosmos.distribution.v1beta1.CommunityPoolSpendProposal": {
+   "interfaces": [
+    "cosmos.gov.v1beta1.Content"
+   ]
+  },
+  "/cosmos.distribution.v1beta1.MsgCommunityPoolSpend": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/cosmos.distribution.v1beta1.MsgCommunityPoolSpendResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/cosmos.distribution.v1beta1.MsgDepositValidatorRewardsPool": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/cosmos.distribution.v1beta1.MsgDepositValidatorRewardsPoolResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/cosmos.distribution.v1beta1.MsgFundCommunityPool": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/cosmos.distribution.v1beta1.MsgFundCommunityPoolResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/cosmos.distribution.v1beta1.MsgSetWithdrawAddress": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/cosmos.distribution.v1beta1.MsgSetWithdrawAddressResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/cosmos.distribution.v1beta1.MsgUpdateParams": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/cosmos.distribution.v1beta1.MsgUpdateParamsResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/cosmos.distribution.v1beta1.MsgWithdrawDelegatorReward": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/cosmos.distribution.v1beta1.MsgWithdrawDelegatorRewardResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/cosmos.distribution.v1beta1.MsgWithdrawValidatorCommission": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/cosmos.distribution.v1beta1.MsgWithdrawValidatorCommissionResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/cosmos.evidence.v1beta1.Equivocation": {
+   "interfaces": [
+    "cosmos.evidence.v1beta1.Evidence"
+   ]
+  },
+  "/cosmos.evidence.v1beta1.MsgSubmitEvidence": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ],
+   "unpacks_interfaces": true
+  },
+  "/cosmos.evidence.v1beta1.MsgSubmitEvidenceResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/cosmos.feegrant.v1beta1.AllowedMsgAllowance": {
+   "interfaces": [
+    "cosmos.feegrant.v1beta1.FeeAllowanceI"
+   ],
+   "unpacks_interfaces": true
+  },
+  "/cosmos.feegrant.v1beta1.BasicAllowance": {
+   "interfaces": [
+    "cosmos.feegrant.v1beta1.FeeAllowanceI"
+   ]
+  },
+  "/cosmos.feegrant.v1beta1.MsgGrantAllowance": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ],
+   "unpacks_interfaces": true
+  },
+  "/cosmos.feegrant.v1beta1.MsgGrantAllowanceResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/cosmos.feegrant.v1beta1.MsgPruneAllowances": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/cosmos.feegrant.v1beta1.MsgPruneAllowancesResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/cosmos.feegrant.v1beta1.MsgRevokeAllowance": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/cosmos.feegrant.v1beta1.MsgRevokeAllowanceResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/cosmos.feegrant.v1beta1.PeriodicAllowance": {
+   "interfaces": [
+    "cosmos.feegrant.v1beta1.FeeAllowanceI"
+   ]
+  },
+  "/cosmos.gov.v1.MsgCancelProposal": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/cosmos.gov.v1.MsgCancelProposalResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/cosmos.gov.v1.MsgDeposit": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/cosmos.gov.v1.MsgDepositResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/cosmos.gov.v1.MsgExecLegacyContent": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ],
+   "unpacks_interfaces": true
+  },
+  "/cosmos.gov.v1.MsgExecLegacyContentResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/cosmos.gov.v1.MsgSubmitProposal": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ],
+   "unpacks_interfaces": true
+  },
+  "/cosmos.gov.v1.MsgSubmitProposalResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/cosmos.gov.v1.MsgUpdateParams": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/cosmos.gov.v1.MsgUpdateParamsResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/cosmos.gov.v1.MsgVote": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/cosmos.gov.v1.MsgVoteResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/cosmos.gov.v1.MsgVoteWeighted": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/cosmos.gov.v1.MsgVoteWeightedResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/cosmos.gov.v1beta1.MsgDeposit": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/cosmos.gov.v1beta1.MsgDepositResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/cosmos.gov.v1beta1.MsgSubmitProposal": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ],
+   "unpacks_interfaces": true
+  },
+  "/cosmos.gov.v1beta1.MsgSubmitProposalResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/cosmos.gov.v1beta1.MsgVote": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/cosmos.gov.v1beta1.MsgVoteResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/cosmos.gov.v1beta1.MsgVoteWeighted": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/cosmos.gov.v1beta1.MsgVoteWeightedResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/cosmos.gov.v1beta1.TextProposal": {
+   "interfaces": [
+    "cosmos.gov.v1beta1.Content"
+   ]
+  },
+  "/cosmos.mint.v1beta1.MsgUpdateParams": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/cosmos.mint.v1beta1.MsgUpdateParamsResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/cosmos.params.v1beta1.ParameterChangeProposal": {
+   "interfaces": [
+    "cosmos.gov.v1beta1.Content"
+   ]
+  },
+  "/cosmos.slashing.v1beta1.MsgUnjail": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/cosmos.slashing.v1beta1.MsgUnjailResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/cosmos.slashing.v1beta1.MsgUpdateParams": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/cosmos.slashing.v1beta1.MsgUpdateParamsResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/cosmos.staking.v1beta1.MsgBeginRedelegate": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/cosmos.staking.v1beta1.MsgBeginRedelegateResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/cosmos.staking.v1beta1.MsgCancelUnbondingDelegation": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/cosmos.staking.v1beta1.MsgCancelUnbondingDelegationResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/cosmos.staking.v1beta1.MsgCreateValidator": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ],
+   "unpacks_interfaces": true
+  },
+  "/cosmos.staking.v1beta1.MsgCreateValidatorResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/cosmos.staking.v1beta1.MsgDelegate": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/cosmos.staking.v1beta1.MsgDelegateResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/cosmos.staking.v1beta1.MsgEditValidator": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/cosmos.staking.v1beta1.MsgEditValidatorResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/cosmos.staking.v1beta1.MsgUndelegate": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/cosmos.staking.v1beta1.MsgUndelegateResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/cosmos.staking.v1beta1.MsgUpdateParams": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/cosmos.staking.v1beta1.MsgUpdateParamsResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/cosmos.staking.v1beta1.StakeAuthorization": {
+   "interfaces": [
+    "cosmos.authz.v1beta1.Authorization"
+   ]
+  },
+  "/cosmos.tx.v1beta1.Tx": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.Tx"
+   ],
+   "unpacks_interfaces": true
+  },
+  "/cosmos.upgrade.v1beta1.CancelSoftwareUpgradeProposal": {
+   "interfaces": [
+    "cosmos.gov.v1beta1.Content"
+   ]
+  },
+  "/cosmos.upgrade.v1beta1.MsgCancelUpgrade": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/cosmos.upgrade.v1beta1.MsgCancelUpgradeResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/cosmos.upgrade.v1beta1.MsgSoftwareUpgrade": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/cosmos.upgrade.v1beta1.MsgSoftwareUpgradeResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/cosmos.upgrade.v1beta1.SoftwareUpgradeProposal": {
+   "interfaces": [
+    "cosmos.gov.v1beta1.Content"
+   ]
+  },
+  "/cosmos.vesting.v1beta1.BaseVestingAccount": {
+   "interfaces": [
+    "cosmos.auth.v1beta1.AccountI",
+    "cosmos.auth.v1beta1.GenesisAccount"
+   ],
+   "unpacks_interfaces": true
+  },
+  "/cosmos.vesting.v1beta1.ContinuousVestingAccount": {
+   "interfaces": [
+    "cosmos.auth.v1beta1.AccountI",
+    "cosmos.auth.v1beta1.GenesisAccount",
+    "cosmos.vesting.v1beta1.VestingAccount"
+   ],
+   "unpacks_interfaces": true
+  },
+  "/cosmos.vesting.v1beta1.DelayedVestingAccount": {
+   "interfaces": [
+    "cosmos.auth.v1beta1.AccountI",
+    "cosmos.auth.v1beta1.GenesisAccount",
+    "cosmos.vesting.v1beta1.VestingAccount"
+   ],
+   "unpacks_interfaces": true
+  },
+  "/cosmos.vesting.v1beta1.MsgCreatePeriodicVestingAccount": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/cosmos.vesting.v1beta1.MsgCreatePeriodicVestingAccountResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/cosmos.vesting.v1beta1.MsgCreatePermanentLockedAccount": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/cosmos.vesting.v1beta1.MsgCreatePermanentLockedAccountResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/cosmos.vesting.v1beta1.MsgCreateVestingAccount": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/cosmos.vesting.v1beta1.MsgCreateVestingAccountResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/cosmos.vesting.v1beta1.PeriodicVestingAccount": {
+   "interfaces": [
+    "cosmos.auth.v1beta1.AccountI",
+    "cosmos.auth.v1beta1.GenesisAccount",
+    "cosmos.vesting.v1beta1.VestingAccount"
+   ],
+   "unpacks_interfaces": true
+  },
+  "/cosmos.vesting.v1beta1.PermanentLockedAccount": {
+   "interfaces": [
+    "cosmos.auth.v1beta1.AccountI",
+    "cosmos.auth.v1beta1.GenesisAccount",
+    "cosmos.vesting.v1beta1.VestingAccount"
+   ],
+   "unpacks_interfaces": true
+  },
+  "/cosmwasm.wasm.v1.AcceptedMessageKeysFilter": {
+   "interfaces": [
+    "cosmwasm.wasm.v1.ContractAuthzFilterX"
+   ]
+  },
+  "/cosmwasm.wasm.v1.AcceptedMessagesFilter": {
+   "interfaces": [
+    "cosmwasm.wasm.v1.ContractAuthzFilterX"
+   ]
+  },
+  "/cosmwasm.wasm.v1.AllowAllMessagesFilter": {
+   "interfaces": [
+    "cosmwasm.wasm.v1.ContractAuthzFilterX"
+   ]
+  },
+  "/cosmwasm.wasm.v1.ClearAdminProposal": {
+   "interfaces": [
+    "cosmos.gov.v1beta1.Content"
+   ]
+  },
+  "/cosmwasm.wasm.v1.CombinedLimit": {
+   "interfaces": [
+    "cosmwasm.wasm.v1.ContractAuthzLimitX"
+   ]
+  },
+  "/cosmwasm.wasm.v1.ContractExecutionAuthorization": {
+   "interfaces": [
+    "cosmos.authz.v1beta1.Authorization"
+   ],
+   "unpacks_interfaces": true
+  },
+  "/cosmwasm.wasm.v1.ContractMigrationAuthorization": {
+   "interfaces": [
+    "cosmos.authz.v1beta1.Authorization"
+   ],
+   "unpacks_interfaces": true
+  },
+  "/cosmwasm.wasm.v1.ExecuteContractProposal": {
+   "interfaces": [
+    "cosmos.gov.v1beta1.Content"
+   ]
+  },
+  "/cosmwasm.wasm.v1.InstantiateContract2Proposal": {
+   "interfaces": [
+    "cosmos.gov.v1beta1.Content"
+   ]
+  },
+  "/cosmwasm.wasm.v1.InstantiateContractProposal": {
+   "interfaces": [
+    "cosmos.gov.v1beta1.Content"
+   ]
+  },
+  "/cosmwasm.wasm.v1.MaxCallsLimit": {
+   "interfaces": [
+    "cosmwasm.wasm.v1.ContractAuthzLimitX"
+   ]
+  },
+  "/cosmwasm.wasm.v1.MaxFundsLimit": {
+   "interfaces": [
+    "cosmwasm.wasm.v1.ContractAuthzLimitX"
+   ]
+  },
+  "/cosmwasm.wasm.v1.MigrateContractProposal": {
+   "interfaces": [
+    "cosmos.gov.v1beta1.Content"
+   ]
+  },
+  "/cosmwasm.wasm.v1.MsgAddCodeUploadParamsAddresses": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/cosmwasm.wasm.v1.MsgAddCodeUploadParamsAddressesResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/cosmwasm.wasm.v1.MsgClearAdmin": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/cosmwasm.wasm.v1.MsgClearAdminResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/cosmwasm.wasm.v1.MsgExecuteContract": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/cosmwasm.wasm.v1.MsgExecuteContractResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/cosmwasm.wasm.v1.MsgIBCCloseChannel": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/cosmwasm.wasm.v1.MsgIBCSend": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/cosmwasm.wasm.v1.MsgInstantiateContract": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/cosmwasm.wasm.v1.MsgInstantiateContract2": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/cosmwasm.wasm.v1.MsgInstantiateContract2Response": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/cosmwasm.wasm.v1.MsgInstantiateContractResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/cosmwasm.wasm.v1.MsgMigrateContract": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/cosmwasm.wasm.v1.MsgMigrateContractResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/cosmwasm.wasm.v1.MsgPinCodes": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/cosmwasm.wasm.v1.MsgPinCodesResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/cosmwasm.wasm.v1.MsgRemoveCodeUploadParamsAddresses": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/cosmwasm.wasm.v1.MsgRemoveCodeUploadParamsAddressesResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/cosmwasm.wasm.v1.MsgStoreAndInstantiateContract": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/cosmwasm.wasm.v1.MsgStoreAndInstantiateContractResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/cosmwasm.wasm.v1.MsgStoreAndMigrateContract": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/cosmwasm.wasm.v1.MsgStoreAndMigrateContractResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/cosmwasm.wasm.v1.MsgStoreCode": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/cosmwasm.wasm.v1.MsgStoreCodeResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/cosmwasm.wasm.v1.MsgSudoContract": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/cosmwasm.wasm.v1.MsgSudoContractResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/cosmwasm.wasm.v1.MsgUnpinCodes": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/cosmwasm.wasm.v1.MsgUnpinCodesResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/cosmwasm.wasm.v1.MsgUpdateAdmin": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/cosmwasm.wasm.v1.MsgUpdateAdminResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/cosmwasm.wasm.v1.MsgUpdateContractLabel": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/cosmwasm.wasm.v1.MsgUpdateContractLabelResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/cosmwasm.wasm.v1.MsgUpdateInstantiateConfig": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/cosmwasm.wasm.v1.MsgUpdateInstantiateConfigResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/cosmwasm.wasm.v1.MsgUpdateParams": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/cosmwasm.wasm.v1.MsgUpdateParamsResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/cosmwasm.wasm.v1.PinCodesProposal": {
+   "interfaces": [
+    "cosmos.gov.v1beta1.Content"
+   ]
+  },
+  "/cosmwasm.wasm.v1.StoreAndInstantiateContractProposal": {
+   "interfaces": [
+    "cosmos.gov.v1beta1.Content"
+   ]
+  },
+  "/cosmwasm.wasm.v1.StoreCodeAuthorization": {
+   "interfaces": [
+    "cosmos.authz.v1beta1.Authorization"
+   ]
+  },
+  "/cosmwasm.wasm.v1.StoreCodeProposal": {
+   "interfaces": [
+    "cosmos.gov.v1beta1.Content"
+   ]
+  },
+  "/cosmwasm.wasm.v1.SudoContractProposal": {
+   "interfaces": [
+    "cosmos.gov.v1beta1.Content"
+   ]
+  },
+  "/cosmwasm.wasm.v1.UnpinCodesProposal": {
+   "interfaces": [
+    "cosmos.gov.v1beta1.Content"
+   ]
+  },
+  "/cosmwasm.wasm.v1.UpdateAdminProposal": {
+   "interfaces": [
+    "cosmos.gov.v1beta1.Content"
+   ]
+  },
+  "/cosmwasm.wasm.v1.UpdateInstantiateConfigProposal": {
+   "interfaces": [
+    "cosmos.gov.v1beta1.Content"
+   ]
+  },
+  "/feemarket.feemarket.v1.MsgParams": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/feemarket.feemarket.v1.MsgParamsResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/gaia.liquid.v1beta1.MsgDisableTokenizeShares": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/gaia.liquid.v1beta1.MsgDisableTokenizeSharesResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/gaia.liquid.v1beta1.MsgEnableTokenizeShares": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/gaia.liquid.v1beta1.MsgEnableTokenizeSharesResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/gaia.liquid.v1beta1.MsgRedeemTokensForShares": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/gaia.liquid.v1beta1.MsgRedeemTokensForSharesResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/gaia.liquid.v1beta1.MsgTokenizeShares": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/gaia.liquid.v1beta1.MsgTokenizeSharesResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/gaia.liquid.v1beta1.MsgTransferTokenizeShareRecord": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/gaia.liquid.v1beta1.MsgTransferTokenizeShareRecordResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/gaia.liquid.v1beta1.MsgUpdateParams": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/gaia.liquid.v1beta1.MsgUpdateParamsResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/gaia.liquid.v1beta1.MsgWithdrawAllTokenizeShareRecordReward": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/gaia.liquid.v1beta1.MsgWithdrawAllTokenizeShareRecordRewardResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/gaia.liquid.v1beta1.MsgWithdrawTokenizeShareRecordReward": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/gaia.liquid.v1beta1.MsgWithdrawTokenizeShareRecordRewardResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/gaia.metaprotocols.ExtensionData": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.TxExtensionOptionI"
+   ]
+  },
+  "/ibc.applications.interchain_accounts.controller.v1.MsgRegisterInterchainAccount": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/ibc.applications.interchain_accounts.controller.v1.MsgRegisterInterchainAccountResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/ibc.applications.interchain_accounts.controller.v1.MsgSendTx": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/ibc.applications.interchain_accounts.controller.v1.MsgSendTxResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/ibc.applications.interchain_accounts.controller.v1.MsgUpdateParams": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/ibc.applications.interchain_accounts.controller.v1.MsgUpdateParamsResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/ibc.applications.interchain_accounts.host.v1.MsgModuleQuerySafe": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/ibc.applications.interchain_accounts.host.v1.MsgModuleQuerySafeResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/ibc.applications.interchain_accounts.host.v1.MsgUpdateParams": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/ibc.applications.interchain_accounts.host.v1.MsgUpdateParamsResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/ibc.applications.interchain_accounts.v1.InterchainAccount": {
+   "interfaces": [
+    "cosmos.auth.v1beta1.AccountI",
+    "cosmos.auth.v1beta1.GenesisAccount"
+   ],
+   "unpacks_interfaces": true
+  },
+  "/ibc.applications.transfer.v1.MsgTransfer": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/ibc.applications.transfer.v1.MsgTransferResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/ibc.applications.transfer.v1.MsgUpdateParams": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/ibc.applications.transfer.v1.MsgUpdateParamsResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/ibc.applications.transfer.v1.TransferAuthorization": {
+   "interfaces": [
+    "cosmos.authz.v1beta1.Authorization"
+   ]
+  },
+  "/ibc.core.channel.v1.MsgAcknowledgement": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/ibc.core.channel.v1.MsgAcknowledgementResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/ibc.core.channel.v1.MsgChannelCloseConfirm": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/ibc.core.channel.v1.MsgChannelCloseConfirmResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/ibc.core.channel.v1.MsgChannelCloseInit": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/ibc.core.channel.v1.MsgChannelCloseInitResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/ibc.core.channel.v1.MsgChannelOpenAck": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/ibc.core.channel.v1.MsgChannelOpenAckResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/ibc.core.channel.v1.MsgChannelOpenConfirm": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/ibc.core.channel.v1.MsgChannelOpenConfirmResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/ibc.core.channel.v1.MsgChannelOpenInit": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/ibc.core.channel.v1.MsgChannelOpenInitResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/ibc.core.channel.v1.MsgChannelOpenTry": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/ibc.core.channel.v1.MsgChannelOpenTryResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/ibc.core.channel.v1.MsgRecvPacket": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/ibc.core.channel.v1.MsgRecvPacketResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/ibc.core.channel.v1.MsgTimeout": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/ibc.core.channel.v1.MsgTimeoutOnClose": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/ibc.core.channel.v1.MsgTimeoutOnCloseResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/ibc.core.channel.v1.MsgTimeoutResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/ibc.core.channel.v1.Packet": {
+   "interfaces": [
+    "ibc.core.channel.v1.PacketI"
+   ]
+  },
+  "/ibc.core.channel.v2.MsgAcknowledgement": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/ibc.core.channel.v2.MsgAcknowledgementResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/ibc.core.channel.v2.MsgRecvPacket": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/ibc.core.channel.v2.MsgRecvPacketResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/ibc.core.channel.v2.MsgSendPacket": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/ibc.core.channel.v2.MsgSendPacketResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/ibc.core.channel.v2.MsgTimeout": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/ibc.core.channel.v2.MsgTimeoutResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/ibc.core.client.v1.ClientUpdateProposal": {
+   "interfaces": [
+    "cosmos.gov.v1beta1.Content"
+   ]
+  },
+  "/ibc.core.client.v1.Height": {
+   "interfaces": [
+    "ibc.core.client.v1.Height"
+   ]
+  },
+  "/ibc.core.client.v1.MsgCreateClient": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ],
+   "unpacks_interfaces": true
+  },
+  "/ibc.core.client.v1.MsgCreateClientResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/ibc.core.client.v1.MsgDeleteClientCreator": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/ibc.core.client.v1.MsgDeleteClientCreatorResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/ibc.core.client.v1.MsgIBCSoftwareUpgrade": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ],
+   "unpacks_interfaces": true
+  },
+  "/ibc.core.client.v1.MsgIBCSoftwareUpgradeResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/ibc.core.client.v1.MsgRecoverClient": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/ibc.core.client.v1.MsgRecoverClientResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/ibc.core.client.v1.MsgSubmitMisbehaviour": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ],
+   "unpacks_interfaces": true
+  },
+  "/ibc.core.client.v1.MsgSubmitMisbehaviourResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/ibc.core.client.v1.MsgUpdateClient": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ],
+   "unpacks_interfaces": true
+  },
+  "/ibc.core.client.v1.MsgUpdateClientResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/ibc.core.client.v1.MsgUpdateParams": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/ibc.core.client.v1.MsgUpdateParamsResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/ibc.core.client.v1.MsgUpgradeClient": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ],
+   "unpacks_interfaces": true
+  },
+  "/ibc.core.client.v1.MsgUpgradeClientResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/ibc.core.client.v1.UpgradeProposal": {
+   "interfaces": [
+    "cosmos.gov.v1beta1.Content"
+   ],
+   "unpacks_interfaces": true
+  },
+  "/ibc.core.client.v2.MsgRegisterCounterparty": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/ibc.core.client.v2.MsgRegisterCounterpartyResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/ibc.core.client.v2.MsgUpdateClientConfig": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/ibc.core.client.v2.MsgUpdateClientConfigResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/ibc.core.commitment.v1.MerklePrefix": {
+   "interfaces": [
+    "ibc.core.commitment.v1.Prefix"
+   ]
+  },
+  "/ibc.core.commitment.v1.MerkleRoot": {
+   "interfaces": [
+    "ibc.core.commitment.v1.Root"
+   ]
+  },
+  "/ibc.core.commitment.v2.MerklePath": {
+   "interfaces": [
+    "ibc.core.commitment.v1.Path"
+   ]
+  },
+  "/ibc.core.connection.v1.MsgConnectionOpenAck": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/ibc.core.connection.v1.MsgConnectionOpenAckResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/ibc.core.connection.v1.MsgConnectionOpenConfirm": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/ibc.core.connection.v1.MsgConnectionOpenConfirmResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/ibc.core.connection.v1.MsgConnectionOpenInit": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/ibc.core.connection.v1.MsgConnectionOpenInitResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/ibc.core.connection.v1.MsgConnectionOpenTry": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/ibc.core.connection.v1.MsgConnectionOpenTryResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/ibc.core.connection.v1.MsgUpdateParams": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/ibc.core.connection.v1.MsgUpdateParamsResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/ibc.lightclients.tendermint.v1.ClientState": {
+   "interfaces": [
+    "ibc.core.client.v1.ClientState"
+   ]
+  },
+  "/ibc.lightclients.tendermint.v1.ConsensusState": {
+   "interfaces": [
+    "ibc.core.client.v1.ConsensusState"
+   ]
+  },
+  "/ibc.lightclients.tendermint.v1.Header": {
+   "interfaces": [
+    "ibc.core.client.v1.Header",
+    "ibc.core.client.v1.Misbehaviour"
+   ]
+  },
+  "/ibc.lightclients.tendermint.v1.Misbehaviour": {
+   "interfaces": [
+    "ibc.core.client.v1.Header",
+    "ibc.core.client.v1.Misbehaviour"
+   ]
+  },
+  "/ibc.lightclients.wasm.v1.ClientMessage": {
+   "interfaces": [
+    "ibc.core.client.v1.Header",
+    "ibc.core.client.v1.Misbehaviour"
+   ]
+  },
+  "/ibc.lightclients.wasm.v1.ClientState": {
+   "interfaces": [
+    "ibc.core.client.v1.ClientState"
+   ]
+  },
+  "/ibc.lightclients.wasm.v1.ConsensusState": {
+   "interfaces": [
+    "ibc.core.client.v1.ConsensusState"
+   ]
+  },
+  "/ibc.lightclients.wasm.v1.MsgMigrateContract": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/ibc.lightclients.wasm.v1.MsgMigrateContractResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/ibc.lightclients.wasm.v1.MsgRemoveChecksum": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/ibc.lightclients.wasm.v1.MsgRemoveChecksumResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/ibc.lightclients.wasm.v1.MsgStoreCode": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/ibc.lightclients.wasm.v1.MsgStoreCodeResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/interchain_security.ccv.provider.v1.ChangeRewardDenomsProposal": {
+   "interfaces": [
+    "cosmos.gov.v1beta1.Content"
+   ],
+   "ignores_bytes": true
+  },
+  "/interchain_security.ccv.provider.v1.ConsumerAdditionProposal": {
+   "interfaces": [
+    "cosmos.gov.v1beta1.Content"
+   ],
+   "ignores_bytes": true
+  },
+  "/interchain_security.ccv.provider.v1.ConsumerModificationProposal": {
+   "interfaces": [
+    "cosmos.gov.v1beta1.Content"
+   ],
+   "ignores_bytes": true
+  },
+  "/interchain_security.ccv.provider.v1.ConsumerRemovalProposal": {
+   "interfaces": [
+    "cosmos.gov.v1beta1.Content"
+   ],
+   "ignores_bytes": true
+  },
+  "/interchain_security.ccv.provider.v1.EquivocationProposal": {
+   "interfaces": [
+    "cosmos.gov.v1beta1.Content"
+   ],
+   "ignores_bytes": true
+  },
+  "/interchain_security.ccv.provider.v1.MsgAssignConsumerKey": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ],
+   "ignores_bytes": true
+  },
+  "/interchain_security.ccv.provider.v1.MsgChangeRewardDenoms": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ],
+   "ignores_bytes": true
+  },
+  "/interchain_security.ccv.provider.v1.MsgConsumerAddition": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ],
+   "ignores_bytes": true
+  },
+  "/interchain_security.ccv.provider.v1.MsgConsumerModification": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ],
+   "ignores_bytes": true
+  },
+  "/interchain_security.ccv.provider.v1.MsgConsumerRemoval": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ],
+   "ignores_bytes": true
+  },
+  "/interchain_security.ccv.provider.v1.MsgCreateConsumer": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ],
+   "ignores_bytes": true
+  },
+  "/interchain_security.ccv.provider.v1.MsgOptIn": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ],
+   "ignores_bytes": true
+  },
+  "/interchain_security.ccv.provider.v1.MsgOptOut": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ],
+   "ignores_bytes": true
+  },
+  "/interchain_security.ccv.provider.v1.MsgRemoveConsumer": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ],
+   "ignores_bytes": true
+  },
+  "/interchain_security.ccv.provider.v1.MsgSetConsumerCommissionRate": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ],
+   "ignores_bytes": true
+  },
+  "/interchain_security.ccv.provider.v1.MsgSubmitConsumerDoubleVoting": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ],
+   "ignores_bytes": true
+  },
+  "/interchain_security.ccv.provider.v1.MsgSubmitConsumerMisbehaviour": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ],
+   "ignores_bytes": true
+  },
+  "/interchain_security.ccv.provider.v1.MsgUpdateConsumer": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ],
+   "ignores_bytes": true
+  },
+  "/interchain_security.ccv.provider.v1.MsgUpdateParams": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ],
+   "ignores_bytes": true
+  },
+  "/osmosis.tokenfactory.v1beta1.MsgBurn": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/osmosis.tokenfactory.v1beta1.MsgBurnResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/osmosis.tokenfactory.v1beta1.MsgChangeAdmin": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/osmosis.tokenfactory.v1beta1.MsgChangeAdminResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/osmosis.tokenfactory.v1beta1.MsgCreateDenom": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/osmosis.tokenfactory.v1beta1.MsgCreateDenomResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/osmosis.tokenfactory.v1beta1.MsgForceTransfer": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/osmosis.tokenfactory.v1beta1.MsgForceTransferResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/osmosis.tokenfactory.v1beta1.MsgMint": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/osmosis.tokenfactory.v1beta1.MsgMintResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/osmosis.tokenfactory.v1beta1.MsgSetDenomMetadata": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/osmosis.tokenfactory.v1beta1.MsgSetDenomMetadataResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/osmosis.tokenfactory.v1beta1.MsgUpdateParams": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/osmosis.tokenfactory.v1beta1.MsgUpdateParamsResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/ratelimit.v1.MsgAddRateLimit": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/ratelimit.v1.MsgAddRateLimitResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/ratelimit.v1.MsgRemoveRateLimit": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/ratelimit.v1.MsgRemoveRateLimitResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/ratelimit.v1.MsgResetRateLimit": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/ratelimit.v1.MsgResetRateLimitResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  },
+  "/ratelimit.v1.MsgUpdateRateLimit": {
+   "interfaces": [
+    "cosmos.base.v1beta1.Msg"
+   ]
+  },
+  "/ratelimit.v1.MsgUpdateRateLimitResponse": {
+   "interfaces": [
+    "cosmos.tx.v1beta1.MsgResponse"
+   ]
+  }
  },
  "messages": {
   "cosmos.auth.v1beta1.BaseAccount": [

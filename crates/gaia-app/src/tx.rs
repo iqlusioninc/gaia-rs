@@ -3,13 +3,16 @@
 use celestia_core_proto::abci::{Event, EventAttribute, ExecTxResult};
 use celestia_proto::Any;
 use celestia_proto::cosmos::base::abci::v1beta1::TxMsgData;
+use celestia_proto::cosmos::tx::signing::v1beta1::SignMode;
+use celestia_proto::cosmos::tx::v1beta1::mode_info::Sum;
 use kvstore::GasMeter;
 use kvstore::unwind::{self, Unwind};
 use prost::Message;
+use protobuf_wkt::Timestamp;
 use sdk::error::sdk as errors;
 use sdk::router::MsgRouter;
 use sdk::tx::Tx;
-use sdk::{Context, Result, SdkError};
+use sdk::{Context, Result, SdkError, time};
 use x_ante::{Fail, StoreDeps, basic, setup, sigverify, txview};
 
 use crate::router::Router;
@@ -182,12 +185,64 @@ fn run_phases(
 /// `ErrOutOfGas` in the codespace `sdk`.
 const OUT_OF_GAS: u32 = 11;
 
-/// `DefaultTxDecoder`.
-fn decode(tx: &[u8]) -> Result<Tx> {
-    // The transaction may have a message that is not registered, so the error
-    // may not be the transaction's.
-    txdecode::default_tx_decode(tx).map_err(|e| unsupported(&format!("a transaction ({})", e.log)))
+/// What Gaia has in a transaction's body and Celestia does not.
+#[derive(Clone, PartialEq, Message)]
+struct NewFields {
+    #[prost(bool, tag = "4")]
+    unordered: bool,
+    #[prost(message, optional, tag = "5")]
+    timeout_timestamp: Option<Timestamp>,
 }
+
+impl NewFields {
+    fn of(tx: &Tx) -> Result<Self> {
+        let body = txdecode::gogo_unmarshal("cosmos.tx.v1beta1.TxBody", &tx.body_bytes)
+            .map_err(|e| errors::tx_decode(&e))?;
+        Self::decode(&*body).map_err(|e| errors::tx_decode(e.to_string()))
+    }
+
+    /// The last part of `TxTimeoutHeightDecorator`.
+    fn check_timeout(&self, ctx: &Context<'_>) -> Result<()> {
+        let now = ctx.header.time;
+        match &self.timeout_timestamp {
+            Some(timeout)
+                if *timeout != time::go_zero()
+                    && timeout.seconds != 0
+                    && time::before(timeout, &now) =>
+            {
+                let log = format!(
+                    "block time: {}, timeout timestamp: {}: tx timeout",
+                    time::go_time_string(&now),
+                    time::go_time_string(timeout)
+                );
+                Err(SdkError::new("sdk", TX_TIMEOUT, log))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// The first part of `SigVerificationDecorator`. Gaia does not enable
+    /// transactions without an order.
+    fn check_order(&self, tx: &Tx) -> Result<()> {
+        if self.unordered {
+            let log = "unordered transactions are not enabled: feature not supported";
+            return Err(SdkError::new("sdk", NOT_SUPPORTED, log.to_owned()));
+        }
+        // Signatures of the body's bytes have these fields, others need them.
+        let mut signers = tx.auth_info.signer_infos.iter();
+        let is_direct = signers.all(|signer| {
+            let mode = signer.mode_info.as_ref().and_then(|mode| mode.sum.as_ref());
+            matches!(mode, Some(Sum::Single(single)) if single.mode == SignMode::Direct as i32)
+        });
+        if self.timeout_timestamp.is_some() && !is_direct {
+            return Err(unsupported("a signature of a timeout that is a time"));
+        }
+        Ok(())
+    }
+}
+
+const TX_TIMEOUT: u32 = 42;
+const NOT_SUPPORTED: u32 = 37;
 
 /// Decodes a transaction and checks its messages.
 fn prepare(
@@ -198,7 +253,7 @@ fn prepare(
     let no_gas = |error| (error, 0);
     // getContextForTx, with the infinite meter that a failure below reports.
     x_consensus::get_params(ctx).map_err(no_gas)?;
-    let tx = decode(tx).map_err(no_gas)?;
+    let tx = txdecode::default_tx_decode(tx).map_err(no_gas)?;
     if tx.gogo_msgs().is_empty() {
         return Err(no_gas(errors::invalid_request(
             "must contain at least one message",
@@ -269,6 +324,8 @@ fn ante(ctx: &mut Context<'_>, tx: &Tx) -> x_ante::R<u32> {
     basic::extension_options(tx)?;
     basic::validate_basic(ctx, tx)?;
     basic::timeout_height(ctx, tx)?;
+    let new_fields = NewFields::of(tx)?;
+    new_fields.check_timeout(ctx)?;
     basic::validate_memo(ctx, tx)?;
     let params = x_auth::get_params(ctx)?;
     let size_gas = params
@@ -288,6 +345,7 @@ fn ante(ctx: &mut Context<'_>, tx: &Tx) -> x_ante::R<u32> {
         return Err(unsupported("an ed25519 signature").into());
     }
     sigverify::sig_gas_consume(ctx, tx, false)?;
+    new_fields.check_order(tx)?;
     sigverify::sig_verification(ctx, tx, false, deps)?;
     sigverify::increment_sequence(ctx, tx)?;
     feemarket::escrow_fee(ctx, tx)?;
@@ -394,7 +452,7 @@ mod tests {
 
     fn verify(tx: &[u8], sequence: u64) -> x_ante::R<()> {
         configure();
-        let tx = &decode(tx).unwrap();
+        let tx = &txdecode::default_tx_decode(tx).unwrap();
         let mut stores = MultiStore::new();
         stores.mount(x_auth::STORE_KEY, Kind::Iavl).unwrap();
         let header = Header {
@@ -457,7 +515,7 @@ mod tests {
             msgs: vec![contract_message("{}")],
         });
         let messages = vec![contract_message("{}"), exec];
-        let tx = decode(&with_messages(messages.clone())).unwrap();
+        let tx = txdecode::default_tx_decode(&with_messages(messages.clone())).unwrap();
         assert_eq!(tx.gogo_msgs(), messages);
         assert_eq!(txview::signers(&tx).unwrap().len(), 1);
     }
@@ -470,9 +528,47 @@ mod tests {
         let mut unknown_message = contract_message("{}");
         unknown_message.type_url = "/cosmwasm.wasm.v1.MsgOther".into();
         for message in [unknown_field, unknown_message] {
-            assert!(decode(&with_messages(vec![message])).is_err());
-            assert!(crate::UNSUPPORTED.take().is_some());
+            let result = txdecode::default_tx_decode(&with_messages(vec![message]));
+            assert_eq!(result.unwrap_err().code, 2);
         }
+    }
+
+    #[test]
+    fn checks_the_fields_that_celestia_does_not_have() {
+        configure();
+        let mut stores = MultiStore::new();
+        let ctx = &mut Context::new(&mut stores, Header::default(), ExecMode::Finalize);
+        ctx.header.time.seconds = 100;
+        // The amino transaction with more fields in its body.
+        let read = |fields: &[u8]| {
+            let tx = with_messages(vec![contract_message("{}")]);
+            let mut raw = TxRaw::decode(tx.as_slice()).unwrap();
+            raw.body_bytes.extend_from_slice(fields);
+            let tx = txdecode::default_tx_decode(&raw.encode_to_vec()).unwrap();
+            (NewFields::of(&tx).unwrap(), tx)
+        };
+        for (timeout, is_late) in [
+            (&b""[..], false),
+            // The start of 1970 is no timeout for Go, nor is the first second.
+            (b"\x2a\x00", false),
+            (b"\x2a\x02\x10\x01", false),
+            (b"\x2a\x02\x08\x01", true),
+            (b"\x2a\x02\x08\x63", true),
+            (b"\x2a\x02\x08\x64", false),
+            // The last one counts, and is not merged with those before.
+            (b"\x2a\x02\x08\x01\x2a\x02\x08\x65", false),
+            (b"\x2a\x02\x08\x01\x2a\x02\x10\x01", false),
+        ] {
+            let code = read(timeout).0.check_timeout(ctx).err().map(|e| e.code);
+            assert_eq!(code, is_late.then_some(TX_TIMEOUT), "{timeout:?}");
+        }
+        let (fields, tx) = read(b"\x20\x01");
+        assert_eq!(fields.check_order(&tx).unwrap_err().code, NOT_SUPPORTED);
+        assert!(crate::UNSUPPORTED.take().is_none());
+        // Its signature is for JSON, where this field is not implemented.
+        let (fields, tx) = read(b"\x2a\x02\x08\x65");
+        fields.check_order(&tx).unwrap_err();
+        assert!(crate::UNSUPPORTED.take().is_some());
     }
 
     /// Go does this before the ante handler, so that it costs nothing.

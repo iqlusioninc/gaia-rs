@@ -1,14 +1,24 @@
 //! Messages of the Cosmos SDK that differ from Celestia's in small ways.
 
+use celestia_proto::Any;
 use celestia_proto::cosmos::gov::v1::{MsgExecLegacyContent, MsgExecLegacyContentResponse};
 use celestia_proto::cosmos::gov::v1beta1::{
     MsgSubmitProposal, MsgSubmitProposalResponse, TextProposal,
 };
 use prost::Name;
-use sdk::{Context, Result};
+use sdk::{Context, Result, SdkError};
 
 use crate::router::Router;
 use crate::unsupported;
+
+/// The routes of the old proposals that the shared crates do not know, by the
+/// start of their types.
+const OTHER_ROUTES: [(&str, &str); 4] = [
+    ("/cosmos.distribution.", "distribution"),
+    ("/cosmwasm.wasm.v1.", "wasm"),
+    ("/ibc.core.client.v1.", "client"),
+    (REMOVED, "provider"),
+];
 
 /// `ExecLegacyContent`. Gaia's only route for old kinds of proposals is that of
 /// texts, which do nothing.
@@ -17,12 +27,25 @@ pub(crate) fn exec_legacy_content(
     msg: &MsgExecLegacyContent,
 ) -> Result<MsgExecLegacyContentResponse> {
     let result = x_gov::msgs::exec_legacy_content(ctx, msg);
-    let is_text = |content: &celestia_proto::Any| content.type_url == TextProposal::type_url();
+    let is_text = |content: &Any| content.type_url == TextProposal::type_url();
     if msg.content.as_ref().is_some_and(is_text)
         && let Err(error) = &result
         && *error == x_gov::errors::no_proposal_handler_exists().wrap("gov")
     {
         return Ok(MsgExecLegacyContentResponse {});
+    }
+    let unrouted = [
+        x_gov::errors::invalid_proposal_content().code,
+        x_gov::errors::no_proposal_handler_exists().code,
+    ];
+    if let Some(content) = &msg.content
+        && let Err(error) = &result
+        && unrouted.contains(&error.code)
+    {
+        let mut routes = OTHER_ROUTES.iter();
+        if let Some((_, route)) = routes.find(|(kind, _)| content.type_url.starts_with(kind)) {
+            return Err(x_gov::errors::no_proposal_handler_exists().wrap(route));
+        }
     }
     result
 }
@@ -34,13 +57,30 @@ pub(crate) fn submit_legacy_proposal(
     msg: &MsgSubmitProposal,
 ) -> Result<MsgSubmitProposalResponse> {
     let kind = msg.content.as_ref().map_or("", |content| &content.type_url);
-    if ["/interchain_security.", "/ibc."]
-        .iter()
-        .any(|package| kind.starts_with(package))
-    {
+    if kind.starts_with("/ibc.") || kind.starts_with(REMOVED) {
+        // They are not registered as kinds of proposals.
+        let name = kind.rsplit('.').next().unwrap_or_default();
+        let name = match name.trim_end_matches("Proposal") {
+            "Upgrade" => "IBCUpgrade",
+            other => other,
+        };
+        return Err(x_gov::errors::invalid_proposal_type().wrap(name));
+    }
+    if kind.starts_with("/cosmwasm.") {
         return Err(unsupported(&format!("a proposal of the type {kind}")));
     }
     x_gov::msgs::legacy_submit_proposal(ctx, router, msg)
+}
+
+/// The package of messages and proposals of the interchain security that Gaia
+/// had until v29. It still decodes them, but refuses to run them.
+pub(crate) const REMOVED: &str = "/interchain_security.ccv.provider.v1.";
+
+/// Their `ValidateBasic`.
+pub(crate) fn validate_removed(msg: &Any) -> Option<Result<()>> {
+    let log = "legacy ICS message: cannot submit new transaction with removed ICS provider message type: unauthorized";
+    let error = || SdkError::new("gaia", 2, log.to_owned());
+    msg.type_url.starts_with(REMOVED).then(|| Err(error()))
 }
 
 #[cfg(test)]

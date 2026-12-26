@@ -237,29 +237,67 @@ fn from_abi(value: &[u8]) -> core::result::Result<Option<Fields>, String> {
     Ok(Some([denom, amount, sender, receiver, memo]))
 }
 
+/// `MarshalPacketData`.
+pub(super) fn encode(data: &PacketData, encoding: &str) -> Result<Vec<u8>> {
+    match encoding {
+        JSON => Ok(send::data_json(data)),
+        PROTOBUF => Ok(to_protobuf(data)),
+        ABI => to_abi(data),
+        _ => Err(invalid_type(format!(
+            "invalid encoding provided, must be either empty or one of \
+             [\"{JSON}\", \"{PROTOBUF}\"], got {encoding}"
+        ))),
+    }
+}
+
+fn to_protobuf(data: &PacketData) -> Vec<u8> {
+    let mut bytes = vec![];
+    let fields = [
+        &data.denom,
+        &data.amount,
+        &data.sender,
+        &data.receiver,
+        &data.memo,
+    ];
+    for (field, number) in fields.into_iter().zip(1..) {
+        if !field.is_empty() {
+            let field = gostr::to_go_bytes(field).into_owned();
+            prost::encoding::bytes::encode(number, &field, &mut bytes);
+        }
+    }
+    bytes
+}
+
+fn to_abi(data: &PacketData) -> Result<Vec<u8>> {
+    let amount: Uint256 = data.amount.parse().map_err(|_| {
+        let log = format!(
+            "failed to parse amount: {}: encoding abi failed",
+            data.amount
+        );
+        SdkError::new("transfer", 14, log)
+    })?;
+    let word = |n: usize| {
+        let mut word = [0; 32];
+        word[24..].copy_from_slice(&(n as u64).to_be_bytes());
+        word
+    };
+    let mut offsets = vec![];
+    let mut tail = vec![];
+    for text in [&data.denom, &data.sender, &data.receiver, &data.memo] {
+        let text = gostr::to_go_bytes(text);
+        offsets.push(word(5 * 32 + tail.len()));
+        tail.extend(word(text.len()));
+        tail.extend_from_slice(&text);
+        tail.resize(tail.len().next_multiple_of(32), 0);
+    }
+    offsets.insert(3, amount.to_be_bytes());
+    Ok([word(32).to_vec(), offsets.concat(), tail].concat())
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "tests fail by panicking")]
 mod tests {
     use super::*;
-
-    /// The data of ibc-go's `TestDecodeABIFungibleTokenPacketData`, shortened.
-    fn abi(texts: [&str; 4], amount: u8) -> Vec<u8> {
-        let word = |n: usize| {
-            let mut word = [0; 32];
-            word[24..].copy_from_slice(&(n as u64).to_be_bytes());
-            word
-        };
-        let mut offsets = vec![];
-        let mut tail = vec![];
-        for text in texts {
-            offsets.push(word(160 + tail.len()));
-            tail.extend(word(text.len()));
-            tail.extend(text.as_bytes());
-            tail.resize(tail.len().next_multiple_of(32), 0);
-        }
-        offsets.insert(3, word(amount.into()));
-        [word(32).to_vec(), offsets.concat(), tail].concat()
-    }
 
     #[test]
     fn all_encodings_have_the_same_data() {
@@ -272,7 +310,9 @@ mod tests {
         };
         let json = br#"{"denom":"uatom","AMOUNT":"42","\u017fender":"alice","receiver":"bob"}"#;
         let protobuf = b"\x0a\x05uatom\x12\x0242\x1a\x05alice\x22\x03bob";
-        let abi = abi(["uatom", "alice", "bob", ""], 42);
+        let abi = to_abi(&expected).unwrap();
+        assert_eq!(encode(&expected, PROTOBUF).unwrap(), protobuf);
+        encode(&expected, "").unwrap_err();
         for (value, encoding) in [(&json[..], JSON), (protobuf, PROTOBUF), (&abi, ABI)] {
             let (data, amount) = decode(value, VERSION, encoding).unwrap();
             assert_eq!(data, expected, "{encoding}");
@@ -282,7 +322,14 @@ mod tests {
 
     #[test]
     fn cut_data_is_an_error() {
-        let abi = abi(["uatom", "alice", "bob", "memo"], 42);
+        let abi = to_abi(&PacketData {
+            denom: "uatom".into(),
+            amount: "42".into(),
+            sender: "alice".into(),
+            receiver: "bob".into(),
+            memo: "memo".into(),
+        });
+        let abi = abi.unwrap();
         for length in 0..abi.len() - 28 {
             assert!(from_abi(&abi[..length]).is_err(), "{length}");
         }

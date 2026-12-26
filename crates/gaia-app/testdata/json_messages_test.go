@@ -85,7 +85,7 @@ func (m *jsonMaker) any(field string, depth int) string {
 	if m.isOdd() {
 		members[0] = pick(m, `"@type":null`, `"@type":1`, `"type":"x"`, `"@type":"/x",`+members[0], members[0]+`,"value":"eA=="`)
 	}
-	members = append(members, m.fields(m.types.URLs[url], depth)...)
+	members = append(members, m.fields(strings.TrimPrefix(url, "/"), depth)...)
 	return m.object(members)
 }
 
@@ -312,10 +312,10 @@ func TestJSONMessages(t *testing.T) {
 	// Each type alone, as it should be and with the null that makes Go panic
 	for _, url := range m.urls {
 		for range 3 {
-			fields := append([]string{`"@type":` + quote(url)}, m.fields(m.types.URLs[url], 3)...)
+			fields := append([]string{`"@type":` + quote(url)}, m.fields(strings.TrimPrefix(url, "/"), 3)...)
 			add(`{"messages":[` + m.object(fields) + `]}`)
 		}
-		for _, field := range m.types.Messages[m.types.URLs[url]] {
+		for _, field := range m.types.Messages[strings.TrimPrefix(url, "/")] {
 			for _, value := range []string{"null", "[null]", "5"} {
 				add(fmt.Sprintf(`{"messages":[{"@type":%q,%q:%s}]}`, url, field.Name, value))
 			}

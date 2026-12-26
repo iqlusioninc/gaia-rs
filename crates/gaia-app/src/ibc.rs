@@ -12,7 +12,7 @@ mod validate;
 
 pub(crate) use recover::{MsgRecoverClient, recover_client};
 pub(crate) use upgrade::{MsgUpgradeClient, check_later, read_as, upgrade_client};
-pub(crate) use validate::{as_in_v10, client_identifier, validate_basic};
+pub(crate) use validate::{as_in_v10, client_identifier, connection_counterparty, validate_basic};
 
 use celestia_core_proto::abci::Event;
 use celestia_proto::Any;

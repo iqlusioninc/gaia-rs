@@ -1,0 +1,176 @@
+//! Compares how transactions are decoded and validated with Gaia v29.2.1.
+#![allow(clippy::unwrap_used, reason = "tests fail by panicking")]
+
+use std::collections::BTreeMap;
+
+use celestia_proto::wire_table::{self, FieldInfo};
+use cosmwasm_std::Binary;
+use serde::Deserialize;
+
+use crate::router;
+
+#[derive(Deserialize)]
+struct Case {
+    tx: Binary,
+    messages: Option<Vec<Expected>>,
+    #[serde(default)]
+    error: String,
+    #[serde(default)]
+    invalid: String,
+}
+
+#[derive(Deserialize)]
+struct Expected {
+    url: String,
+    value: Binary,
+}
+
+#[test]
+fn decodes_transactions_as_gaia_does() {
+    crate::configure_shared_crates().unwrap();
+    sdk::version::set_app_version(crate::SHARED_MODULE_RULES);
+    let fixtures = include_str!("../testdata/transactions.json");
+    let cases: Vec<Case> = serde_json::from_str(fixtures).unwrap();
+    let mut differences = vec![];
+    for case in &cases {
+        let expected = match &case.messages {
+            Some(all) => Ok(all
+                .iter()
+                .map(|message| (message.url.clone(), message.value.to_vec()))
+                .collect::<Vec<_>>()),
+            None => Err(case.error.clone()),
+        };
+        let result = txdecode::default_tx_decode(&case.tx);
+        let log = result.as_ref().err().map(|e| e.log.clone());
+        let result = result
+            .map(|tx| {
+                let messages = tx.gogo_msgs().iter().map(txdecode::gogo_marshaled_wire);
+                messages.map(|any| (any.type_url, any.value)).collect()
+            })
+            .map_err(|error| format!("{} {}", error.codespace, error.code));
+        if result != expected {
+            let tx = hex::encode(&case.tx);
+            differences.push(format!(
+                "{tx}\n   {result:?} ({log:?})\n   instead of {expected:?}"
+            ));
+        }
+    }
+    report(differences, cases.len());
+}
+
+#[test]
+fn validates_messages_as_gaia_does() {
+    crate::configure_shared_crates().unwrap();
+    sdk::version::set_app_version(crate::SHARED_MODULE_RULES);
+    let fixtures = include_str!("../testdata/transactions.json");
+    let cases: Vec<Case> = serde_json::from_str(fixtures).unwrap();
+    let mut differences = vec![];
+    for case in &cases {
+        let Ok(tx) = txdecode::default_tx_decode(&case.tx) else {
+            continue;
+        };
+        let messages: Vec<_> = tx.gogo_msgs().iter().map(router::as_held_by_go).collect();
+        let checked = messages.iter().try_for_each(router::validate);
+        let result = match &checked {
+            Ok(()) => {
+                let mut urls = messages.iter().map(|message| &message.type_url);
+                let has_all = urls.all(|url| router::has_handler(url));
+                let missing = if has_all { "" } else { "no handler" };
+                missing.to_owned()
+            }
+            Err(error) if error.is_panic() => "panic".to_owned(),
+            Err(error) => format!("{} {}", error.codespace, error.code),
+        };
+        if let Some(what) = crate::UNSUPPORTED.take() {
+            differences.push(format!("stops at {what}: {}", messages[0].type_url));
+        } else if result != case.invalid {
+            let urls: Vec<_> = messages.iter().map(|m| &m.type_url).collect();
+            let log = checked.err().map(|error| error.log);
+            differences.push(format!(
+                "{urls:?}: {result:?} ({log:?}) instead of {:?}: {}",
+                case.invalid,
+                hex::encode(&messages[0].value)
+            ));
+        }
+    }
+    report(differences, cases.len());
+}
+
+/// The numbers and types of all fields are Gaia's.
+#[test]
+fn has_gaias_fields() {
+    crate::configure_shared_crates().unwrap();
+    let fixtures = include_str!("../testdata/json_types.json");
+    let types: serde_json::Value = serde_json::from_str(fixtures).unwrap();
+    let messages = types["messages"].as_object().unwrap();
+    let mut differences = vec![];
+    for (name, fields) in messages {
+        let Some(info) = wire_table::message(name) else {
+            differences.push(format!("{name} is missing"));
+            continue;
+        };
+        let mut expected = BTreeMap::new();
+        for field in fields.as_array().unwrap() {
+            // Those of a `oneof`, or the field itself.
+            let members = field["members"].as_array();
+            for member in members.map_or(core::slice::from_ref(field), Vec::as_slice) {
+                let number = member["number"].as_u64().unwrap();
+                expected.insert(number, member["shape"].as_str().unwrap());
+            }
+        }
+        for field in info.fields {
+            let shape = expected.remove(&u64::from(field.number));
+            if !shape.is_some_and(|shape| has_shape(field, shape)) {
+                differences.push(format!("{name}: {field:?} instead of {shape:?}"));
+            }
+        }
+        for (number, shape) in expected {
+            differences.push(format!("{name}: no field {number}, {shape}"));
+        }
+    }
+    report(differences, messages.len());
+}
+
+/// Whether a field has a Go type as `json_types_test.go` writes it.
+fn has_shape(field: &FieldInfo, shape: &str) -> bool {
+    let is_list = shape.starts_with("[ ");
+    let element = shape.trim_start_matches("[ ");
+    let is_pointer = element.starts_with("* ");
+    let kind = element.trim_start_matches("* ");
+    let numbers: &[u8] = match kind {
+        "bool" => &[8],
+        "uint64" => &[4],
+        "int64" => &[3],
+        "uint32" => &[13],
+        "int32" | "AccessType" => &[5, 14],
+        "string" => &[9],
+        "bytes" => &[12],
+        "Any" | "Time" | "Duration" => &[11],
+        _ if kind.starts_with("M:") => &[11],
+        // Enumerations and types with methods of their own.
+        _ => return field.repeated == is_list,
+    };
+    let is_message = kind.strip_prefix("M:");
+    // Go has no pointer to an element of a list, or in a `oneof`.
+    let may_be_null =
+        numbers != [11] || is_list || field.oneof >= 0 || field.nullable == is_pointer;
+    field.repeated == is_list
+        && numbers.contains(&field.ty)
+        && is_message.is_none_or(|name| name == field.type_name)
+        && field.std_time == (kind == "Time")
+        && field.std_duration == (kind == "Duration")
+        && may_be_null
+}
+
+fn report(mut differences: Vec<String>, cases: usize) {
+    let count = differences.len();
+    differences.sort_by_key(String::len);
+    if std::env::var_os("ALL").is_none() {
+        differences.truncate(40);
+    }
+    assert!(
+        count == 0,
+        "{count} of {cases}:\n{}",
+        differences.join("\n")
+    );
+}

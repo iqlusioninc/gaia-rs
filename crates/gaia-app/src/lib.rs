@@ -30,6 +30,8 @@ mod slashing;
 mod tokenfactory;
 mod transfer;
 mod tx;
+#[cfg(test)]
+mod tx_tests;
 mod upgrade;
 mod vesting;
 mod wasm;
@@ -251,36 +253,16 @@ fn with_mode(mut events: Vec<Event>, mode: &str) -> Vec<Event> {
 /// The messages that Celestia does not have.
 static MESSAGES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/messages.bin"));
 
-/// Those that Celestia has but does not register, each with one that it does.
-static KNOWN_TYPES: &[(&str, &str)] = &[
-    (
-        "/ibc.lightclients.wasm.v1.ClientState",
-        "/ibc.lightclients.tendermint.v1.ClientState",
-    ),
-    (
-        "/ibc.lightclients.wasm.v1.ConsensusState",
-        "/ibc.lightclients.tendermint.v1.ConsensusState",
-    ),
-    (
-        "/ibc.lightclients.wasm.v1.ClientMessage",
-        "/ibc.lightclients.tendermint.v1.Header",
-    ),
-    (
-        "/cosmos.mint.v1beta1.MsgUpdateParams",
-        "/cosmos.bank.v1beta1.MsgUpdateParams",
-    ),
-    (
-        "/ibc.lightclients.wasm.v1.MsgMigrateContract",
-        "/cosmos.bank.v1beta1.MsgUpdateParams",
-    ),
-    (
-        "/ibc.lightclients.wasm.v1.MsgRemoveChecksum",
-        "/cosmos.bank.v1beta1.MsgUpdateParams",
-    ),
-    (
-        "/ibc.lightclients.wasm.v1.MsgStoreCode",
-        "/cosmos.bank.v1beta1.MsgUpdateParams",
-    ),
+/// Celestia's messages in which Gaia has other fields.
+const REPLACED: &[&str] = &[
+    "cosmos.tx.v1beta1.TxBody",
+    "cosmos.vesting.v1beta1.MsgCreateVestingAccount",
+    "ibc.applications.transfer.v1.MsgTransfer",
+    "ibc.core.channel.v1.Channel",
+    "ibc.core.channel.v1.MsgChannelCloseConfirm",
+    "ibc.core.channel.v1.MsgTimeoutOnClose",
+    "ibc.core.client.v1.MsgCreateClientResponse",
+    "tendermint.crypto.PublicKey",
 ];
 
 /// `MaxMetadataLen` of x/gov, which Gaia sets in `NewAppKeeper`.
@@ -289,8 +271,8 @@ const MAX_METADATA_LEN: usize = 10_200;
 /// The shared crates use Celestia's messages and address prefixes unless told
 /// otherwise.
 fn configure_shared_crates() -> Result<()> {
-    celestia_proto::extension::register(MESSAGES).map_err(errors::logic)?;
-    celestia_proto::extension::register_known(KNOWN_TYPES).map_err(errors::logic)?;
+    celestia_proto::extension::register_with(MESSAGES, REPLACED).map_err(errors::logic)?;
+    celestia_proto::extension::replace_registry(interchain::registry()).map_err(errors::logic)?;
     sdk::address::set_prefixes(sdk::address::Prefixes {
         acc: "cosmos",
         valoper: "cosmosvaloper",

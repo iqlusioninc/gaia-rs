@@ -1,6 +1,5 @@
 //! cosmos-sdk v0.53.9 `x/auth/vesting`: creates accounts whose tokens are
-//! released over time. Celestia only has one of the three messages, and its
-//! has another field.
+//! released over time. Celestia only has one of the three messages.
 
 use celestia_proto::cosmos::auth::v1beta1::BaseAccount;
 use celestia_proto::cosmos::base::v1beta1::Coin as RawCoin;
@@ -17,17 +16,6 @@ use sdk::error::sdk as errors;
 use sdk::{Context, Result};
 use x_auth::Account;
 use x_bank::msgs::is_send_enabled_coins;
-
-use crate::unsupported;
-
-/// Go refuses a transaction with a field that it does not know.
-pub(crate) fn validate(msg: &MsgCreateVestingAccount) -> Result<()> {
-    if msg.start_time == 0 {
-        Ok(())
-    } else {
-        Err(unsupported("a new vesting account with a start time"))
-    }
-}
 
 fn address(address: &str, which: &str) -> Result<Vec<u8>> {
     acc_codec_to_bytes(address)

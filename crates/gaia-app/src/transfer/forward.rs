@@ -119,7 +119,7 @@ fn send_on(
 ) -> Result<()> {
     let timeout = original.timeout.cast_signed();
     let msg = forward_msg_transfer(ctx, metadata, token, sender, timeout)?;
-    let sent = send::transfer_forwarded(ctx, router, &msg).map_err(|error| {
+    let sent = send::transfer_forwarded(ctx, router, &msg.into()).map_err(|error| {
         if error.is_panic() {
             return error;
         }

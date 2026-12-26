@@ -5,11 +5,11 @@ use celestia_proto::Any;
 use celestia_proto::ibc::core::client::v1::{
     MsgRecoverClient, MsgSubmitMisbehaviour, MsgUpdateClient,
 };
-use celestia_proto::ibc::core::connection::v1::{MsgConnectionOpenInit, MsgConnectionOpenTry};
+use celestia_proto::ibc::core::connection::v1::Counterparty;
 use celestia_proto::ibc::lightclients::tendermint::v1::Misbehaviour;
 use prost::{Message, Name};
 use sdk::{Result, SdkError};
-use x_ibc::host;
+use x_ibc::{connection, host};
 
 use super::MsgUpgradeClient;
 use crate::router::decode;
@@ -22,6 +22,12 @@ pub(crate) fn client_identifier(id: &str) -> Result<()> {
     let id = &mut id.to_owned();
     pad(id);
     host::client_identifier_validator(id).map_err(as_in_v10)
+}
+
+/// A connection's `Counterparty.ValidateBasic`.
+pub(crate) fn connection_counterparty(mut counterparty: Counterparty) -> Result<()> {
+    pad(&mut counterparty.client_id);
+    connection::validate_counterparty(&counterparty).map_err(as_in_v10)
 }
 
 fn pad(id: &mut String) {
@@ -73,20 +79,6 @@ fn padded(msg: &Any) -> Result<Option<Any>> {
     } else if *url == MsgUpgradeClient::type_url() {
         let mut msg: MsgUpgradeClient = decode(msg)?;
         pad(&mut msg.client_id);
-        Any::pack(&msg)
-    } else if *url == MsgConnectionOpenInit::type_url() {
-        let mut msg: MsgConnectionOpenInit = decode(msg)?;
-        pad(&mut msg.client_id);
-        if let Some(counterparty) = &mut msg.counterparty {
-            pad(&mut counterparty.client_id);
-        }
-        Any::pack(&msg)
-    } else if *url == MsgConnectionOpenTry::type_url() {
-        let mut msg: MsgConnectionOpenTry = decode(msg)?;
-        pad(&mut msg.client_id);
-        if let Some(counterparty) = &mut msg.counterparty {
-            pad(&mut counterparty.client_id);
-        }
         Any::pack(&msg)
     } else {
         return Ok(None);

@@ -98,6 +98,12 @@ long range of blocks. This decides whether the later stages are worth doing.
    replayed has any.
    And with messages in JSON for this chain's interchain accounts. No channel on
    mainnet used JSON at height 34394000.
+   And with the names, fields and interfaces of all 330 types that Gaia
+   registers.
+   And with 3,073 transactions, of every type and also changed at random: whether
+   they can be read, what their messages are then, and `ValidateBasic`.
+   And with messages inside others that Celestia does not know, among them those of
+   the removed interchain security module and old kinds of proposals.
    Most messages that succeed there are also tried with less gas than they take.
    The other listed messages are not checked against mainnet's app hashes yet.
    Nor are x/wasm's messages other than those above, the other messages that
@@ -115,9 +121,10 @@ long range of blocks. This decides whether the later stages are worth doing.
    - Transactions while the fee market is off.
    - Storing packed code that is corrupt, for which Go's error has where, or that
      has exactly the maximum size.
-   - Some messages inside others: those of the removed interchain security module,
-     old proposals about contracts, what only contracts send, and handshakes of
-     connections with something else as the client's state.
+   - Old kinds of proposals about contracts, if they are submitted as such. Go
+     refuses them after it validated them.
+   - Transactions that time out at a given time, unless all of their signatures
+     are for the bytes of the transaction.
 
 | Modules | Starting point |
 |---|---|
@@ -155,8 +162,9 @@ these are upstream:
   programs register messages of another chain.
 - [celestia-rs#1156](https://github.com/celestiaorg/celestia-rs/pull/1156) reads
   bank balances stored before cosmos-sdk v0.46.
-- `celestia_proto::extension::register_known`, not proposed upstream yet, registers
-  types that Celestia only has the messages of. Neither are the changes that let
+- `celestia_proto::extension::replace_registry`, not proposed upstream yet, gives
+  the shared crates another chain's types and their interfaces instead of
+  Celestia's. Neither are the changes that let
   registered messages be extension options of transactions and authorizations, and that encode
   messages inside others again, as cosmos-sdk v0.53 does. Nor is
   `x_auth::set_module_accounts`, which makes the module accounts a setting, nor

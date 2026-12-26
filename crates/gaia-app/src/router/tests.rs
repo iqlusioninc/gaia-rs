@@ -62,3 +62,9 @@ fn an_amount_that_is_not_there_is_zero() {
         assert_eq!(router.validate_basic(&transfer).unwrap_err().code, 6);
     });
 }
+
+#[test]
+fn runs_messages_with_gaias_types_inside() {
+    let fixtures = include_str!("../../testdata/nested_types.json");
+    crate::go_cases::repeat(fixtures, 1_700_000_000);
+}

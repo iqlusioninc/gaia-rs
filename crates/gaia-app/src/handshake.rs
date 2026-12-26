@@ -29,14 +29,14 @@ use sdk::event::event;
 use sdk::{Context, Result, SdkError};
 use x_ibc::client::{ClientState, Status};
 use x_ibc::errors::{
-    channel as channel_errors, client as client_errors, connection as connection_errors,
-    ibc as ibc_errors, port as port_errors,
+    channel as channel_errors, client as client_errors, commitment as commitment_errors,
+    connection as connection_errors, ibc as ibc_errors, port as port_errors,
 };
 use x_ibc::lightclients::tendermint as tm;
 use x_ibc::{channel, client, connection, height, host};
 
 use crate::ibc::{self, Claim, counterparty_connection, verify_after, verify_channel};
-use crate::router::{Router, decode};
+use crate::router::Router;
 use crate::wasm::Contracts;
 use crate::wasm::light_client::{self, WasmClient};
 use crate::{interchain, transfer, unsupported};
@@ -57,52 +57,95 @@ impl Name for MsgCreateClientResponse {
     const NAME: &'static str = "MsgCreateClientResponse";
 }
 
-/// Stops at what v10 decodes or validates in another way than the shared v8.
-pub(crate) fn check_supported(msg: &Any) -> Result<()> {
-    let has_upgrades = if msg.type_url == MsgChannelOpenInit::type_url() {
-        is_upgraded(decode::<MsgChannelOpenInit>(msg)?.channel)
-    } else if msg.type_url == MsgChannelOpenTry::type_url() {
-        is_upgraded(decode::<MsgChannelOpenTry>(msg)?.channel)
-    } else if msg.type_url == MsgChannelCloseConfirm::type_url() {
-        decode::<MsgChannelCloseConfirm>(msg)?.counterparty_upgrade_sequence != 0
-    } else if msg.type_url == ibc::MsgTimeoutOnClose::type_url() {
-        decode::<ibc::MsgTimeoutOnClose>(msg)?.counterparty_upgrade_sequence != 0
-    } else {
-        false
-    };
-    if has_upgrades {
-        // v10 does not have these fields.
-        return Err(unsupported("a message with a channel's upgrade sequence"));
+/// `ValidateVersion`.
+fn validate_version(version: Option<&Version>) -> Result<()> {
+    if let Some(version) = version
+        && !version.identifier.trim().is_empty()
+        && version.features.len() > MAX_VERSIONS
+    {
+        return Err(connection_errors::invalid_version(format!(
+            "features length must not exceed {MAX_VERSIONS} items"
+        )));
     }
-    Ok(())
+    connection::validate_version(version)
 }
 
-fn is_upgraded(channel: Option<Channel>) -> bool {
-    channel.is_some_and(|channel| channel.upgrade_sequence != 0)
+fn validate_signer(signer: &str) -> Result<()> {
+    sdk::address::acc_from_bech32_go_v(signer)
+        .map(|_| ())
+        .map_err(|e| {
+            ibc_errors::invalid_address(format!("string could not be parsed as address: {e}"))
+        })
 }
 
-/// The part of `ValidateBasic` that v8 does not have.
-pub(crate) fn check_limits(msg: &Any) -> Result<()> {
-    let versions = if msg.type_url == MsgConnectionOpenInit::type_url() {
-        Vec::from_iter(decode::<MsgConnectionOpenInit>(msg)?.version)
-    } else if msg.type_url == MsgConnectionOpenAck::type_url() {
-        Vec::from_iter(decode::<MsgConnectionOpenAck>(msg)?.version)
-    } else if msg.type_url == MsgConnectionOpenTry::type_url() {
-        decode::<MsgConnectionOpenTry>(msg)?.counterparty_versions
-    } else {
-        return Ok(());
-    };
+fn validate_client_id(id: &str) -> Result<()> {
+    if id == client::LOCALHOST_CLIENT_ID {
+        let log = "localhost connection handshakes are disallowed";
+        return Err(client_errors::invalid_client_type(log));
+    }
+    ibc::client_identifier(id).map_err(|e| e.wrap("invalid client ID"))
+}
+
+fn validate_counterparty_connection(id: &str) -> Result<()> {
+    host::connection_identifier_validator(id)
+        .map_err(|e| e.wrap("invalid counterparty connection ID"))
+}
+
+/// `MsgConnectionOpenInit.ValidateBasic`.
+pub(crate) fn validate_open_init(msg: &MsgConnectionOpenInit) -> Result<()> {
+    validate_client_id(&msg.client_id)?;
+    let counterparty = msg.counterparty.clone().unwrap_or_default();
+    if !counterparty.connection_id.is_empty() {
+        let log = "counterparty connection identifier must be empty";
+        return Err(connection_errors::invalid_counterparty(log));
+    }
+    if msg.version.is_some() {
+        validate_version(msg.version.as_ref())
+            .map_err(|e| e.wrap("basic validation of the provided version failed"))?;
+    }
+    validate_signer(&msg.signer)?;
+    ibc::connection_counterparty(counterparty)
+}
+
+/// `MsgConnectionOpenTry.ValidateBasic`. Unlike v8's, it ignores the deprecated
+/// `previous_connection_id`.
+pub(crate) fn validate_open_try(msg: &MsgConnectionOpenTry) -> Result<()> {
+    validate_client_id(&msg.client_id)?;
+    let counterparty = msg.counterparty.clone().unwrap_or_default();
+    validate_counterparty_connection(&counterparty.connection_id)?;
+    let versions = &msg.counterparty_versions;
+    if versions.is_empty() {
+        return Err(ibc_errors::invalid_version("empty counterparty versions"));
+    }
     if versions.len() > MAX_VERSIONS {
         return Err(ibc_errors::invalid_version(format!(
             "counterparty versions must not exceed {MAX_VERSIONS} items"
         )));
     }
-    if versions.iter().any(|v| v.features.len() > MAX_VERSIONS) {
-        return Err(connection_errors::invalid_version(format!(
-            "features length must not exceed {MAX_VERSIONS} items"
-        )));
+    for (i, version) in versions.iter().enumerate() {
+        validate_version(Some(version))
+            .map_err(|e| e.wrap(format!("basic validation failed on version with index {i}")))?;
     }
-    Ok(())
+    if msg.proof_init.is_empty() {
+        let log = "cannot submit an empty proof init";
+        return Err(commitment_errors::invalid_proof(log));
+    }
+    validate_signer(&msg.signer)?;
+    ibc::connection_counterparty(counterparty)
+}
+
+/// `MsgConnectionOpenAck.ValidateBasic`.
+pub(crate) fn validate_open_ack(msg: &MsgConnectionOpenAck) -> Result<()> {
+    if !connection::is_valid_connection_id(&msg.connection_id) {
+        return Err(connection_errors::invalid_connection_identifier(""));
+    }
+    validate_counterparty_connection(&msg.counterparty_connection_id)?;
+    validate_version(msg.version.as_ref())?;
+    if msg.proof_try.is_empty() {
+        let log = "cannot submit an empty proof try";
+        return Err(commitment_errors::invalid_proof(log));
+    }
+    validate_signer(&msg.signer)
 }
 
 /// The type of a client that has this state, as `UnpackClientState` and

@@ -235,8 +235,7 @@ pub(crate) fn has_handler(type_url: &str) -> bool {
     is_routed(type_url) || wasm::is_wasm_message(type_url)
 }
 
-/// `ValidateBasic` of IBC v2's messages and those that only governance may send,
-/// and a check for a message that Go does not know in full.
+/// `ValidateBasic` of IBC v2's messages and those that only governance may send.
 fn validate_others(msg: &Any) -> Option<Result<()>> {
     macro_rules! checks {
         ($($message:ty => $check:expr,)*) => {
@@ -257,7 +256,11 @@ fn validate_others(msg: &Any) -> Option<Result<()>> {
         feemarket::MsgParams => |msg: &feemarket::MsgParams| {
             sdk::address::acc_from_bech32(&msg.authority).map(|_| ())
         },
+        gov::v1::MsgExecLegacyContent => x_gov::msgs::validate_basic_exec_legacy_content,
         handshake::MsgCreateClient => handshake::validate_create,
+        handshake::MsgConnectionOpenInit => handshake::validate_open_init,
+        handshake::MsgConnectionOpenTry => handshake::validate_open_try,
+        handshake::MsgConnectionOpenAck => handshake::validate_open_ack,
         ibc_v2::MsgSendPacket => ibc_v2::validate_send,
         ibc_v2::MsgRecvPacket => ibc_v2::validate_receive,
         ibc_v2::MsgAcknowledgement => ibc_v2::validate_acknowledgement,
@@ -274,7 +277,6 @@ fn validate_others(msg: &Any) -> Option<Result<()>> {
         ratelimit::MsgUpdateRateLimit => ratelimit::validate_update,
         ratelimit::MsgRemoveRateLimit => ratelimit::validate_remove,
         ratelimit::MsgResetRateLimit => ratelimit::validate_reset,
-        vesting::v1beta1::MsgCreateVestingAccount => crate::vesting::validate,
     }
     None
 }
@@ -321,21 +323,18 @@ mod edited_validators {
 /// like Go. Since v0.53 that encodes it again, which has a side effect: numbers
 /// of the type `Int` that the message does not have become zero. Those of the
 /// type `LegacyDec` do not.
-fn as_held_by_go(msg: &Any) -> Any {
-    // The first one fails for messages with types inside that Celestia does
-    // not have, such as x/wasm's authorizations.
-    let compatible =
-        txdecode::prost_compatible_repacked(msg).or_else(|| txdecode::prost_compatible(msg));
+pub(crate) fn as_held_by_go(msg: &Any) -> Any {
+    let compatible = txdecode::prost_compatible_repacked(msg);
     txdecode::gogo_marshaled(compatible.as_ref().unwrap_or(msg))
 }
 
 /// `ValidateBasic`.
-fn validate(msg: &Any) -> Result<()> {
-    if let Some(checked) = wasm::validate(msg) {
+pub(crate) fn validate(msg: &Any) -> Result<()> {
+    let checked = wasm::validate(msg).or_else(|| sdk_messages::validate_removed(msg));
+    if let Some(checked) = checked {
         return checked;
     }
     if msg.type_url == transfer::MsgTransfer::type_url() {
-        transfer::check_encoding(&msg.value)?;
         return transfer::validate_message(&decode(msg)?);
     }
     if msg.type_url == tokenfactory::MsgMint::type_url() {
@@ -377,9 +376,7 @@ fn validate(msg: &Any) -> Result<()> {
     if let Some(checked) = update {
         return checked;
     }
-    handshake::check_supported(msg)?;
-    ibc::validate_basic(msg)?;
-    handshake::check_limits(msg)
+    ibc::validate_basic(msg)
 }
 
 #[cfg(test)]

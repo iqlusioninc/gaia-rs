@@ -11,54 +11,12 @@ use x_ibc::router::Acknowledgement;
 use x_icahost::STORE_KEY;
 use x_icahost::host::{Registry, deserialize_cosmos_tx, generate_address, packet_data};
 
+use super::json::{is_message, is_registered};
 use super::*;
-use crate::router::{Router, has_handler};
+use crate::router::Router;
+use crate::sdk_messages::REMOVED;
 
 const COSMOS_TX: &str = "ibc.applications.interchain_accounts.v1.CosmosTx";
-
-/// Messages of contracts that Gaia can read, but has no handler for.
-const CONTRACT_MESSAGES: [&str; 2] = [
-    "/cosmwasm.wasm.v1.MsgIBCCloseChannel",
-    "/cosmwasm.wasm.v1.MsgIBCSend",
-];
-
-/// Messages and proposals of the interchain security that Gaia had until v29.
-/// It still knows their names, takes any bytes for them and then ignores these.
-const REMOVED: &str = "/interchain_security.ccv.provider.v1.";
-const REMOVED_MESSAGES: [&str; 14] = [
-    "MsgAssignConsumerKey",
-    "MsgChangeRewardDenoms",
-    "MsgConsumerAddition",
-    "MsgConsumerModification",
-    "MsgConsumerRemoval",
-    "MsgCreateConsumer",
-    "MsgOptIn",
-    "MsgOptOut",
-    "MsgRemoveConsumer",
-    "MsgSetConsumerCommissionRate",
-    "MsgSubmitConsumerDoubleVoting",
-    "MsgSubmitConsumerMisbehaviour",
-    "MsgUpdateConsumer",
-    "MsgUpdateParams",
-];
-
-const REMOVED_PROPOSALS: [&str; 5] = [
-    "ChangeRewardDenomsProposal",
-    "ConsumerAdditionProposal",
-    "ConsumerModificationProposal",
-    "ConsumerRemovalProposal",
-    "EquivocationProposal",
-];
-
-fn is_removed_proposal(name: &str) -> bool {
-    REMOVED_PROPOSALS.contains(&name)
-}
-
-fn is_removed(type_url: &str) -> bool {
-    type_url
-        .strip_prefix(REMOVED)
-        .is_some_and(|name| REMOVED_MESSAGES.contains(&name))
-}
 
 fn check_enabled(ctx: &mut Context<'_>) -> Result<()> {
     if !x_icahost::get_params(ctx)?.host_enabled {
@@ -264,23 +222,13 @@ fn read_message(message: Any) -> Result<Option<Any>> {
     if kind.is_empty() {
         return Ok(None);
     }
-    if is_removed(kind) {
+    if kind.starts_with(REMOVED) && is_message(kind) {
         let value = vec![];
         return Ok(Some(Any { value, ..message }));
     }
-    if kind.strip_prefix(REMOVED).is_some_and(is_removed_proposal) {
-        return Err(unreadable(&format!(
-            "no concrete type registered for type URL {kind} against interface *proto.Message"
-        )));
-    }
-    if CONTRACT_MESSAGES.contains(&kind) {
-        let name = kind.trim_start_matches('/');
-        txdecode::gogo_unmarshal(name, &message.value).map_err(|e| unreadable(&e))?;
-        return Ok(Some(message));
-    }
     let registry = Registry {
-        is_registered: has_handler,
-        is_msg: has_handler,
+        is_registered,
+        is_msg: is_message,
     };
     let alone = CosmosTx {
         messages: vec![message],
@@ -291,36 +239,9 @@ fn read_message(message: Any) -> Result<Option<Any>> {
             if error.is_panic() {
                 return error;
             }
-            if let Some(what) = known_to_gaia(&alone, &error.log) {
-                return unsupported(what);
-            }
             // ibc-go v10 has another code for this than v8.
             ibc_errors::invalid_type(error.log)
         })
-}
-
-/// What a message has that the shared crates refuse, but Gaia does not.
-fn known_to_gaia(message: &CosmosTx, log: &str) -> Option<&'static str> {
-    let is_unknown = |kind: &str| log.contains(&format!("type URL {kind}"));
-    if is_unknown(REMOVED) {
-        return Some("a message in another of a removed module");
-    }
-    if log.contains("against interface *v1beta1.Content") && is_unknown("/cosmwasm.wasm.v1.") {
-        return Some("an old kind of proposal about contracts");
-    }
-    if CONTRACT_MESSAGES.iter().any(|kind| is_unknown(kind)) {
-        return Some("a message in another that only contracts send");
-    }
-    // ibc-go v10 ignores the client's state in these.
-    let handshake = b"/ibc.core.connection.v1.MsgConnectionOpen";
-    let has_handshake = message.messages.iter().any(|message| {
-        let mut parts = message.value.windows(handshake.len());
-        message.type_url.as_bytes().starts_with(handshake) || parts.any(|part| part == handshake)
-    });
-    if has_handshake && log.contains("against interface *exported.ClientState") {
-        return Some("another type as the client's state of a connection");
-    }
-    None
 }
 
 fn unreadable(log: &str) -> SdkError {
@@ -417,12 +338,10 @@ fn signers(message: Option<&Any>) -> Result<Vec<Vec<u8>>> {
             let signers = signers.map_err(|e| plain(e.to_string()))?;
             x_ante::txview::signer_bytes(kind, signers)
         }
-        None if is_removed(kind) || CONTRACT_MESSAGES.contains(&kind.as_str()) => {
-            Err(plain(format!(
-                "no cosmos.msg.v1.signer option found for message {}; use DefineCustomGetSigners to specify a custom getter",
-                kind.trim_start_matches('/')
-            )))
-        }
-        None => Err(unsupported(&format!("the signers of {kind}"))),
+        // Such as those that only contracts send.
+        None => Err(plain(format!(
+            "no cosmos.msg.v1.signer option found for message {}; use DefineCustomGetSigners to specify a custom getter",
+            kind.trim_start_matches('/')
+        ))),
     }
 }

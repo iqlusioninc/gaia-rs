@@ -4,6 +4,8 @@ pub(crate) mod host;
 mod json;
 pub(crate) mod queries;
 
+pub(crate) use json::registry;
+
 pub(crate) use celestia_proto::ibc::applications::interchain_accounts::controller::v1::{
     MsgRegisterInterchainAccount, MsgRegisterInterchainAccountResponse, MsgSendTx,
     MsgSendTxResponse, MsgUpdateParams,

@@ -1,7 +1,10 @@
 //! Tokens sent to other chains, and refunded if they were not received.
 
-pub(crate) use celestia_proto::ibc::applications::transfer::v1::MsgTransfer;
+use celestia_proto::cosmos::base::v1beta1::Coin as RawCoin;
+use celestia_proto::ibc::applications::transfer;
 use celestia_proto::ibc::applications::transfer::v1::MsgTransferResponse;
+use celestia_proto::ibc::core::client::v1::Height;
+use prost::Name;
 
 use super::*;
 use crate::ibc_v2::{MsgSendPacket, Payload};
@@ -12,18 +15,48 @@ use crate::{ibc, ibc_v2};
 const ENTIRE_BALANCE: &str =
     "115792089237316195423570985008687907853269984665640564039457584007913129639935";
 
-/// The field that ibc-go v10 added to `MsgTransfer`.
+/// v8's has no `encoding`.
 #[derive(Clone, PartialEq, Message)]
-struct Encoding {
+pub(crate) struct MsgTransfer {
+    #[prost(string, tag = "1")]
+    pub(crate) source_port: String,
+    #[prost(string, tag = "2")]
+    pub(crate) source_channel: String,
+    #[prost(message, optional, tag = "3")]
+    pub(crate) token: Option<RawCoin>,
+    #[prost(string, tag = "4")]
+    pub(crate) sender: String,
+    #[prost(string, tag = "5")]
+    pub(crate) receiver: String,
+    #[prost(message, optional, tag = "6")]
+    pub(crate) timeout_height: Option<Height>,
+    #[prost(uint64, tag = "7")]
+    pub(crate) timeout_timestamp: u64,
+    #[prost(string, tag = "8")]
+    pub(crate) memo: String,
+    /// Only for IBC v2.
     #[prost(string, tag = "9")]
-    encoding: String,
+    pub(crate) encoding: String,
 }
 
-/// Stops at a message that has it. Transactions cannot get here with one.
-pub(crate) fn check_encoding(msg: &[u8]) -> Result<()> {
-    match Encoding::decode(msg) {
-        Ok(Encoding { encoding }) if encoding.is_empty() => Ok(()),
-        _ => Err(unsupported("a transfer with another encoding")),
+impl Name for MsgTransfer {
+    const PACKAGE: &'static str = "ibc.applications.transfer.v1";
+    const NAME: &'static str = "MsgTransfer";
+}
+
+impl From<transfer::v1::MsgTransfer> for MsgTransfer {
+    fn from(msg: transfer::v1::MsgTransfer) -> Self {
+        Self {
+            source_port: msg.source_port,
+            source_channel: msg.source_channel,
+            token: msg.token,
+            sender: msg.sender,
+            receiver: msg.receiver,
+            timeout_height: msg.timeout_height,
+            timeout_timestamp: msg.timeout_timestamp,
+            memo: msg.memo,
+            encoding: String::new(),
+        }
     }
 }
 
@@ -77,8 +110,13 @@ fn send_v2(
     ctx: &mut Context<'_>,
     router: Router<'_>,
     msg: &MsgTransfer,
-    data: Vec<u8>,
+    data: &PacketData,
 ) -> Result<u64> {
+    let encoding = match msg.encoding.as_str() {
+        "" => encoding::JSON,
+        other => other,
+    };
+    let data = encoding::encode(data, encoding)?;
     let msg = MsgSendPacket {
         source_client: msg.source_channel.clone(),
         timeout_timestamp: msg.timeout_timestamp,
@@ -86,7 +124,7 @@ fn send_v2(
             source_port: PORT.into(),
             destination_port: PORT.into(),
             version: VERSION.into(),
-            encoding: encoding::JSON.into(),
+            encoding: encoding.into(),
             value: data,
         }],
         signer: msg.sender.clone(),
@@ -116,7 +154,7 @@ fn transfer_with(
     contracts: &Contracts,
     msg: &MsgTransfer,
     send: fn(&mut Context<'_>, &Contracts, Packet, &PacketData) -> Result<u64>,
-    send_v2: impl FnOnce(&mut Context<'_>, Vec<u8>) -> Result<u64>,
+    send_v2: impl FnOnce(&mut Context<'_>, &PacketData) -> Result<u64>,
 ) -> Result<MsgTransferResponse> {
     if !x_transfer::get_params(ctx)?.send_enabled {
         return Err(transfer_errors::send_disabled(""));
@@ -143,7 +181,7 @@ fn transfer_with(
     validate(&data).map_err(|e| e.wrap("failed to validate ics20-1 packet data"))?;
     let channel = &msg.source_channel;
     if x_ibc::channel::get_channel(ctx, &msg.source_port, channel)?.is_none() {
-        let sequence = send_v2(ctx, data_json(&data))?;
+        let sequence = send_v2(ctx, &data)?;
         return Ok(MsgTransferResponse { sequence });
     }
 
@@ -192,7 +230,7 @@ fn spendable(ctx: &mut Context<'_>, address: &[u8], denom: &str) -> Result<Int> 
 }
 
 /// The packet data's `GetBytes`, which leaves out an empty memo.
-fn data_json(data: &PacketData) -> Vec<u8> {
+pub(super) fn data_json(data: &PacketData) -> Vec<u8> {
     let mut fields = vec![
         ("denom", &data.denom),
         ("amount", &data.amount),
