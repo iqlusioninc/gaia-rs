@@ -24,14 +24,15 @@ pub(crate) struct LightClient<'a> {
 }
 
 impl<'a> LightClient<'a> {
-    fn in_wasm(self) -> Option<WasmClient<'a>> {
+    pub(super) fn in_wasm(self) -> Option<WasmClient<'a>> {
         let Self { contracts, id } = self;
         let is_wasm = client_type(id) == Some(light_client::CLIENT_TYPE);
         is_wasm.then_some(WasmClient { contracts, id })
     }
 
-    fn is_localhost(self) -> bool {
-        self.id == LOCALHOST_CLIENT_ID
+    /// Go does not look at the rest of the identifier either.
+    pub(super) fn is_localhost(self) -> bool {
+        client_type(self.id) == Some(LOCALHOST_CLIENT_ID)
     }
 
     /// `GetClientStatus`.

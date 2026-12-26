@@ -27,9 +27,9 @@ import (
 	factory "github.com/cosmos/tokenfactory/x/tokenfactory/types"
 )
 
-// asker assembles a contract that makes the query that it is executed with, and
-// stores the answer.
-func asker() []byte {
+// asker assembles a contract that makes the query that it is executed with, or
+// migrated if the entry point is "migrate", and stores the answer.
+func asker(entry string) []byte {
 	const i = 0x7f
 	kind := func(parameters int, results int) []byte {
 		return join([]byte{0x60}, sized(bytes.Repeat([]byte{i}, parameters)), sized(bytes.Repeat([]byte{i}, results)))
@@ -50,16 +50,20 @@ func asker() []byte {
 	texts := new(Code)
 	fine := texts.region(`{"ok":{"messages":[],"attributes":[],"events":[],"data":null}}`)
 	answer, key := texts.region(`{"ok":"eyJhIjoxfQ=="}`), texts.region("answer")
+	kindOfEntry, message := byte(4), byte(2)
+	if entry == "migrate" {
+		kindOfEntry, message = 3, 1
+	}
 	return join([]byte("\x00asm\x01\x00\x00\x00"),
 		section(1, kind(0, 0), kind(1, 0), kind(1, 1), kind(2, 1), kind(3, 1), kind(2, 0)),
 		section(2, host("db_write", 5), host("query_chain", 2)),
-		section(3, []byte{0}, []byte{1}, []byte{2}, []byte{4}, []byte{4}, []byte{3}),
+		section(3, []byte{0}, []byte{1}, []byte{2}, []byte{4}, []byte{kindOfEntry}, []byte{3}),
 		section(5, []byte{0, 2}),
 		section(6, join([]byte{i, 1}, i32(65536), []byte{0x0b})),
 		section(7, append(sized([]byte("memory")), 2, 0), export("interface_version_8", 2), export("deallocate", 3),
-			export("allocate", 4), export("instantiate", 5), export("execute", 6), export("query", 7)),
+			export("allocate", 4), export("instantiate", 5), export(entry, 6), export("query", 7)),
 		section(10, body(), body(), allocate, body(fine),
-			body(key, []byte{0x20, 2, 0x10, 1, 0x10, 0}, fine), body(answer)),
+			body(key, []byte{0x20, message, 0x10, 1, 0x10, 0}, fine), body(answer)),
 		section(11, texts.data...))
 }
 
@@ -97,7 +101,7 @@ func TestAsks(t *testing.T) {
 
 	r := newRecorder(t, app, start)
 	nothing := func(sdk.Context) {}
-	r.after("store", &wasmtypes.MsgStoreCode{Sender: user, WASMByteCode: asker()}, nothing)
+	r.after("store", &wasmtypes.MsgStoreCode{Sender: user, WASMByteCode: asker("execute")}, nothing)
 	for _, label := range []string{"without a port", "with a port"} {
 		r.after(label, &wasmtypes.MsgInstantiateContract{Sender: user, CodeID: 1, Label: label, Msg: []byte("{}")}, nothing)
 	}

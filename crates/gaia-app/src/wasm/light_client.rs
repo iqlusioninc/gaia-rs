@@ -4,6 +4,9 @@
 //! created, updated, upgraded, recovered and moved to other code, and prove what
 //! the other chain has.
 
+use base64::Engine as _;
+use base64::alphabet;
+use base64::engine::{GeneralPurpose, GeneralPurposeConfig};
 use blst::BLST_ERROR;
 use blst::min_pk::{AggregatePublicKey, PublicKey, Signature};
 use celestia_proto::Any;
@@ -14,7 +17,7 @@ use prost::{Message, Name};
 use sdk::error::go_panic;
 use sdk::{Context, Result, SdkError};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use x_ibc::client::{self, Status};
 use x_ibc::errors::client as client_errors;
 use x_ibc::{height, host};
@@ -564,75 +567,92 @@ pub(crate) fn client_message(any: Option<&Any>) -> Result<Option<ClientMessage>>
     Ok(Some(message))
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum CustomQuery {
-    AggregateVerify {
-        public_keys: Vec<Binary>,
-        signature: Binary,
-        message: Binary,
-    },
-    Aggregate {
-        public_keys: Vec<Binary>,
-    },
-}
-
 /// `QueryPlugins.HandleQuery`, with Gaia's plugins.
-pub(super) fn answer(request: Request) -> super::Result<Vec<u8>> {
+pub(super) fn answer(
+    ctx: &mut Context<'_>,
+    contracts: &Contracts,
+    request: Request,
+) -> super::Result<Vec<u8>> {
     match request {
-        Ok(QueryRequest::Custom(request)) => {
-            let query = serde_json::from_value(request)
-                .map_err(|e| unsupported(&format!("a light client's custom query ({e})")))?;
-            verify_bls(&query)
-        }
+        Ok(QueryRequest::Custom(request)) => verify_bls(&request),
         #[expect(deprecated, reason = "wasmvm still names it so")]
-        Ok(QueryRequest::Stargate { path, .. }) => {
-            let accepted = [
-                "/ibc.core.client.v1.Query/VerifyMembership",
-                "/ibc.core.client.v1.Query/ClientState",
-                "/ibc.core.client.v1.Query/ConsensusState",
-                "/ibc.core.connection.v1.Query/Connection",
-            ];
-            if accepted.contains(&path.as_str()) {
-                return Err(unsupported(&format!("a light client's query of {path}")).into());
-            }
-            Err(query::not_allowed(format!(
-                "'{path}' path is not allowed from the contract"
-            )))
+        Ok(QueryRequest::Stargate { path, data }) => {
+            let answer = ibc::queries::answer_client(ctx, contracts, &path, &data);
+            answer.unwrap_or_else(|| {
+                Err(query::not_allowed(format!(
+                    "'{path}' path is not allowed from the contract"
+                )))
+            })
         }
         _ => Err(query::not_allowed("Unsupported query request".into())),
     }
 }
 
 /// `blsverifier.CustomQuerier`. Contracts see only that there is an error.
-fn verify_bls(query: &CustomQuery) -> super::Result<Vec<u8>> {
-    let failed = |what: &str| sdk::error::internal(format!("failed to {what}"));
-    let aggregate = |keys| aggregate(keys).ok_or_else(|| failed("aggregate public keys"));
-    match query {
-        CustomQuery::Aggregate { public_keys } => {
-            let key = aggregate(public_keys)?;
-            go_json(&Binary::from(&key.compress()))
+fn verify_bls(query: &Value) -> super::Result<Vec<u8>> {
+    let failed = || sdk::error::internal("a query about BLS signatures failed");
+    let variant = |name| match query.get(name) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Object(fields)) => Ok(Some(fields)),
+        Some(_) => Err(failed()),
+    };
+    let field = |fields: &Map<String, Value>, name| read_bytes(fields.get(name));
+    // Go reads all of the fields first, whatever is asked.
+    let read = |name| {
+        let Some(fields) = variant(name)? else {
+            return Ok(None);
+        };
+        let keys = match fields.get("public_keys") {
+            None | Some(Value::Null) => vec![],
+            Some(Value::Array(keys)) => keys
+                .iter()
+                .map(|key| read_bytes(Some(key)))
+                .collect::<Result<_>>()?,
+            Some(_) => return Err(failed()),
+        };
+        Ok(Some((keys, fields)))
+    };
+    let to_aggregate = read("aggregate")?;
+    let to_verify = match read("aggregate_verify")? {
+        Some((keys, fields)) => {
+            Some((keys, field(fields, "signature")?, field(fields, "message")?))
         }
-        CustomQuery::AggregateVerify {
-            public_keys,
-            signature,
-            message,
-        } => {
-            if message.len() != BLS_MESSAGE_LEN {
-                return Err(failed("verify a message that is not a hash").into());
-            }
-            let key = aggregate(public_keys)?;
-            let signature = Signature::uncompress(signature)
-                .and_then(|signature| signature.validate(false).map(|()| signature))
-                .map_err(|_| failed("verify signature"))?;
-            let result = signature.verify(false, message, BLS_DOMAIN, &[], &key, false);
-            go_json(&(result == BLST_ERROR::BLST_SUCCESS))
-        }
+        None => None,
+    };
+
+    if let Some((keys, _)) = to_aggregate {
+        let key = aggregate(&keys).ok_or_else(failed)?;
+        return go_json(&Binary::from(&key.compress()));
+    }
+    let (keys, signature, message) = to_verify.ok_or_else(failed)?;
+    if message.len() != BLS_MESSAGE_LEN {
+        return Err(failed().into());
+    }
+    let key = aggregate(&keys).ok_or_else(failed)?;
+    let signature = Signature::uncompress(&signature)
+        .and_then(|signature| signature.validate(false).map(|()| signature))
+        .map_err(|_| failed())?;
+    let result = signature.verify(false, &message, BLS_DOMAIN, &[], &key, false);
+    go_json(&(result == BLST_ERROR::BLST_SUCCESS))
+}
+
+/// How Go reads bytes from JSON.
+fn read_bytes(value: Option<&Value>) -> Result<Vec<u8>> {
+    const CONFIG: GeneralPurposeConfig =
+        GeneralPurposeConfig::new().with_decode_allow_trailing_bits(true);
+    const ENGINE: GeneralPurpose = GeneralPurpose::new(&alphabet::STANDARD, CONFIG);
+    match value {
+        None | Some(Value::Null) => Ok(vec![]),
+        Some(Value::String(text)) => ENGINE
+            .decode(text.replace(['\r', '\n'], ""))
+            .map_err(|e| sdk::error::internal(e.to_string())),
+        Some(Value::Array(_)) => Err(unsupported("bytes in JSON as a list of numbers")),
+        Some(_) => Err(sdk::error::internal("bytes that are no text")),
     }
 }
 
 /// Prysm's `AggregatePublicKeys`.
-fn aggregate(keys: &[Binary]) -> Option<PublicKey> {
+fn aggregate(keys: &[Vec<u8>]) -> Option<PublicKey> {
     let mut valid = vec![];
     for key in keys {
         let key = PublicKey::uncompress(key).ok()?;
@@ -671,7 +691,7 @@ pub(crate) mod tests {
     }
 
     fn ask(query: Value) -> super::super::Result<Vec<u8>> {
-        answer(Ok(QueryRequest::Custom(query)))
+        verify_bls(&query)
     }
 
     #[test]
@@ -719,7 +739,9 @@ pub(crate) mod tests {
     #[test]
     fn refuses_other_queries() {
         let request = json!({"bank": {"supply": {"denom": "uatom"}}});
-        let failure = answer(Ok(serde_json::from_value(request).unwrap())).unwrap_err();
+        let request = Ok(serde_json::from_value(request).unwrap());
+        let refused = with_client("", |ctx, client, _| answer(ctx, client.contracts, request));
+        let failure = refused.unwrap_err();
         let kind = "Unsupported query request".to_owned();
         assert!(matches!(
             failure.kind,
@@ -850,5 +872,11 @@ pub(crate) mod tests {
         let error = update(r#"{"error":"broken"}"#).unwrap_err();
         assert_eq!((error.codespace, error.code), (CLIENT_TYPE, 14));
         assert_eq!(error.log, "broken: wasm contract call failed");
+    }
+
+    #[test]
+    fn answers_as_go_does() {
+        let fixtures = include_str!("../../testdata/light_client_queries.json");
+        crate::go_cases::repeat(fixtures, 1_700_000_000);
     }
 }
