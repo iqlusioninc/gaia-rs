@@ -15,7 +15,7 @@ use super::administer::{
     MsgStoreAndInstantiateContract, MsgStoreAndMigrateContract, MsgSudoContract, MsgUnpinCodes,
     MsgUpdateContractLabel, MsgUpdateInstantiateConfig,
 };
-use super::messages::check_json;
+use super::json::check_json;
 use super::{
     COMPILE_COST, CodeInfo, ContractInfo, Failure, MsgExecuteContract, Result, STORE, charge,
     code_key, consume_vm_gas, decode_stored, find_contract, get_code, go_json, gzip, is_unwinding,
@@ -33,9 +33,9 @@ const MAX_ADDRESSES: usize = 50;
 
 // The keys of what is stored, and what they start with.
 const CONTRACT: u8 = 2;
-const HISTORY: u8 = 5;
-const BY_CODE: u8 = 6;
-const BY_CREATOR: u8 = 9;
+pub(super) const HISTORY: u8 = 5;
+pub(super) const BY_CODE: u8 = 6;
+pub(super) const BY_CREATOR: u8 = 9;
 const PARAMS: &[u8] = &[0x10];
 const NEXT_CODE: &[u8] = b"\x04lastCodeId";
 const NEXT_CONTRACT: &[u8] = b"\x04lastContractId";
@@ -179,7 +179,7 @@ impl Position {
 
 /// `ContractCodeHistoryEntry`.
 #[derive(Clone, PartialEq, Message)]
-struct HistoryEntry {
+pub(super) struct HistoryEntry {
     #[prost(int32, tag = "1")]
     operation: i32,
     #[prost(uint64, tag = "2")]
@@ -403,15 +403,19 @@ impl MsgInstantiateContract2 {
 
     fn validate(&self) -> sdk::Result<()> {
         self.common().validate()?;
-        match self.salt.len() {
-            0 => Err(wasm_error(12, "is required").wrap("salt")),
-            len if len > MAX_SALT_SIZE => Err(wasm_error(
-                13,
-                &format!("cannot be longer than {MAX_SALT_SIZE} characters"),
-            )
-            .wrap("salt")),
-            _ => Ok(()),
-        }
+        validate_salt(&self.salt).map_err(|e| e.wrap("salt"))
+    }
+}
+
+/// `ValidateSalt`.
+pub(super) fn validate_salt(salt: &[u8]) -> sdk::Result<()> {
+    match salt.len() {
+        0 => Err(wasm_error(12, "is required")),
+        len if len > MAX_SALT_SIZE => Err(wasm_error(
+            13,
+            &format!("cannot be longer than {MAX_SALT_SIZE} characters"),
+        )),
+        _ => Ok(()),
     }
 }
 
@@ -544,7 +548,12 @@ fn classic_address(code_id: u64, instance: u64) -> Vec<u8> {
 }
 
 /// `BuildContractAddressPredictable`.
-fn predictable_address(code_hash: &[u8], creator: &[u8], salt: &[u8], msg: &[u8]) -> Vec<u8> {
+pub(super) fn predictable_address(
+    code_hash: &[u8],
+    creator: &[u8],
+    salt: &[u8],
+    msg: &[u8],
+) -> Vec<u8> {
     let mut key = vec![];
     for part in [code_hash, creator, salt, msg] {
         key.extend((part.len() as u64).to_be_bytes());

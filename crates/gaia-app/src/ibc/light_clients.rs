@@ -79,13 +79,31 @@ impl<'a> LightClient<'a> {
         value: Option<&[u8]>,
     ) -> Result<()> {
         if let Some(client) = self.in_wasm() {
-            return client.verify(ctx, delays, (proof, height), path, value);
+            client.check(ctx, verifying(value))?;
+        } else if self.is_localhost() {
+            route_to(ctx, self.id, LOCALHOST_CLIENT_ID)?;
+        } else {
+            active_client(ctx, verifying(value), self.id)?;
+        }
+        self.prove(ctx, delays, (proof, height), path, value)
+    }
+
+    /// The same without checking the client's status, by the light client's
+    /// module.
+    pub(crate) fn prove(
+        self,
+        ctx: &mut Context<'_>,
+        delays: (u64, u64),
+        (proof, height): (&[u8], &Height),
+        path: Vec<Vec<u8>>,
+        value: Option<&[u8]>,
+    ) -> Result<()> {
+        if let Some(client) = self.in_wasm() {
+            return client.prove(ctx, delays, (proof, height), path, value);
         }
         if self.is_localhost() {
-            route_to(ctx, self.id, LOCALHOST_CLIENT_ID)?;
             return verify_own(ctx, proof, &path, value);
         }
-        active_client(ctx, verifying(value), self.id)?;
         let state = client_state(ctx, self.id)?;
         let path = MerklePath {
             key_path: path.into_iter().map(gostr::from_go_vec).collect(),

@@ -4,6 +4,7 @@ mod cap;
 mod error;
 mod lock;
 pub(crate) mod messages;
+pub(crate) mod queries;
 mod records;
 mod rewards;
 

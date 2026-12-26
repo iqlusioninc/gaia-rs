@@ -1,8 +1,5 @@
 //! The messages that contracts send, and the replies that they get.
 
-use std::collections::HashSet;
-use std::fmt;
-
 use celestia_proto::Any;
 use celestia_proto::cosmos::bank::v1beta1::MsgSend;
 use celestia_proto::cosmos::distribution::v1beta1::{
@@ -24,7 +21,6 @@ use sdk::Context;
 use sdk::coins::{Coin, Coins};
 use sdk::error::sdk as errors;
 use sdk::router::MsgRouter;
-use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde::{Serialize, Serializer};
 use serde_json::Value;
 
@@ -570,76 +566,4 @@ fn coins(amounts: &[cosmwasm_std::Coin]) -> Result<Coins> {
         sum = sum.add(&Coins(vec![coin(amount)?]))?;
     }
     Ok(sum)
-}
-
-/// `RawContractMessage.ValidateBasic`: valid JSON, in which no object has a
-/// key twice.
-pub(super) fn check_json(json: &[u8]) -> sdk::Result<()> {
-    const TWICE: &str = "duplicate object key";
-
-    struct NoKeyTwice;
-
-    impl<'de> Deserialize<'de> for NoKeyTwice {
-        fn deserialize<D: Deserializer<'de>>(from: D) -> core::result::Result<Self, D::Error> {
-            from.deserialize_any(Self)
-        }
-    }
-
-    impl<'de> Visitor<'de> for NoKeyTwice {
-        type Value = Self;
-
-        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str("JSON")
-        }
-
-        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> core::result::Result<Self, A::Error> {
-            let mut keys = HashSet::new();
-            while let Some(key) = map.next_key::<String>()? {
-                if !keys.insert(key) {
-                    return Err(serde::de::Error::custom(TWICE));
-                }
-                map.next_value::<Self>()?;
-            }
-            Ok(self)
-        }
-
-        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> core::result::Result<Self, A::Error> {
-            while seq.next_element::<Self>()?.is_some() {}
-            Ok(self)
-        }
-
-        fn visit_unit<E>(self) -> core::result::Result<Self, E> {
-            Ok(self)
-        }
-
-        fn visit_bool<E>(self, _: bool) -> core::result::Result<Self, E> {
-            Ok(self)
-        }
-
-        fn visit_i64<E>(self, _: i64) -> core::result::Result<Self, E> {
-            Ok(self)
-        }
-
-        fn visit_u64<E>(self, _: u64) -> core::result::Result<Self, E> {
-            Ok(self)
-        }
-
-        fn visit_f64<E>(self, _: f64) -> core::result::Result<Self, E> {
-            Ok(self)
-        }
-
-        fn visit_str<E>(self, _: &str) -> core::result::Result<Self, E> {
-            Ok(self)
-        }
-    }
-
-    let Err(error) = serde_json::from_slice::<NoKeyTwice>(json) else {
-        return Ok(());
-    };
-    let log = error.to_string();
-    if log.contains("recursion limit") || log.contains("number out of range") {
-        // Go does not have these limits.
-        return Err(unsupported(&format!("a contract message ({log})")));
-    }
-    Err(wasm_error(14, &log))
 }

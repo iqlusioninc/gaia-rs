@@ -434,10 +434,17 @@ impl WasmClient<'_> {
         Ok(parse::<TimestampResult>(&answer)?.timestamp)
     }
 
-    /// `ClientKeeper.VerifyMembership`: proves that the other chain has `value`
-    /// at `path`, or nothing (`VerifyNonMembership`). The delays are for the
-    /// contract to check.
-    pub(crate) fn verify(
+    /// Checks that the client is active, before `doing` something with it.
+    pub(crate) fn check(self, ctx: &mut Context<'_>, doing: &str) -> Result<()> {
+        ibc::route_to(ctx, self.id, CLIENT_TYPE)?;
+        let status = self.status(ctx)?;
+        ibc::check_active(doing, self.id, status)
+    }
+
+    /// The light client module's `VerifyMembership`: proves that the other
+    /// chain has `value` at `path`, or nothing (`VerifyNonMembership`). The
+    /// delays are for the contract to check.
+    pub(crate) fn prove(
         self,
         ctx: &mut Context<'_>,
         (delay, block_delay): (u64, u64),
@@ -445,9 +452,6 @@ impl WasmClient<'_> {
         path: Vec<Vec<u8>>,
         value: Option<&[u8]>,
     ) -> Result<()> {
-        ibc::route_to(ctx, self.id, CLIENT_TYPE)?;
-        let status = self.status(ctx)?;
-        ibc::check_active(ibc::verifying(value), self.id, status)?;
         let state = self.state(ctx)?;
         let latest = state.latest_height.unwrap_or_default();
         if height::lt(&latest, height) {

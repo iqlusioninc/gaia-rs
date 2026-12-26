@@ -44,7 +44,7 @@ pub(super) fn set_params(ctx: &mut Context<'_>, params: &Params) -> Result<()> {
     ctx.set(STORE, PARAMS.to_vec(), params.encode_to_vec())
 }
 
-fn params(ctx: &mut Context<'_>) -> Result<Params> {
+pub(super) fn params(ctx: &mut Context<'_>) -> Result<Params> {
     match ctx.get(STORE, PARAMS)? {
         Some(bytes) => {
             Params::decode(bytes.as_slice()).map_err(|e| errors::logic(format!("liquid: {e}")))

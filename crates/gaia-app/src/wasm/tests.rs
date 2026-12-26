@@ -236,11 +236,41 @@ fn charges_for_events_beyond_the_free_bytes() {
 
 #[test]
 fn rejects_ambiguous_json() {
-    for good in ["{}", r#"{"a":{"a":1},"b":[{"a":1}]}"#, "null", " 1 "] {
-        check_json(good.as_bytes()).unwrap();
+    let deep = |depth| [vec![b'['; depth], vec![b']'; depth]].concat();
+    let good: [&[u8]; 7] = [
+        b"{}",
+        br#"{"a":{"a":1},"b":[{"a":1}]}"#,
+        b"null",
+        b" 1e999 ",
+        br#"{"\ud83d\ude00":"\u00e9","\\":"\"a\"","a":["a","a"]}"#,
+        &deep(200),
+        &deep(10_000),
+    ];
+    for json in good {
+        check_json(json).unwrap();
     }
-    for bad in ["", "{", r#"{"a":1,"a":2}"#, r#"{"b":[{"a":1,"\u0061":2}]}"#] {
-        assert!(check_json(bad.as_bytes()).is_err(), "{bad}");
+    let bad: [(&[u8], &str); 12] = [
+        (b"", "invalid"),
+        (b"{", "invalid"),
+        (b"{} {}", "invalid"),
+        (b"\"\\x\"", "invalid"),
+        (&deep(10_001), "invalid"),
+        (b"\"\xff\"", "invalid utf-8: invalid"),
+        (br#"{"a":1,"a":2}"#, "duplicate object key: invalid"),
+        (
+            br#"{"b":[{"a":1,"\u0061" :2}]}"#,
+            "duplicate object key: invalid",
+        ),
+        (br#"["\ud83d"]"#, "unpaired utf-16 surrogate: invalid"),
+        (br#"["\ude00\ud83d"]"#, "unpaired utf-16 surrogate: invalid"),
+        (br#"["\ud83d\u0061"]"#, "unpaired utf-16 surrogate: invalid"),
+        (
+            br#"[{"a":1,"a":2},"\ud83d"]"#,
+            "duplicate object key: invalid",
+        ),
+    ];
+    for (json, log) in bad {
+        assert_eq!(check_json(json).unwrap_err().log, log);
     }
 }
 

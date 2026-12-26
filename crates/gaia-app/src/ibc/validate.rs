@@ -26,7 +26,7 @@ pub(crate) fn client_identifier(id: &str) -> Result<()> {
 
 fn pad(id: &mut String) {
     // Others have no valid length or another error comes first.
-    if (4..9).contains(&id.len()) && !id.contains('/') && !id.trim().is_empty() {
+    if (4..9).contains(&gostr::go_len(id)) && !id.contains('/') && !id.trim().is_empty() {
         id.push_str(PADDING);
     }
 }

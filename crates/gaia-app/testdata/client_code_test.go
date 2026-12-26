@@ -61,6 +61,8 @@ type Case struct {
 	Before  []KV    `json:"before,omitempty"`
 	Changes []KV    `json:"changes"`
 	Reset   bool    `json:"reset"`
+	// What answers to queries are, only for these.
+	Data []byte `json:"data,omitempty"`
 }
 
 var stores = []string{"acc", "bank", "distribution", "staking", "slashing", "ibc", "transfer", "tokenfactory", "liquid", "authz", "feegrant", "gov", "mint", "upgrade", "feemarket", "08-wasm"}

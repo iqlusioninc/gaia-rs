@@ -288,7 +288,9 @@ fn configure_shared_crates() -> Result<()> {
     x_gov::keeper::set_max_metadata_len(MAX_METADATA_LEN)
         .map_err(|_| errors::logic("another limit for metadata is in use"))?;
     x_staking::msgs::set_unlimited_commission(true)
-        .map_err(|_| errors::logic("commissions are limited"))
+        .map_err(|_| errors::logic("commissions are limited"))?;
+    grpc_query::set_sdk_v053(true)
+        .map_err(|_| errors::logic("queries are those of another cosmos-sdk"))
 }
 
 /// `StakingKeeper.SetHooks` in Gaia's order.

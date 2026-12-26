@@ -4,6 +4,7 @@
 
 use celestia_proto::Any;
 use cosmwasm_std::Binary;
+use kvstore::GasMeter;
 use protobuf_wkt::Timestamp;
 use sdk::error::recover;
 use sdk::router::MsgRouter;
@@ -46,6 +47,8 @@ struct Case {
     /// Whether the state goes back to the start afterwards.
     #[serde(default)]
     reset: bool,
+    /// The answer to queries.
+    data: Option<Binary>,
 }
 
 /// Go writes an empty list as `null`.
@@ -53,7 +56,7 @@ fn or_none<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<Entry>, D::E
     Option::deserialize(from).map(Option::unwrap_or_default)
 }
 
-const STORES: [&str; 22] = [
+const STORES: [&str; 23] = [
     "acc",
     "bank",
     "consensus",
@@ -76,6 +79,7 @@ const STORES: [&str; 22] = [
     "feemarket",
     "08-wasm",
     "packetfowardmiddleware",
+    "wasm",
 ];
 
 /// Go's JSON has U+FFFD for each byte of a text that is not UTF-8.
@@ -107,7 +111,7 @@ pub(crate) fn repeat(fixtures: &str, seconds: i64) {
     sdk::version::set_app_version(SHARED_MODULE_RULES);
     let fixtures: Fixtures = serde_json::from_str(fixtures).unwrap();
     let mut stores = MultiStore::new();
-    for store in STORES.into_iter().chain(["wasm"]) {
+    for store in STORES {
         stores.mount(store, Kind::Iavl).unwrap();
     }
     let header = Header {
@@ -139,12 +143,13 @@ pub(crate) fn repeat(fixtures: &str, seconds: i64) {
             type_url: case.r#type.clone(),
             value: case.value.to_vec(),
         };
-        let gas = ctx.gas.consumed();
+        ctx.gas = GasMeter::infinite();
         let result = recover(|| match message.type_url.as_str() {
-            "BeginBlock" => crate::ibc::clients::begin_block(ctx),
-            _ => router.handle(ctx, &message).map(|_| ()),
+            "BeginBlock" => crate::ibc::clients::begin_block(ctx).map(|()| vec![]),
+            _ => router.handle(ctx, &message).map(|answer| answer.value),
         });
-        let gas = ctx.gas.consumed() - gas;
+        let gas = ctx.gas.consumed();
+        ctx.gas = GasMeter::infinite();
         let mut events = take_events(ctx);
         for (_, attributes) in &mut events {
             for (_, value) in attributes {
@@ -164,6 +169,7 @@ pub(crate) fn repeat(fixtures: &str, seconds: i64) {
             apply(ctx, entry).unwrap();
         }
         let expected = state(ctx);
+        let data = result.as_ref().ok().cloned();
         let error = result
             .err()
             .map(|e| (e.codespace.to_string(), e.code, as_json_has_it(&e.log)));
@@ -191,6 +197,22 @@ pub(crate) fn repeat(fixtures: &str, seconds: i64) {
             differences.push(format!(
                 "{}: {events:?} with gas {gas} instead of {:?} with {}",
                 case.name, case.events, case.gas
+            ));
+        }
+        let is_query = case.r#type.ends_with(".MsgModuleQuerySafe");
+        if is_query && data.as_deref() != case.data.as_deref() {
+            differences.push(format!(
+                "{}: answered {} instead of {}",
+                case.name,
+                hex::encode(data.unwrap_or_default()),
+                hex::encode(case.data.clone().unwrap_or_default())
+            ));
+        }
+        // Go's gas is not recorded if it panics.
+        if is_query && case.gas != 0 && case.error.is_some() && gas != case.gas {
+            differences.push(format!(
+                "{}: failed with gas {gas} instead of {}",
+                case.name, case.gas
             ));
         }
         if let Some(what) = crate::UNSUPPORTED.take() {
