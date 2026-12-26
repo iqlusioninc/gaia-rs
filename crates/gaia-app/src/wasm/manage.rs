@@ -2,6 +2,7 @@
 
 use celestia_proto::Any;
 use celestia_proto::cosmos::base::v1beta1::Coin;
+use kvstore::GasMeter;
 use prost::Message;
 use sdk::coins::Coins;
 use sdk::error::sdk as errors;
@@ -22,7 +23,6 @@ use super::{
     message_info, parse_address, setup_cost, transfer_coins, wasm_error,
 };
 use crate::router::{Router, decode};
-use crate::unsupported;
 
 /// `MaxWasmSize`, as Gaia sets it.
 const MAX_CODE_SIZE: usize = 1_677_722;
@@ -454,7 +454,7 @@ pub(super) fn validate_label(label: &str) -> sdk::Result<()> {
     if label.is_empty() {
         return Err(wasm_error(12, "is required"));
     }
-    if label.len() > MAX_LABEL_SIZE {
+    if gostr::go_len(label) > MAX_LABEL_SIZE {
         return Err(wasm_error(
             13,
             &format!("cannot be longer than {MAX_LABEL_SIZE} characters"),
@@ -464,13 +464,11 @@ pub(super) fn validate_label(label: &str) -> sdk::Result<()> {
         let log = "label must not start/end with whitespaces";
         return Err(wasm_error(14, log));
     }
-    if label.chars().any(|c| c.is_ascii_control()) {
+    // Bytes that are not UTF-8 are not printable either.
+    let is_utf8 = std::str::from_utf8(&gostr::to_go_bytes(label)).is_ok();
+    if !is_utf8 || !label.chars().all(gostr::is_print) {
         let log = "label must have printable characters only";
         return Err(wasm_error(14, log));
-    }
-    if label.chars().any(|c| !c.is_ascii() && !c.is_alphanumeric()) {
-        // Go's `unicode.IsPrint` decides, with Go's version of Unicode.
-        return Err(unsupported("a contract label with unusual characters"));
     }
     Ok(())
 }
@@ -686,8 +684,47 @@ fn prepare_account(ctx: &mut Context<'_>, contract: &[u8]) -> Result<()> {
     match existing {
         None => Ok(()),
         Some(Account::Module(_) | Account::Interchain(_)) => Err(claimed().into()),
-        Some(_) => Err(unsupported("a contract that replaces a vesting account").into()),
+        Some(vesting) => Ok(burn_vesting_coins(ctx, contract, &vesting)?),
     }
+}
+
+/// `VestingCoinBurner`: what was to vest in the account that a contract
+/// replaces does not become the contract's. This costs no gas.
+fn burn_vesting_coins(
+    ctx: &mut Context<'_>,
+    contract: &[u8],
+    replaced: &Account,
+) -> sdk::Result<()> {
+    const MODULE: &str = "wasm";
+    let vesting = match replaced {
+        Account::ContinuousVesting(account) => &account.base_vesting_account,
+        Account::DelayedVesting(account) => &account.base_vesting_account,
+        Account::PeriodicVesting(account) => &account.base_vesting_account,
+        Account::PermanentLocked(account) => &account.base_vesting_account,
+        Account::Base(_) | Account::Module(_) | Account::Interchain(_) => &None,
+    };
+    let original = vesting.as_ref().map(|account| &*account.original_vesting);
+    let original = Coins::from_proto(original.unwrap_or_default())?;
+    let meter = std::mem::replace(&mut ctx.gas, GasMeter::infinite());
+    let result = (|| {
+        let mut burnt = Coins::new();
+        for coin in original.iter() {
+            let balance = x_bank::get_balance(ctx, contract, &coin.denom)?;
+            let coin = if balance.amount < coin.amount {
+                balance
+            } else {
+                coin.clone()
+            };
+            if coin.amount.is_positive() {
+                burnt = burnt.add(&Coins(vec![coin]))?;
+            }
+        }
+        x_bank::send_from_account_to_module(ctx, contract, MODULE, &burnt)
+            .map_err(|e| e.wrap("prune account balance"))?;
+        x_bank::burn_coins(ctx, MODULE, &burnt).map_err(|e| e.wrap("burn account balance"))
+    })();
+    ctx.gas = meter;
+    result.map_err(|e| e.wrap("prune balance"))
 }
 
 impl Router<'_> {
@@ -1114,6 +1151,12 @@ mod tests {
         ] {
             assert_eq!(check(upload, default).unwrap_err(), log);
         }
+    }
+
+    #[test]
+    fn creates_contracts_as_gaia_does() {
+        let fixtures = include_str!("../../testdata/contract_creation.json");
+        crate::go_cases::repeat(fixtures, 1_700_000_000);
     }
 
     #[test]
