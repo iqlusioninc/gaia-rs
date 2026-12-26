@@ -22,8 +22,7 @@ pub(crate) fn receive_packet(
     let metadata = match on_recv(&data.memo, Pfm::Upstream) {
         Recv::NotForward => return super::receive_packet(ctx, router, packet).map(Some),
         Recv::Forward(metadata) => metadata,
-        // The acknowledgement has the error's text, which can name a file of
-        // the Go source.
+        Recv::Error(error) if is_go_error(&error) => return Ok(Some(refuse(&error))),
         Recv::Error(_) | Recv::NilForwardPanic => {
             return Err(unsupported("an invalid memo to forward a packet"));
         }
@@ -31,10 +30,22 @@ pub(crate) fn receive_packet(
     match receive_and_send(ctx, router, packet, &data, &metadata) {
         Ok(()) => Ok(None),
         Err(error) if error.is_panic() || ctx.gas.first_out_of_gas().is_some() => Err(error),
-        Err(error) => Ok(Some(Acknowledgement::error_string(&format!(
-            "packet-forward-middleware error: {}",
-            error.log
-        )))),
+        Err(error) => Ok(Some(refuse(&error.log))),
+    }
+}
+
+/// `newErrorAcknowledgement`.
+fn refuse(error: &str) -> Acknowledgement {
+    Acknowledgement::error_string(&format!("packet-forward-middleware error: {error}"))
+}
+
+/// Whether this error of an invalid memo has the text that Go gives it, which
+/// the other chain gets. Those about a port or channel name a line of the Go
+/// source, and the JSON decoder's depend on Go's version.
+fn is_go_error(error: &str) -> bool {
+    match error.strip_prefix("error parsing forward metadata: ") {
+        Some(reason) => reason == "invalid duration" || reason.starts_with("time: "),
+        None => error == "failed to validate metadata. receiver cannot be empty",
     }
 }
 
@@ -455,6 +466,45 @@ mod tests {
             ..BankParams::default()
         };
         x_bank::set_params(ctx, bank).unwrap();
+    }
+
+    #[test]
+    fn refuses_invalid_memos() {
+        forwarded("uatom", 1, |ctx, packet, data| {
+            let contracts = crate::wasm::Contracts::new(std::path::PathBuf::new());
+            let router = Router::new(&contracts, None, 0);
+            let mut receive = |fields: &str| {
+                let memo = format!(r#"{{"forward":{{"port":"transfer",{fields}}}}}"#);
+                let mut packet = packet.clone();
+                packet.data = PacketData {
+                    memo,
+                    ..data.clone()
+                }
+                .marshal_unsorted();
+                let ack = receive_packet(ctx, router, &packet);
+                ack.map(|ack| String::from_utf8(ack.unwrap().bytes).unwrap())
+            };
+            let start = r#"{"error":"packet-forward-middleware error: "#;
+            // From mainnet's block 34457483.
+            let memo = r#""receiver":"a","channel":"channel-141","timeout":"1797993223000000000","retries":2"#;
+            let expected = r#"error parsing forward metadata: time: missing unit in duration \"1797993223000000000\""}"#;
+            assert_eq!(receive(memo).unwrap(), format!("{start}{expected}"));
+            let expected = r#"error parsing forward metadata: invalid duration"}"#;
+            let ack = receive(r#""receiver":"a","timeout":null"#).unwrap();
+            assert_eq!(ack, format!("{start}{expected}"));
+            let expected = r#"failed to validate metadata. receiver cannot be empty"}"#;
+            let ack = receive(r#""channel":"channel-141""#).unwrap();
+            assert_eq!(ack, format!("{start}{expected}"));
+
+            // Texts that may not be Go's.
+            for memo in [
+                r#""receiver":"a","channel":"no""#,
+                r#""receiver":"a","channel":"channel-141","retries":256"#,
+                r#""receiver":5,"channel":"channel-141""#,
+            ] {
+                receive(memo).unwrap_err();
+            }
+        });
     }
 
     fn time_out(ctx: &mut Context<'_>, packet: &Packet, data: &PacketData) {
