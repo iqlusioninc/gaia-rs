@@ -71,9 +71,9 @@ long range of blocks. This decides whether the later stages are worth doing.
    Packets that a client in CosmWasm proves, and contracts that are called back
    about these transfers, have only unit tests, other than the transfer and the
    timeout above.
-   And with 149 messages that store or remove the code of light clients in
-   CosmWasm, or move a client to other code, with contracts that do what they
-   may not.
+   And with 299 messages that store or remove the code of light clients in
+   CosmWasm, create clients, or move one to other code. They have the Hub's
+   light client for Ethereum, and contracts that do what they may not.
    The other listed messages are not checked against mainnet's app hashes yet.
    Nor are x/wasm's messages other than those above, the other messages that
    only governance can send, calls that a grant with a limit on funds allows,
@@ -89,12 +89,12 @@ long range of blocks. This decides whether the later stages are worth doing.
    - Grants for storing contracts' code.
    - An upgrade itself. Blocks between scheduling one and its height run.
    - Transactions while the fee market is off.
-   - Creating light clients in CosmWasm, and channels through them.
+   - Connections and channels through light clients in CosmWasm, upgrading them,
+     and replacing one that is frozen or expired.
    - Storing packed code that is corrupt, for which Go's error has where, or that
      has exactly the maximum size.
    - Messages in JSON for this chain's interchain accounts, and any that cannot
      be read. No channel on mainnet used JSON at height 34394000.
-   - Creating light clients other than Tendermint's, and upgrades to them.
    - Callbacks from interchain accounts.
 
 | Modules | Starting point |

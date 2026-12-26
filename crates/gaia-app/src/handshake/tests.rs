@@ -518,9 +518,23 @@ fn stops_at_what_only_older_versions_have() {
     channel.upgrade_sequence = 1;
     check_supported(&open("transfer", channel)).unwrap_err();
     assert!(crate::UNSUPPORTED.take().is_some());
-    let client = MsgCreateClient::default();
-    check_supported(&Any::pack(&client)).unwrap_err();
-    assert!(crate::UNSUPPORTED.take().is_some());
+    // Go fails for the first one, but cannot even read the second.
+    for (kind, stops) in [
+        ("", false),
+        ("/ibc.lightclients.other.v1.ClientState", true),
+    ] {
+        let state = Any {
+            type_url: kind.into(),
+            ..Any::default()
+        };
+        let client = MsgCreateClient {
+            client_state: Some(state),
+            signer: x_auth::bech32(&[7; 20]).unwrap(),
+            ..MsgCreateClient::default()
+        };
+        validate_create(&client).unwrap_err();
+        assert_eq!(crate::UNSUPPORTED.take().is_some(), stops);
+    }
 }
 
 #[test]

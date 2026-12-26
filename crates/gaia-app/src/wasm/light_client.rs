@@ -1,13 +1,13 @@
 //! 08-wasm v10: light clients that are `CosmWasm` contracts.
 //!
 //! A contract keeps its client's state in the store of x/ibc. Clients can be
-//! updated and moved to other code, and prove what the other chain has; creating
-//! them is not implemented.
+//! created, updated and moved to other code, and prove what the other chain has.
 
 use blst::BLST_ERROR;
 use blst::min_pk::{AggregatePublicKey, PublicKey, Signature};
+use celestia_proto::Any;
 use celestia_proto::ibc::core::client::v1::Height;
-use celestia_proto::ibc::lightclients::wasm::v1::{ClientMessage, ClientState};
+use celestia_proto::ibc::lightclients::wasm::v1::{ClientMessage, ClientState, ConsensusState};
 use cosmwasm_std::{Binary, ContractResult, QueryRequest, Response};
 use prost::{Message, Name};
 use sdk::error::go_panic;
@@ -47,6 +47,14 @@ enum SudoMsg<'a> {
     UpdateStateOnMisbehaviour(Update<'a>),
     VerifyMembership(Proof),
     VerifyNonMembership(Proof),
+}
+
+/// `InstantiateMessage`.
+#[derive(Serialize)]
+struct Create {
+    client_state: Binary,
+    consensus_state: Binary,
+    checksum: Binary,
 }
 
 #[derive(Serialize)]
@@ -204,6 +212,10 @@ impl WasmClient<'_> {
             &state.checksum,
             gas_limit,
             |vm| match entry {
+                Entry::Create => {
+                    let info = br#"{"sender":"","funds":[]}"#;
+                    cosmwasm_vm::call_instantiate_raw(vm, &env, info, message)
+                }
                 Entry::Query => cosmwasm_vm::call_query_raw(vm, &env, message),
                 Entry::Sudo => cosmwasm_vm::call_sudo_raw(vm, &env, message),
                 Entry::Migrate => cosmwasm_vm::call_migrate_raw(vm, &env, message),
@@ -237,7 +249,32 @@ impl WasmClient<'_> {
     ) -> Result<Binary> {
         const REASON: &str = "Loading CosmWasm module: sudo";
         let result = self.call(ctx, state, message, (REASON, Entry::Sudo))??;
-        let data = check_response(&result, state)?;
+        self.finish(ctx, state, &result)
+    }
+
+    /// The light client module's `Initialize`, after its checks that the router
+    /// made already.
+    pub(crate) fn create(self, ctx: &mut Context<'_>, state: &Any, consensus: &Any) -> Result<()> {
+        const REASON: &str = "Loading CosmWasm module: instantiate";
+        let state: ClientState = crate::router::decode(state)?;
+        let consensus: ConsensusState = crate::router::decode(consensus)?;
+        if !code::is_stored(ctx, &state.checksum)? {
+            let checksum = hex::encode(&state.checksum);
+            let log = format!("checksum ({checksum}) has not been previously stored");
+            return Err(error(4, &log));
+        }
+        let message = Create {
+            client_state: Binary::from(state.data.as_slice()),
+            consensus_state: Binary::from(consensus.data),
+            checksum: Binary::from(state.checksum.as_slice()),
+        };
+        let result = self.call(ctx, &state, &message, (REASON, Entry::Create))??;
+        self.finish(ctx, &state, &result).map(drop)
+    }
+
+    /// Checks what a contract returned and did to its client.
+    fn finish(self, ctx: &mut Context<'_>, state: &ClientState, result: &[u8]) -> Result<Binary> {
+        let data = check_response(result, state)?;
         let after = self.state_after_call(ctx)?;
         if after.checksum != state.checksum {
             let [before, after] = [state, &after].map(|state| hex::encode(&state.checksum));
@@ -257,7 +294,7 @@ impl WasmClient<'_> {
         // Go's errors about these are not known.
         let unreadable =
             |e: prost::DecodeError| unsupported(&format!("a client that its contract broke ({e})"));
-        let any = celestia_proto::Any::decode(state.as_slice()).map_err(unreadable)?;
+        let any = Any::decode(state.as_slice()).map_err(unreadable)?;
         if any.type_url != ClientState::type_url() {
             let expected = "expected client state type *types.ClientState, got";
             let log = match any.type_url.as_str() {
@@ -300,6 +337,11 @@ impl WasmClient<'_> {
     /// `GetClientLatestHeight`.
     pub(crate) fn latest_height(self, ctx: &mut Context<'_>) -> Result<Height> {
         ibc::route_to(ctx, self.id, CLIENT_TYPE)?;
+        self.stored_height(ctx)
+    }
+
+    /// The light client module's `LatestHeight`.
+    pub(crate) fn stored_height(self, ctx: &mut Context<'_>) -> Result<Height> {
         let state = client_state(ctx, self.id)?;
         Ok(state.and_then(|s| s.latest_height).unwrap_or_default())
     }
@@ -399,6 +441,7 @@ impl WasmClient<'_> {
 
 #[derive(Clone, Copy)]
 enum Entry {
+    Create,
     Query,
     Sudo,
     Migrate,
@@ -410,15 +453,33 @@ fn parse<T: serde::de::DeserializeOwned>(json: &[u8]) -> Result<T> {
         .map_err(|e| unsupported(&format!("a light client's response ({e})")))
 }
 
+fn check_data(data: &[u8]) -> Result<()> {
+    if data.is_empty() {
+        return Err(error(3, "data cannot be empty"));
+    }
+    Ok(())
+}
+
+/// `ClientState.Validate`.
+pub(crate) fn validate_state(state: &Any) -> Result<()> {
+    let state: ClientState = crate::router::decode(state)?;
+    check_data(&state.data)?;
+    code::validate_checksum(&state.checksum)
+}
+
+/// `ConsensusState.ValidateBasic`.
+pub(crate) fn validate_consensus(state: &Any) -> Result<()> {
+    let state: ConsensusState = crate::router::decode(state)?;
+    check_data(&state.data)
+}
+
 /// The message of 08-wasm in a `MsgUpdateClient`, with its `ValidateBasic`.
-pub(crate) fn client_message(any: Option<&celestia_proto::Any>) -> Result<Option<ClientMessage>> {
+pub(crate) fn client_message(any: Option<&Any>) -> Result<Option<ClientMessage>> {
     let Some(any) = any.filter(|any| any.type_url == ClientMessage::type_url()) else {
         return Ok(None);
     };
     let message: ClientMessage = crate::router::decode(any)?;
-    if message.data.is_empty() {
-        return Err(error(3, "data cannot be empty"));
-    }
+    check_data(&message.data)?;
     Ok(Some(message))
 }
 

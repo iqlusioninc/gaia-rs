@@ -1,7 +1,6 @@
 //! Stores and removes the code of light clients, and moves clients to other
 //! code. Only governance may do so.
 
-use celestia_proto::Any;
 pub(crate) use celestia_proto::ibc::lightclients::wasm::v1::{
     MsgMigrateContract, MsgRemoveChecksum, MsgStoreCode,
 };
@@ -42,7 +41,7 @@ fn validate_signer(signer: &str) -> Result<()> {
 }
 
 /// `ValidateWasmChecksum`.
-fn validate_checksum(checksum: &[u8]) -> Result<()> {
+pub(super) fn validate_checksum(checksum: &[u8]) -> Result<()> {
     match checksum.len() {
         0 => Err(error(4, "checksum cannot be empty")),
         32 => Ok(()),

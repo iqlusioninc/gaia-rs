@@ -140,7 +140,9 @@ routes! {
     ibc::MsgTimeoutOnClose => |ctx: &mut _, msg: &_| {
         ibc::time_out_on_close(ctx, router, msg)
     },
-    handshake::MsgCreateClient => handshake::create_client,
+    handshake::MsgCreateClient => |ctx: &mut _, msg: &_| {
+        handshake::create_client(ctx, router.contracts, msg)
+    },
     handshake::MsgConnectionOpenInit => handshake::connection_open_init,
     handshake::MsgConnectionOpenTry => handshake::connection_open_try,
     handshake::MsgConnectionOpenAck => handshake::connection_open_ack,
@@ -241,6 +243,7 @@ fn validate_others(msg: &Any) -> Option<Result<()>> {
         feemarket::MsgParams => |msg: &feemarket::MsgParams| {
             sdk::address::acc_from_bech32(&msg.authority).map(|_| ())
         },
+        handshake::MsgCreateClient => handshake::validate_create,
         ibc_v2::MsgSendPacket => ibc_v2::validate_send,
         ibc_v2::MsgRecvPacket => ibc_v2::validate_receive,
         ibc_v2::MsgAcknowledgement => ibc_v2::validate_acknowledgement,
