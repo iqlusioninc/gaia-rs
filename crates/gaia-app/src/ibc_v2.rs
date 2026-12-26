@@ -13,9 +13,9 @@ use x_ibc::client::Status;
 use x_ibc::errors::{client as client_v1_errors, commitment as commitment_errors};
 use x_ibc::{height, host};
 
-use crate::ibc::{check_relayer, route_to};
+use crate::ibc::{self, check_relayer};
 use crate::wasm::Contracts;
-use crate::wasm::light_client::{CLIENT_TYPE, WasmClient};
+use crate::wasm::light_client::WasmClient;
 use crate::{transfer, unsupported};
 
 const STORE: &str = x_ibc::STORE_KEY;
@@ -269,7 +269,7 @@ pub(crate) fn send_transfer(
     data: Vec<u8>,
 ) -> Result<u64> {
     // `MsgSendPacket.ValidateBasic`
-    host::client_identifier_validator(id)?;
+    ibc::client_identifier(id)?;
     if timeout == 0 {
         return Err(error(8, "timeout must not be 0"));
     }
@@ -317,9 +317,8 @@ fn send(
         error(2, &log)
     })?;
 
-    route_to(ctx, id, CLIENT_TYPE)?;
     let client = WasmClient { contracts, id };
-    let status = client.status(ctx)?;
+    let status = ibc::client_status(ctx, Some(contracts), id)?;
     if status != Status::Active {
         let log = format!("client ({id}) status is {}", status.as_str());
         return Err(client_v1_errors::client_not_active(log));

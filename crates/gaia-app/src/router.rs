@@ -111,6 +111,10 @@ routes! {
     ibc::MsgUpdateClient => |ctx: &mut _, msg: &_| {
         ibc::update_client(ctx, router.contracts, msg)
     },
+    ibc::MsgSubmitMisbehaviour => |ctx: &mut _, msg: &_| {
+        ibc::submit_misbehaviour(ctx, router.contracts, msg)
+    },
+    ibc::MsgUpgradeClient => ibc::upgrade_client,
     ibc::MsgRecoverClient => ibc::recover_client,
     ibc::MsgRecvPacket => |ctx: &mut _, msg: &_| ibc::recv_packet(ctx, router, msg),
     ibc::MsgAcknowledgement => |ctx: &mut _, msg: &_| ibc::acknowledge(ctx, router, msg),
@@ -296,13 +300,20 @@ fn validate(msg: &Any) -> Result<()> {
     if msg.type_url == ibc_v2::MsgTimeout::type_url() {
         return ibc_v2::validate_timeout(&decode(msg)?);
     }
-    if msg.type_url == ibc::MsgUpdateClient::type_url()
-        && let Some(checked) = ibc::validate_wasm_update(&decode(msg)?)
-    {
+    let update = if msg.type_url == ibc::MsgUpdateClient::type_url() {
+        let msg: ibc::MsgUpdateClient = decode(msg)?;
+        ibc::validate_wasm_update(&msg.client_id, msg.client_message.as_ref(), &msg.signer)
+    } else if msg.type_url == ibc::MsgSubmitMisbehaviour::type_url() {
+        let msg: ibc::MsgSubmitMisbehaviour = decode(msg)?;
+        ibc::validate_wasm_update(&msg.client_id, msg.misbehaviour.as_ref(), &msg.signer)
+    } else {
+        None
+    };
+    if let Some(checked) = update {
         return checked;
     }
     handshake::check_supported(msg)?;
-    x_ibc::msgs::validate_basic(msg).unwrap_or(Ok(()))?;
+    ibc::validate_basic(msg)?;
     handshake::check_limits(msg)
 }
 

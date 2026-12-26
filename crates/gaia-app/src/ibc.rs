@@ -3,7 +3,16 @@
 //! The shared `x/ibc` ports v8, which reads other keys and so uses another
 //! amount of gas. Its light client, storage and proofs are the same.
 
+mod recover;
+mod upgrade;
+mod validate;
+
+pub(crate) use recover::{MsgRecoverClient, recover_client};
+pub(crate) use upgrade::{MsgUpgradeClient, upgrade_client};
+pub(crate) use validate::{client_identifier, validate_basic};
+
 use celestia_core_proto::abci::Event;
+use celestia_proto::Any;
 use celestia_proto::ibc::core::channel::v1::{
     Channel, Counterparty, MsgAcknowledgementResponse, MsgRecvPacketResponse,
     MsgTimeoutOnCloseResponse, MsgTimeoutResponse, Order, Packet, ResponseResultType, State,
@@ -12,15 +21,15 @@ pub(crate) use celestia_proto::ibc::core::channel::v1::{
     MsgAcknowledgement, MsgRecvPacket, MsgTimeout, MsgTimeoutOnClose,
 };
 use celestia_proto::ibc::core::client::v1::{
-    Height, MsgRecoverClientResponse, MsgUpdateClientResponse,
+    Height, MsgSubmitMisbehaviourResponse, MsgUpdateClientResponse,
 };
-pub(crate) use celestia_proto::ibc::core::client::v1::{MsgRecoverClient, MsgUpdateClient};
+pub(crate) use celestia_proto::ibc::core::client::v1::{MsgSubmitMisbehaviour, MsgUpdateClient};
 use celestia_proto::ibc::core::connection::v1::{ConnectionEnd, State as ConnectionState};
 use celestia_proto::ibc::lightclients::tendermint::v1::ClientState as TendermintState;
 use prost::Message;
 use sdk::error::go_panic;
 use sdk::event::event;
-use sdk::{Context, Result};
+use sdk::{Context, Result, SdkError};
 use x_ibc::client::{ClientMessage, ClientState, Status};
 use x_ibc::errors::{
     channel as channel_errors, client as client_errors, connection as connection_errors,
@@ -40,12 +49,24 @@ const ACKNOWLEDGED: &str = "acknowledge_packet";
 
 /// `ClientKeeper.Route`, for a client of the type `expected`.
 pub(crate) fn route_to(ctx: &mut Context<'_>, client_id: &str, expected: &str) -> Result<()> {
-    let client_type = client_id.rsplit_once('-').map_or("", |(name, _)| name);
-    let params = client::get_params(ctx)?;
-    if client_type != expected || !client::is_allowed_client(&params, client_type) {
-        return Err(unsupported(&format!("the light client {client_id}")));
+    let client_type = parse_identifier(client_id)
+        .map_err(|e| e.wrap(format!("unable to parse client identifier {client_id}")))?;
+    if !client::is_allowed_client(&client::get_params(ctx)?, client_type) {
+        return Err(client_errors::invalid_client_type(format!(
+            "client ({client_id}) type {client_type} is not in the allowed client list"
+        )));
     }
-    Ok(())
+    match client_type {
+        _ if client_type == expected => Ok(()),
+        TENDERMINT | light_client::CLIENT_TYPE | client::LOCALHOST_CLIENT_ID => {
+            Err(unsupported(&format!("the light client {client_id}")))
+        }
+        _ => Err(SdkError::new(
+            client_errors::CODESPACE,
+            32,
+            format!("{client_id}: light client module route not found"),
+        )),
+    }
 }
 
 pub(crate) fn route(ctx: &mut Context<'_>, client_id: &str) -> Result<()> {
@@ -60,26 +81,47 @@ pub(crate) fn client_state(ctx: &mut Context<'_>, client_id: &str) -> Result<Ten
     }
 }
 
-/// `ParseClientIdentifier`: the client's type, if the identifier is valid.
+/// The client's type, if the identifier is valid.
 pub(crate) fn client_type(id: &str) -> Option<&str> {
+    parse_identifier(id).ok()
+}
+
+/// `ParseClientIdentifier`: the client's type.
+fn parse_identifier(id: &str) -> Result<&str> {
     if id == client::LOCALHOST_CLIENT_ID {
-        return Some(id);
+        return Ok(id);
     }
+    let invalid = || {
+        let log = format!(
+            "invalid client identifier {id} is not in format: `{{client-type}}-{{N}}`: \
+             invalid identifier"
+        );
+        SdkError::new("host", 2, log)
+    };
     let is_word = |c: char| c.is_ascii_alphanumeric() || c == '_';
-    let (name, sequence) = id.rsplit_once('-')?;
+    let (name, sequence) = id.rsplit_once('-').ok_or_else(invalid)?;
     let is_valid = name.starts_with(is_word)
         && name.ends_with(is_word)
         && name.chars().all(|c| is_word(c) || c == '-')
         && (1..=20).contains(&sequence.len())
-        && sequence.bytes().all(|c| c.is_ascii_digit())
-        && sequence.parse::<u64>().is_ok();
-    is_valid.then_some(name)
+        && sequence.bytes().all(|c| c.is_ascii_digit());
+    if !is_valid {
+        return Err(invalid());
+    }
+    if sequence.parse::<u64>().is_err() {
+        return Err(x_ibc::errors::unregistered(format!(
+            "failed to parse client identifier sequence: \
+             strconv.ParseUint: parsing \"{sequence}\": value out of range"
+        )));
+    }
+    Ok(name)
 }
 
-/// `GetClientStatus`, for a client of any type.
+/// `GetClientStatus`, for a client of any type. It needs contracts for those of
+/// 08-wasm.
 pub(crate) fn client_status(
     ctx: &mut Context<'_>,
-    contracts: &Contracts,
+    contracts: Option<&Contracts>,
     id: &str,
 ) -> Result<Status> {
     let Some(client_type) = client_type(id) else {
@@ -90,17 +132,33 @@ pub(crate) fn client_status(
     }
     match client_type {
         TENDERMINT => status(ctx, id),
-        light_client::CLIENT_TYPE => WasmClient { contracts, id }.status(ctx),
+        light_client::CLIENT_TYPE => match contracts {
+            Some(contracts) => WasmClient { contracts, id }.status(ctx),
+            None => Err(unsupported(&format!("the light client {id}"))),
+        },
         client::LOCALHOST_CLIENT_ID => Ok(Status::Active),
         _ => Ok(Status::Unauthorized),
     }
 }
 
-/// Finds a client and checks that its status is active.
-pub(crate) fn active_client(ctx: &mut Context<'_>, client_id: &str) -> Result<()> {
+/// Finds a client and checks that its status is active, before `doing`
+/// something with it.
+fn active_client(ctx: &mut Context<'_>, doing: &str, client_id: &str) -> Result<()> {
     route(ctx, client_id)?;
     let status = status(ctx, client_id)?;
-    check_active(client_id, status)
+    check_active(doing, client_id, status)
+}
+
+/// The same for connections and channels, which have other errors.
+pub(crate) fn check_status(ctx: &mut Context<'_>, client_id: &str) -> Result<()> {
+    let status = client_status(ctx, None, client_id)?;
+    if status == Status::Active {
+        return Ok(());
+    }
+    Err(client_errors::client_not_active(format!(
+        "client ({client_id}) status is {}",
+        status.as_str()
+    )))
 }
 
 pub(crate) fn status(ctx: &mut Context<'_>, client_id: &str) -> Result<Status> {
@@ -111,68 +169,28 @@ pub(crate) fn status(ctx: &mut Context<'_>, client_id: &str) -> Result<Status> {
     }
 }
 
-/// `RecoverClient`: governance lets an expired or frozen client go on from the
-/// state of another one. A failed proposal keeps the error's text.
-pub(crate) fn recover_client(
-    ctx: &mut Context<'_>,
-    msg: &MsgRecoverClient,
-) -> Result<MsgRecoverClientResponse> {
-    let governance = x_staking::msgs::gov_authority()?;
-    if msg.signer != governance {
-        return Err(x_ibc::errors::ibc::unauthorized(format!(
-            "expected {governance}, got {}",
-            msg.signer
-        )));
-    }
-    recover(ctx, &msg.subject_client_id, &msg.substitute_client_id)
-        .map_err(|e| e.wrap("client recovery failed"))?;
-    Ok(MsgRecoverClientResponse {})
-}
-
-fn recover(ctx: &mut Context<'_>, subject: &str, substitute: &str) -> Result<()> {
-    route(ctx, subject)?;
-    route(ctx, substitute)?;
-    let found = status(ctx, subject)?;
-    if found == Status::Active {
-        return Err(client_errors::invalid_recovery_client(format!(
-            "cannot recover subject client ({subject}) with status {}",
-            found.as_str()
-        )));
-    }
-    let found = status(ctx, substitute)?;
-    if found != Status::Active {
-        return Err(client_errors::client_not_active(format!(
-            "cannot recover client using substitute client ({substitute}) with status {}",
-            found.as_str()
-        )));
-    }
-    // The shared one puts its other errors in other words than v10.
-    client::recover_client(ctx, subject, substitute)
-        .map_err(|e| unsupported(&format!("a failed client recovery ({e})")))
-}
-
-pub(crate) fn check_active(client_id: &str, status: Status) -> Result<()> {
+pub(crate) fn check_active(doing: &str, client_id: &str, status: Status) -> Result<()> {
     if status == Status::Active {
         return Ok(());
     }
     Err(client_errors::client_not_active(format!(
-        "client ({client_id}) has status {}",
+        "cannot {doing} client ({client_id}) with status {}",
         status.as_str()
     )))
 }
 
 /// `MsgUpdateClient.ValidateBasic` with a message for a client of 08-wasm.
-/// `None` for other clients.
-pub(crate) fn validate_wasm_update(msg: &MsgUpdateClient) -> Option<Result<()>> {
-    let message = light_client::client_message(msg.client_message.as_ref()).transpose()?;
-    let signer = sdk::address::acc_from_bech32_go_v(&msg.signer).map_err(|e| {
+/// `None` for messages for other clients.
+pub(crate) fn validate_wasm_update(
+    id: &str,
+    message: Option<&Any>,
+    signer: &str,
+) -> Option<Result<()>> {
+    let message = light_client::client_message(message).transpose()?;
+    let signer = sdk::address::acc_from_bech32_go_v(signer).map_err(|e| {
         x_ibc::errors::ibc::invalid_address(format!("string could not be parsed as address: {e}"))
     });
-    Some(
-        signer
-            .and(message)
-            .and_then(|_| host::client_identifier_validator(&msg.client_id)),
-    )
+    Some(signer.and(message).and_then(|_| client_identifier(id)))
 }
 
 pub(crate) fn update_client(
@@ -180,14 +198,28 @@ pub(crate) fn update_client(
     contracts: &Contracts,
     msg: &MsgUpdateClient,
 ) -> Result<MsgUpdateClientResponse> {
-    let id = msg.client_id.as_str();
-    check_relayer(ctx, id, &msg.signer)?;
-    let any = msg.client_message.as_ref();
+    check_relayer(ctx, &msg.client_id, &msg.signer)?;
+    update(ctx, contracts, &msg.client_id, msg.client_message.as_ref())?;
+    Ok(MsgUpdateClientResponse {})
+}
+
+/// Does the same as `update_client`, except that anyone may send it.
+pub(crate) fn submit_misbehaviour(
+    ctx: &mut Context<'_>,
+    contracts: &Contracts,
+    msg: &MsgSubmitMisbehaviour,
+) -> Result<MsgSubmitMisbehaviourResponse> {
+    update(ctx, contracts, &msg.client_id, msg.misbehaviour.as_ref())?;
+    Ok(MsgSubmitMisbehaviourResponse {})
+}
+
+/// The keeper's `UpdateClient`.
+fn update(ctx: &mut Context<'_>, contracts: &Contracts, id: &str, any: Option<&Any>) -> Result<()> {
     let (client_type, heights) = if let Some(message) = light_client::client_message(any)? {
         route_to(ctx, id, light_client::CLIENT_TYPE)?;
         let client = WasmClient { contracts, id };
         let status = client.status(ctx)?;
-        check_active(id, status)?;
+        check_active("update", id, status)?;
         (light_client::CLIENT_TYPE, client.update(ctx, message)?)
     } else {
         (TENDERMINT, update_tendermint(ctx, id, any)?)
@@ -209,7 +241,7 @@ pub(crate) fn update_client(
         event(name, attributes),
         event("message", [("module", "ibc_client")]),
     ]);
-    Ok(MsgUpdateClientResponse {})
+    Ok(())
 }
 
 /// The configuration that IBC v2 has for a client.
@@ -244,12 +276,18 @@ pub(crate) fn check_relayer(ctx: &mut Context<'_>, id: &str, signer: &str) -> Re
 fn update_tendermint(
     ctx: &mut Context<'_>,
     id: &str,
-    message: Option<&celestia_proto::Any>,
+    message: Option<&Any>,
 ) -> Result<Option<Vec<Height>>> {
     let ClientMessage::Tendermint(message) = ClientMessage::from_any(message)? else {
         return Err(unsupported("a solo machine's client message"));
     };
-    active_client(ctx, id)?;
+    if id == client::LOCALHOST_CLIENT_ID {
+        route_to(ctx, id, id)?;
+        return Err(client_errors::update_client_failed(
+            "client message verification is unsupported by the localhost client",
+        ));
+    }
+    active_client(ctx, "update", id)?;
     let state = client_state(ctx, id)?;
     tm::verify_client_message(ctx, id, &state, &message)?;
     // Go loads the state again for each step, which costs gas.
@@ -319,7 +357,11 @@ pub(crate) fn verify_after(
     let path = commitment::apply_prefix(counterparty.prefix.as_ref(), &path)?;
 
     let id = connection.client_id.as_str();
-    active_client(ctx, id)?;
+    let doing = match value {
+        Some(_) => "call verify membership on",
+        None => "call verify non membership on",
+    };
+    active_client(ctx, doing, id)?;
     let state = client_state(ctx, id)?;
     tm::verify_membership(
         ctx,
@@ -412,7 +454,8 @@ pub(crate) fn send_packet(ctx: &mut Context<'_>, mut packet: Packet) -> Result<P
         .map_err(|e| e.wrap("constructed packet failed basic validation"))?;
 
     let client = connection_of(ctx, &channel)?.client_id;
-    active_client(ctx, &client).map_err(|e| e.wrap("cannot send packet"))?;
+    let status = client_status(ctx, None, &client)?;
+    check_active("send packet using", &client, status)?;
     route(ctx, &client)?;
     let latest = client_state(ctx, &client)?
         .latest_height
