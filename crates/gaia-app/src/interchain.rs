@@ -1,18 +1,23 @@
-//! Interchain accounts (ICS-27) that accounts of this chain control. They can
-//! be registered but not used yet.
+//! Interchain accounts (ICS-27) that accounts of this chain control on others.
 
 pub(crate) mod host;
 
 use celestia_proto::ibc::applications::interchain_accounts::controller::v1::Params;
 pub(crate) use celestia_proto::ibc::applications::interchain_accounts::controller::v1::{
-    MsgRegisterInterchainAccount, MsgRegisterInterchainAccountResponse,
+    MsgRegisterInterchainAccount, MsgRegisterInterchainAccountResponse, MsgSendTx,
+    MsgSendTxResponse,
 };
-use celestia_proto::ibc::applications::interchain_accounts::v1::Metadata;
-use celestia_proto::ibc::core::channel::v1::{Channel, Counterparty, Order, State};
+use celestia_proto::ibc::applications::interchain_accounts::v1::{
+    InterchainAccountPacketData, Metadata,
+};
+use celestia_proto::ibc::core::channel::v1::{Channel, Counterparty, Order, Packet, State};
+use celestia_proto::ibc::core::client::v1::Height;
 use celestia_proto::ibc::core::connection::v1::ConnectionEnd;
+use cosmwasm_std::Binary;
 use prost::Message;
 use sdk::error::{go_panic, sdk as errors};
 use sdk::{Context, Result, SdkError};
+use serde::{Deserialize, Serialize};
 use x_ibc::errors::{
     channel as channel_errors, connection as connection_errors, ibc as ibc_errors,
 };
@@ -20,6 +25,7 @@ use x_ibc::{channel, connection, host as identifiers};
 use x_icahost::host::{metadata_from_version, metadata_json};
 
 use crate::handshake::{self, Proposal};
+use crate::{ibc, unsupported, wasm};
 
 const STORE: &str = "icacontroller";
 const PARAMS: &[u8] = b"params";
@@ -28,6 +34,10 @@ const HOST_PORT: &str = "icahost";
 const VERSION: &str = "ics27-1";
 const ENCODINGS: [&str; 2] = ["proto3", "proto3json"];
 const TX_TYPE: &str = "sdk_multi_msg";
+/// `EXECUTE_TX`, the only type of packet.
+const EXECUTE: i32 = 1;
+/// `MaxMemoCharLength`.
+const MAX_MEMO: usize = 32_768;
 /// `MaximumOwnerLength`.
 const MAX_OWNER: usize = 2048;
 /// `DefaultMaxAddrLength`.
@@ -42,11 +52,15 @@ fn error(code: u32, log: &str) -> SdkError {
         2 => "unknown data type",
         3 => "account already exist",
         5 => "invalid message sent to channel end",
+        6 => "invalid outgoing data",
+        8 => "interchain account not found",
         10 => "active channel already set for this owner",
+        11 => "no active channel for this owner",
         12 => "invalid interchain accounts version",
         13 => "invalid account address",
         15 => "invalid controller port",
         16 => "invalid host port",
+        17 => "timeout timestamp must be in the future",
         18 => "codec is not supported",
         19 => "invalid account reopening",
         _ => "interchain accounts",
@@ -119,6 +133,117 @@ pub(crate) fn register(
         channel_id: opened.channel_id,
         port_id: port,
     })
+}
+
+/// `InterchainAccountPacketData.ValidateBasic`.
+fn validate_data(data: &InterchainAccountPacketData) -> Result<()> {
+    let problem = if data.r#type == 0 {
+        "packet data type cannot be unspecified"
+    } else if data.data.is_empty() {
+        "packet data cannot be empty"
+    } else if data.memo.len() > MAX_MEMO {
+        "packet data memo is too long"
+    } else {
+        return Ok(());
+    };
+    Err(error(6, problem).wrap("invalid interchain account packet data"))
+}
+
+/// `MsgSendTx.ValidateBasic`.
+pub(crate) fn validate_send(msg: &MsgSendTx) -> Result<()> {
+    identifiers::connection_identifier_validator(&msg.connection_id)
+        .map_err(|e| e.wrap("invalid connection ID"))?;
+    if msg.owner.trim().is_empty() {
+        return Err(ibc_errors::invalid_address("owner address cannot be empty"));
+    }
+    if msg.owner.len() > MAX_OWNER {
+        let log = format!("owner address must not exceed {MAX_OWNER} bytes");
+        return Err(ibc_errors::invalid_address(log));
+    }
+    validate_data(&msg.packet_data.clone().unwrap_or_default())?;
+    if msg.relative_timeout == 0 {
+        return Err(ibc_errors::invalid_request(
+            "relative timeout cannot be zero",
+        ));
+    }
+    Ok(())
+}
+
+/// The message server's `SendTx`: sends messages for an account to run.
+pub(crate) fn send(ctx: &mut Context<'_>, msg: &MsgSendTx) -> Result<MsgSendTxResponse> {
+    let port = format!("{PORT_PREFIX}{}", msg.owner);
+    let now = u64::try_from(x_ibc::lightclients::tendermint::block_time(ctx))
+        .map_err(|e| go_panic(e.to_string()))?;
+    let timeout_timestamp = now.wrapping_add(msg.relative_timeout);
+    check_enabled(ctx)?;
+    let Some((id, Some(State::Open))) = active_channel(ctx, &port, &msg.connection_id)? else {
+        let log = format!(
+            "failed to retrieve active channel on connection {} for port {port}",
+            msg.connection_id
+        );
+        return Err(error(11, &log));
+    };
+    if now >= timeout_timestamp {
+        return Err(error(17, "the timeout overflows"));
+    }
+    let data = msg.packet_data.clone().unwrap_or_default();
+    validate_data(&data)?;
+    let packet = Packet {
+        source_port: port,
+        source_channel: id,
+        data: encode_data(&data)?,
+        timeout_height: Some(Height::default()),
+        timeout_timestamp,
+        ..Packet::default()
+    };
+    let packet = ibc::send_packet(ctx, packet)?;
+    check_callback(ctx, &packet)?;
+    Ok(MsgSendTxResponse {
+        sequence: packet.sequence,
+    })
+}
+
+/// `InterchainAccountPacketData.GetBytes`.
+fn encode_data(data: &InterchainAccountPacketData) -> Result<Vec<u8>> {
+    #[derive(Serialize)]
+    struct Data<'a> {
+        r#type: &'a str,
+        data: Binary,
+        memo: &'a str,
+    }
+    if data.r#type != EXECUTE {
+        return Err(unsupported("an unknown type of interchain account packet"));
+    }
+    wasm::go_json(&Data {
+        r#type: "TYPE_EXECUTE_TX",
+        data: Binary::from(&*data.data),
+        memo: &data.memo,
+    })
+    .map_err(|failure| failure.error)
+}
+
+/// Stops at a packet whose memo may ask for a contract to be called. The
+/// callbacks middleware reads the channel's version before the memo.
+fn check_callback(ctx: &mut Context<'_>, packet: &Packet) -> Result<()> {
+    channel::get_channel(ctx, &packet.source_port, &packet.source_channel)?;
+    #[derive(Deserialize)]
+    struct Data {
+        memo: String,
+    }
+    let memo = serde_json::from_slice(&packet.data).map(|data: Data| data.memo);
+    // The name may be written with escapes.
+    if memo.is_ok_and(|memo| !memo.contains("src_callback") && !memo.contains('\\')) {
+        return Ok(());
+    }
+    Err(unsupported("a callback from an interchain account"))
+}
+
+/// The controller's `OnAcknowledgementPacket` and `OnTimeoutPacket`, which only
+/// tell a contract that asked for it.
+pub(crate) fn settle_packet(ctx: &mut Context<'_>, packet: &Packet) -> Result<()> {
+    check_enabled(ctx)?;
+    hop_of(ctx, &packet.source_port, &packet.source_channel)?;
+    check_callback(ctx, packet)
 }
 
 fn key(prefix: &str, port: &str, connection: &str) -> Vec<u8> {
@@ -348,6 +473,8 @@ fn reopen(
     Ok(())
 }
 
+#[cfg(test)]
+mod packet_tests;
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, reason = "tests fail by panicking")]

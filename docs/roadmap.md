@@ -46,6 +46,9 @@ long range of blocks. This decides whether the later stages are worth doing.
    are of light clients, connections, and the channels of transfers and
    interchain accounts. Asking for a connection, closing a channel first,
    channels of contracts and `MsgTimeoutOnClose` have only unit tests.
+   Nor is a packet of an interchain account in these blocks. The tests repeat
+   one that mainnet received over an ordered channel, and one that it sent and
+   its acknowledgement. Timeouts on ordered channels have only unit tests.
    The other listed messages are not checked against mainnet's app hashes yet.
    Nor are x/wasm's messages other than those above, the other messages that
    only governance can send, calls that a grant with a limit on funds allows,
@@ -66,10 +69,11 @@ long range of blocks. This decides whether the later stages are worth doing.
      verifying other packets.
    - IBC v2 other than sending tokens through such a light client, and timeouts
      of these packets.
-   - The packets of interchain accounts, on both sides.
+   - Messages in JSON for this chain's interchain accounts, and any that cannot
+     be read.
    - Creating light clients other than Tendermint's, upgrading clients, and
      `MsgSubmitMisbehaviour`.
-   - Packets on ordered channels, and most invalid memos to forward a packet.
+   - Most invalid memos to forward a packet.
    - Callbacks for transfers over IBC v2 and from interchain accounts.
    - The messages of `ratelimit`, and `MsgUpdateParams` of `tokenfactory`.
 

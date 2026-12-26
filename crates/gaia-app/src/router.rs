@@ -130,6 +130,7 @@ routes! {
         ibc_v2::time_out(ctx, router.contracts, msg)
     },
     interchain::MsgRegisterInterchainAccount => interchain::register,
+    interchain::MsgSendTx => interchain::send,
     transfer::MsgTransfer => |ctx: &mut _, msg: &_| transfer::transfer(ctx, *router, msg),
     tokenfactory::MsgMint => tokenfactory::handle_mint,
     tokenfactory::MsgBurn => tokenfactory::handle_burn,
@@ -169,13 +170,17 @@ impl<'a> Router<'a> {
     }
 }
 
+pub(crate) fn has_handler(type_url: &str) -> bool {
+    // Gaia may well know a message that is not routed here.
+    is_routed(type_url) || wasm::is_wasm_message(type_url) || {
+        unsupported(type_url);
+        false
+    }
+}
+
 impl MsgRouter for Router<'_> {
     fn has_handler(&self, type_url: &str) -> bool {
-        // Gaia may well know a message that is not routed here.
-        is_routed(type_url) || wasm::is_wasm_message(type_url) || {
-            unsupported(type_url);
-            false
-        }
+        has_handler(type_url)
     }
 
     fn validate_basic(&self, msg: &Any) -> Result<()> {
@@ -206,6 +211,9 @@ impl MsgRouter for Router<'_> {
         }
         if msg.type_url == interchain::MsgRegisterInterchainAccount::type_url() {
             return interchain::validate_register(&decode(msg)?);
+        }
+        if msg.type_url == interchain::MsgSendTx::type_url() {
+            return interchain::validate_send(&decode(msg)?);
         }
         if msg.type_url == ibc_v2::MsgTimeout::type_url() {
             return ibc_v2::validate_timeout(&decode(msg)?);

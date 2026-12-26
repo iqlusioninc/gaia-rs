@@ -28,11 +28,11 @@ use x_ibc::errors::{
 use x_ibc::lightclients::tendermint as tm;
 use x_ibc::{channel, client, commitment, connection, height, host};
 
+use crate::handshake::{Module, module_of};
 use crate::router::Router;
 use crate::wasm::Contracts;
 use crate::wasm::light_client::{self, WasmClient};
-use crate::wasm::packets;
-use crate::{ratelimit, transfer, unsupported};
+use crate::{interchain, ratelimit, transfer, unsupported};
 
 const STORE: &str = x_ibc::STORE_KEY;
 pub(crate) const TENDERMINT: &str = "07-tendermint";
@@ -415,6 +415,16 @@ fn check_version(channel: &Channel) -> Result<()> {
     Err(unsupported(&format!("the channel version {version}")))
 }
 
+/// Fails for a packet that is not the next one of an ordered channel.
+fn check_order(sequence: u64, next: u64) -> Result<()> {
+    if sequence != next {
+        return Err(channel_errors::packet_sequence_out_of_order(format!(
+            "packet sequence {sequence} is not the next sequence {next}"
+        )));
+    }
+    Ok(())
+}
+
 /// `ChannelKeeper.AcknowledgePacket`: whether the packet was still pending.
 fn settle(ctx: &mut Context<'_>, packet: &Packet, msg: &MsgAcknowledgement) -> Result<bool> {
     let (port, id) = (&packet.source_port, &packet.source_channel);
@@ -457,8 +467,14 @@ fn settle(ctx: &mut Context<'_>, packet: &Packet, msg: &MsgAcknowledgement) -> R
         &proof_height,
     )
     .map_err(|e| e.wrap("failed packet acknowledgement verification"))?;
-    if channel.ordering != Order::Unordered as i32 {
-        return Err(unsupported("an ordered channel"));
+    if channel.ordering() == Order::Ordered {
+        let next = channel::get_next_sequence_ack(ctx, port, id)?.ok_or_else(|| {
+            channel_errors::sequence_ack_not_found(format!(
+                "source port: {port}, source channel: {id}"
+            ))
+        })?;
+        check_order(packet.sequence, next)?;
+        channel::set_next_sequence_ack(ctx, port, id, next.wrapping_add(1))?;
     }
     ctx.delete(
         STORE,
@@ -477,11 +493,7 @@ pub(crate) fn acknowledge(
     let relayer = x_transfer::relay::acc_address(&msg.signer)
         .map_err(|e| e.wrap("Invalid address for msg Signer"))?;
     let packet = msg.packet.clone().unwrap_or_default();
-    let is_contract_s = packets::has_port(&packet.source_port);
-    if packet.source_port != transfer::PORT && !is_contract_s {
-        let port = &packet.source_port;
-        return Err(unsupported(&format!("a packet from the port {port}")));
-    }
+    let module = module_of(&packet.source_port)?;
     let branch = ctx.branch();
     let was_pending =
         settle(ctx, &packet, msg).map_err(|e| e.wrap("acknowledge packet verification failed"))?;
@@ -494,10 +506,13 @@ pub(crate) fn acknowledge(
     ctx.write(branch);
     let ack = &msg.acknowledgement;
     let relayer = x_auth::bech32(&relayer)?;
-    if is_contract_s {
-        router.acknowledge_packet(ctx, &packet, ack, &relayer)
-    } else {
-        transfer::send::acknowledge_packet(ctx, *router, &packet, ack, &relayer)
+    match module {
+        Module::Contracts => router.acknowledge_packet(ctx, &packet, ack, &relayer),
+        Module::Controller => interchain::settle_packet(ctx, &packet),
+        Module::Host => Err(interchain::host::sends_nothing()),
+        Module::Transfer => {
+            transfer::send::acknowledge_packet(ctx, *router, &packet, ack, &relayer)
+        }
     }
     .map_err(|e| e.wrap("acknowledge packet callback failed"))?;
     Ok(MsgAcknowledgementResponse {
@@ -534,6 +549,29 @@ fn timeout_event(packet: &Packet, channel: &Channel) -> [Event; 2] {
     ]
 }
 
+/// The events of an ordered channel that closes as a packet timed out.
+fn closed_event(packet: &Packet, channel: &Channel) -> [Event; 2] {
+    let counterparty = channel.counterparty.clone().unwrap_or_default();
+    let attributes = [
+        ("port_id", packet.source_port.clone()),
+        ("channel_id", packet.source_channel.clone()),
+        ("counterparty_port_id", counterparty.port_id),
+        ("counterparty_channel_id", counterparty.channel_id),
+        (
+            "connection_id",
+            channel.connection_hops.first().cloned().unwrap_or_default(),
+        ),
+        (
+            "packet_channel_ordering",
+            channel::order_name(channel.ordering).into_owned(),
+        ),
+    ];
+    [
+        event("channel_close", attributes),
+        event("message", [("module", "ibc_channel")]),
+    ]
+}
+
 /// The channel that a packet was sent through, and its connection.
 fn source_of(ctx: &mut Context<'_>, packet: &Packet) -> Result<(Channel, ConnectionEnd)> {
     let (port, id) = (&packet.source_port, &packet.source_channel);
@@ -566,36 +604,53 @@ fn is_pending(ctx: &mut Context<'_>, packet: &Packet) -> Result<bool> {
     Ok(true)
 }
 
-/// Verifies that a packet was not received, and forgets it.
-fn give_up(
+/// Verifies that the other chain, whose next packet is `next` if the channel is
+/// ordered, did not receive a packet.
+fn verify_unreceived(
     ctx: &mut Context<'_>,
     packet: &Packet,
     (channel, connection): (&Channel, &ConnectionEnd),
+    next: u64,
     proof: &[u8],
     proof_height: &Height,
 ) -> Result<()> {
-    if channel.ordering != Order::Unordered as i32 {
-        return Err(unsupported("an ordered channel"));
+    let (port, id) = (&packet.destination_port, &packet.destination_channel);
+    if channel.ordering() == Order::Ordered {
+        let key = host::next_sequence_recv_key(port, id);
+        let entry = (&*key, Some(&next.to_be_bytes()[..]));
+        return verify(ctx, connection, entry, proof, proof_height)
+            .map_err(|e| e.wrap("failed next sequence receive verification"));
     }
-    let key = host::packet_receipt_key(
-        &packet.destination_port,
-        &packet.destination_channel,
-        packet.sequence,
-    );
+    let key = host::packet_receipt_key(port, id, packet.sequence);
     verify(ctx, connection, (&key, None), proof, proof_height)
-        .map_err(|e| e.wrap("failed packet receipt absence verification"))?;
+        .map_err(|e| e.wrap("failed packet receipt absence verification"))
+}
+
+/// Whether the other chain claims to have received a packet of an ordered
+/// channel.
+fn was_received(packet: &Packet, channel: &Channel, next: u64) -> bool {
+    channel.ordering() == Order::Ordered && next > packet.sequence
+}
+
+/// `timeoutExecuted`: forgets a packet, and closes its channel if it is ordered.
+fn give_up(ctx: &mut Context<'_>, packet: &Packet, channel: &mut Channel) -> Result<()> {
     let (port, id) = (&packet.source_port, &packet.source_channel);
     ctx.delete(
         STORE,
         &host::packet_commitment_key(port, id, packet.sequence),
     )?;
+    if channel.ordering() == Order::Ordered {
+        channel.set_state(State::Closed);
+        channel::set_channel(ctx, port, id, channel)?;
+        ctx.events.emit_all(closed_event(packet, channel));
+    }
     ctx.events.emit_all(timeout_event(packet, channel));
     Ok(())
 }
 
 /// `ChannelKeeper.TimeoutPacket`: whether the packet was still pending.
 fn expire(ctx: &mut Context<'_>, packet: &Packet, msg: &MsgTimeout) -> Result<bool> {
-    let (channel, connection) = source_of(ctx, packet)?;
+    let (mut channel, connection) = source_of(ctx, packet)?;
     let client = connection.client_id.as_str();
     let proof_height = msg.proof_height.unwrap_or_default();
     route(ctx, client)?;
@@ -615,14 +670,20 @@ fn expire(ctx: &mut Context<'_>, packet: &Packet, msg: &MsgTimeout) -> Result<bo
     if !is_pending(ctx, packet)? {
         return Ok(false);
     }
+    let next = msg.next_sequence_recv;
+    if was_received(packet, &channel, next) {
+        return Err(channel_errors::packet_received("packet already received"));
+    }
     let source = (&channel, &connection);
-    give_up(ctx, packet, source, &msg.proof_unreceived, &proof_height)?;
+    let proof = &msg.proof_unreceived;
+    verify_unreceived(ctx, packet, source, next, proof, &proof_height)?;
+    give_up(ctx, packet, &mut channel)?;
     Ok(true)
 }
 
 /// `ChannelKeeper.TimeoutOnClose`: whether the packet was still pending.
 fn expire_closed(ctx: &mut Context<'_>, packet: &Packet, msg: &MsgTimeoutOnClose) -> Result<bool> {
-    let (channel, connection) = source_of(ctx, packet)?;
+    let (mut channel, connection) = source_of(ctx, packet)?;
     if !is_pending(ctx, packet)? {
         return Ok(false);
     }
@@ -648,8 +709,14 @@ fn expire_closed(ctx: &mut Context<'_>, packet: &Packet, msg: &MsgTimeoutOnClose
         proof,
         &proof_height,
     )?;
+    let next = msg.next_sequence_recv;
+    if was_received(packet, &channel, next) {
+        return Err(channel_errors::invalid_packet("packet already received"));
+    }
     let source = (&channel, &connection);
-    give_up(ctx, packet, source, &msg.proof_unreceived, &proof_height)?;
+    let proof = &msg.proof_unreceived;
+    verify_unreceived(ctx, packet, source, next, proof, &proof_height)?;
+    give_up(ctx, packet, &mut channel)?;
     Ok(true)
 }
 
@@ -697,11 +764,7 @@ fn return_packet(
 ) -> Result<i32> {
     let relayer = x_transfer::relay::acc_address(signer)
         .map_err(|e| e.wrap("Invalid address for msg Signer"))?;
-    let is_contract_s = packets::has_port(&packet.source_port);
-    if packet.source_port != transfer::PORT && !is_contract_s {
-        let port = &packet.source_port;
-        return Err(unsupported(&format!("a packet from the port {port}")));
-    }
+    let module = module_of(&packet.source_port)?;
     let branch = ctx.branch();
     let was_pending = expire(ctx).map_err(|e| e.wrap("timeout packet verification failed"))?;
     if !was_pending {
@@ -710,10 +773,11 @@ fn return_packet(
     }
     ctx.write(branch);
     let relayer = x_auth::bech32(&relayer)?;
-    if is_contract_s {
-        router.time_out_packet(ctx, packet, &relayer)
-    } else {
-        transfer::send::time_out_packet(ctx, *router, packet, &relayer)
+    match module {
+        Module::Contracts => router.time_out_packet(ctx, packet, &relayer),
+        Module::Controller => interchain::settle_packet(ctx, packet),
+        Module::Host => Err(interchain::host::sends_nothing()),
+        Module::Transfer => transfer::send::time_out_packet(ctx, *router, packet, &relayer),
     }
     .map_err(|e| e.wrap("timeout packet callback failed"))?;
     Ok(ResponseResultType::Success.into())
@@ -764,13 +828,23 @@ fn receive(ctx: &mut Context<'_>, packet: &Packet, msg: &MsgRecvPacket) -> Resul
     .map_err(|e| e.wrap("couldn't verify counterparty packet commitment"))?;
 
     check_start_sequence(ctx, packet)?;
-    if channel.ordering != Order::Unordered as i32 {
-        return Err(unsupported("an ordered channel"));
+    if channel.ordering() == Order::Ordered {
+        let next = channel::get_next_sequence_recv(ctx, port, id)?.ok_or_else(|| {
+            channel_errors::sequence_receive_not_found(format!(
+                "destination port: {port}, destination channel: {id}"
+            ))
+        })?;
+        if packet.sequence < next {
+            return Ok(None);
+        }
+        check_order(packet.sequence, next)?;
+        channel::set_next_sequence_recv(ctx, port, id, next.wrapping_add(1))?;
+    } else {
+        if channel::has_packet_receipt(ctx, port, id, packet.sequence)? {
+            return Ok(None);
+        }
+        channel::set_packet_receipt(ctx, port, id, packet.sequence)?;
     }
-    if channel::has_packet_receipt(ctx, port, id, packet.sequence)? {
-        return Ok(None);
-    }
-    channel::set_packet_receipt(ctx, port, id, packet.sequence)?;
     ctx.events
         .emit_all(packet_event("recv_packet", packet, &channel, None));
     Ok(Some(channel))
@@ -784,11 +858,7 @@ pub(crate) fn recv_packet(
     let relayer = x_transfer::relay::acc_address(&msg.signer)
         .map_err(|e| e.wrap("Invalid address for msg Signer"))?;
     let packet = msg.packet.clone().unwrap_or_default();
-    let is_contract_s = packets::has_port(&packet.destination_port);
-    if packet.destination_port != transfer::PORT && !is_contract_s {
-        let port = &packet.destination_port;
-        return Err(unsupported(&format!("a packet for the port {port}")));
-    }
+    let module = module_of(&packet.destination_port)?;
 
     let branch = ctx.branch();
     let channel =
@@ -800,16 +870,18 @@ pub(crate) fn recv_packet(
         });
     };
     ctx.write(branch);
-    if !is_contract_s {
+    if module == Module::Transfer {
         check_version(&channel)?;
     }
 
     let branch = ctx.branch();
     let before = ctx.events.len();
-    let ack = if is_contract_s {
-        router.receive_packet(ctx, &packet, &x_auth::bech32(&relayer)?)?
-    } else {
-        ratelimit::receive_packet(ctx, *router, &packet)?
+    let ack = match module {
+        Module::Contracts => router.receive_packet(ctx, &packet, &x_auth::bech32(&relayer)?)?,
+        Module::Host => Some(interchain::host::receive_packet(ctx, *router, &packet)?),
+        Module::Transfer => ratelimit::receive_packet(ctx, *router, &packet)?,
+        // The other side of its channels never sends any.
+        Module::Controller => return Err(unsupported("a packet for the controller of an account")),
     };
     if ack.as_ref().is_none_or(|ack| ack.success) {
         ctx.write(branch);
@@ -960,5 +1032,43 @@ mod tests {
         let events = ctx.events.take();
         assert_eq!(events[0].r#type, "recover_client");
         assert_eq!(events[0].attributes[0].value, old);
+    }
+
+    #[test]
+    fn an_ordered_channel_closes_when_a_packet_times_out() {
+        let mut stores = MultiStore::new();
+        stores.mount(STORE, Kind::Iavl).unwrap();
+        let header = sdk::Header::default();
+        let ctx = &mut Context::new(&mut stores, header, sdk::ExecMode::Finalize);
+        let packet = Packet {
+            sequence: 3,
+            source_port: "icacontroller-a".into(),
+            source_channel: "channel-1".into(),
+            ..Packet::default()
+        };
+        let mut channel = Channel {
+            state: State::Open.into(),
+            ordering: Order::Ordered.into(),
+            connection_hops: vec!["connection-2".into()],
+            ..Channel::default()
+        };
+        assert!(!was_received(&packet, &channel, 3));
+        assert!(was_received(&packet, &channel, 4));
+        check_order(3, 3).unwrap();
+        assert_eq!(check_order(3, 4).unwrap_err().code, 21);
+
+        give_up(ctx, &packet, &mut channel).unwrap();
+        let types: Vec<_> = ctx.events.take().into_iter().map(|e| e.r#type).collect();
+        assert_eq!(
+            types,
+            ["channel_close", "message", "timeout_packet", "message"]
+        );
+        let stored = channel::get_channel(ctx, "icacontroller-a", "channel-1").unwrap();
+        assert_eq!(stored.unwrap().state(), State::Closed);
+
+        channel.set_ordering(Order::Unordered);
+        assert!(!was_received(&packet, &channel, 4));
+        give_up(ctx, &packet, &mut channel).unwrap();
+        assert_eq!(ctx.events.take().len(), 2);
     }
 }
