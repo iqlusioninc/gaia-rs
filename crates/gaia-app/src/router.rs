@@ -190,7 +190,10 @@ impl MsgRouter for Router<'_> {
     }
 
     fn handle(&self, ctx: &mut Context<'_>, msg: &Any) -> Result<Any> {
-        let compatible = txdecode::prost_compatible(msg);
+        // The first one fails for messages with types inside that Celestia does
+        // not have, such as x/wasm's authorizations.
+        let compatible =
+            txdecode::prost_compatible_repacked(msg).or_else(|| txdecode::prost_compatible(msg));
         let msg = compatible.as_ref().unwrap_or(msg);
         if let Some(handled) = self.handle_wasm(ctx, msg) {
             return handled.map_err(|failure| failure.error);
