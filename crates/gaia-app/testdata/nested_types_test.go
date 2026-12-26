@@ -10,11 +10,14 @@ package clientcode
 import (
 	"encoding/base64"
 	"fmt"
+	"maps"
+	"os"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/encoding/protowire"
 
 	wasm "github.com/CosmWasm/wasmd/x/wasm/types"
 
@@ -129,12 +132,126 @@ func TestNestedTypes(t *testing.T) {
 				r.after("propose "+url+what+" by "+authority, &govv1.MsgSubmitProposal{Messages: []*codectypes.Any{pack(exec)}, InitialDeposit: stake, Proposer: user.String(), Title: "Title", Summary: "Summary"}, fund)
 				r.reset()
 			}
-			if strings.HasPrefix(url, "/cosmwasm.") {
-				continue // gaia-rs stops there
-			}
 			r.after("old proposal "+url+what, &govv1beta1.MsgSubmitProposal{Content: content, InitialDeposit: stake, Proposer: user.String()}, fund)
 			r.reset()
 		}
 	}
+	oldContractProposals(r, gov, user.String(), stake, raw, fund)
 	r.save()
+}
+
+// Old proposals about contracts, each with one wrong field after the other.
+func oldContractProposals(r *Recorder, gov, user string, stake sdk.Coins, raw func(string, []byte) *codectypes.Any, fund func(sdk.Context)) {
+	propose := func(name string, content *codectypes.Any) {
+		r.after(name, &govv1beta1.MsgSubmitProposal{Content: content, InitialDeposit: stake, Proposer: user}, fund)
+		r.reset()
+	}
+	type fields = map[int]any
+	encode := func(all fields) []byte {
+		out := []byte{}
+		numbers := []int{}
+		for number := range all {
+			numbers = append(numbers, number)
+		}
+		slices.Sort(numbers)
+		for _, number := range numbers {
+			values, isList := all[number].([]any)
+			if !isList {
+				values = []any{all[number]}
+			}
+			for _, value := range values {
+				switch value := value.(type) {
+				case int:
+					out = protowire.AppendVarint(protowire.AppendTag(out, protowire.Number(number), protowire.VarintType), uint64(value))
+				case string:
+					out = protowire.AppendString(protowire.AppendTag(out, protowire.Number(number), protowire.BytesType), value)
+				}
+			}
+		}
+		return out
+	}
+	coin := func(denom, amount string) string { return string(encode(fields{1: denom, 2: amount})) }
+	access := func(permission int, addresses ...any) string {
+		return string(encode(fields{1: permission, 3: addresses}))
+	}
+	update := func(id int, access string) string { return string(encode(fields{1: id, 2: access})) }
+	const source, builder = "https://example.com/a", "cosmwasm/optimizer:0.16.0"
+	addresses := []any{"", "x", strings.ToUpper(user)}
+	jsons := []any{"", "{", "[1]", "null", " {} "}
+	labels := []any{"", " a", "a\n", strings.Repeat("a", 128), strings.Repeat("a", 129), strings.Repeat("é", 65)}
+	funds := []any{[]any{}, coin("stake", "0"), coin("stake", "-1"), coin("", "1"), []any{coin("b", "1"), coin("a", "1")}, []any{coin("a", "1"), coin("a", "1")}, []any{coin("a", "1"), coin("b", "1")}}
+	codes := []any{""}
+	if os.Getenv("LARGE") != "" { // too large for the committed file
+		codes = append(codes, strings.Repeat("a", 3*1024*1024), strings.Repeat("a", 3*1024*1024+1))
+	}
+	accesses := []any{[]any{}, "", access(0), access(1), access(2), access(3), access(4), access(9), access(4, user), access(4, user, user), access(4, "x")}
+	sources := []any{[]any{}, "", "x", "/", "https://a b/", "https://%zz/"}
+	builders := []any{[]any{}, "a", "", "A", "a b", "a@sha256:00"}
+	hashes := []any{[]any{}, "", "1"}
+	ids := []any{0, []any{}, 1 << 40}
+	lists := []any{[]any{}, []any{1, 1}, "\x01\x02", ""}
+	kinds := []struct {
+		name  string
+		valid fields
+		wrong map[int][]any
+	}{
+		{"StoreCode", fields{3: user, 4: "code", 7: access(3), 8: 1, 9: source, 10: builder, 11: "hash"}, map[int][]any{3: addresses, 4: codes, 7: accesses, 9: sources, 10: builders, 11: hashes}},
+		{"InstantiateContract", fields{3: user, 4: user, 5: 1, 6: "label", 7: "{}", 8: coin("stake", "1")}, map[int][]any{3: addresses, 4: addresses, 5: ids, 6: labels, 7: jsons, 8: funds}},
+		{"InstantiateContract2", fields{3: user, 4: user, 5: 1, 6: "label", 7: "{}", 8: coin("stake", "1"), 9: "salt", 10: 1}, map[int][]any{3: addresses, 4: addresses, 5: ids, 6: labels, 7: jsons, 8: funds, 9: {"", strings.Repeat("a", 65)}}},
+		{"MigrateContract", fields{4: user, 5: 1, 6: "{}"}, map[int][]any{4: addresses, 5: ids, 6: jsons}},
+		{"SudoContract", fields{3: user, 4: "{}"}, map[int][]any{3: addresses, 4: jsons}},
+		{"ExecuteContract", fields{3: user, 4: user, 5: "{}", 6: coin("stake", "1")}, map[int][]any{3: addresses, 4: addresses, 5: jsons, 6: funds}},
+		{"UpdateAdmin", fields{3: user, 4: user}, map[int][]any{3: addresses, 4: addresses}},
+		{"ClearAdmin", fields{3: user}, map[int][]any{3: addresses}},
+		{"PinCodes", fields{3: 1}, map[int][]any{3: lists}},
+		{"UnpinCodes", fields{3: 1}, map[int][]any{3: lists}},
+		{"UpdateInstantiateConfig", fields{3: update(1, access(3))}, map[int][]any{3: {[]any{}, "", update(1, ""), update(1, access(2)), []any{update(1, access(1)), update(1, access(3))}, []any{update(1, access(1)), update(2, access(4, user))}}}},
+		{"StoreAndInstantiateContract", fields{3: user, 4: "code", 5: access(3), 6: 1, 7: user, 8: "label", 9: "{}", 10: coin("stake", "1"), 11: source, 12: builder, 13: "hash"}, map[int][]any{3: addresses, 4: codes, 5: accesses, 7: addresses, 8: labels, 9: jsons, 10: funds, 11: sources, 12: builders, 13: hashes}},
+	}
+	texts := func(max int) []any {
+		return []any{"", " ", " a", "a\u00a0", strings.Repeat("a", max), strings.Repeat("a", max+1), strings.Repeat("é", max/2+1)}
+	}
+	for _, kind := range kinds {
+		url := "/cosmwasm.wasm.v1." + kind.name + "Proposal"
+		kind.valid[1], kind.valid[2] = "Title", "Description"
+		kind.wrong[1], kind.wrong[2] = texts(140), texts(10000)
+		propose(kind.name, raw(url, encode(kind.valid)))
+		content := raw(url, encode(kind.valid))
+		for i, deposit := range []sdk.Coins{{}, sdk.NewCoins(sdk.NewInt64Coin("other", 1)), sdk.NewCoins(sdk.NewInt64Coin("stake", 1))} {
+			r.after(fmt.Sprintf("%s with deposit %d", kind.name, i), &govv1beta1.MsgSubmitProposal{Content: content, InitialDeposit: deposit, Proposer: user}, fund)
+			r.reset()
+		}
+		numbers := []int{}
+		for number := range kind.wrong {
+			numbers = append(numbers, number)
+		}
+		slices.Sort(numbers)
+		// The one before is wrong too, to see which Go reports.
+		for i, number := range numbers {
+			for j, value := range kind.wrong[number] {
+				for _, other := range append([]int{0}, numbers[:i]...) {
+					if other != 0 && j > 0 {
+						continue
+					}
+					all := maps.Clone(kind.valid)
+					all[number] = value
+					if other != 0 {
+						all[other] = kind.wrong[other][0]
+					}
+					propose(fmt.Sprintf("%s: %d is wrong (%d), and %d", kind.name, number, j, other), raw(url, encode(all)))
+				}
+			}
+		}
+	}
+	// The same information about the code in a message
+	for i, source := range sources {
+		for j, builder := range builders {
+			for k, hash := range hashes {
+				inner := raw("/cosmwasm.wasm.v1.MsgStoreAndInstantiateContract", encode(fields{1: gov, 3: "code", 7: "label", 8: "{}", 10: source, 11: builder, 12: hash}))
+				proposal := &govv1.MsgSubmitProposal{Messages: []*codectypes.Any{inner}, InitialDeposit: stake, Proposer: user, Title: "Title", Summary: "Summary"}
+				r.after(fmt.Sprintf("store and instantiate: %d %d %d", i, j, k), proposal, fund)
+				r.reset()
+			}
+		}
+	}
 }

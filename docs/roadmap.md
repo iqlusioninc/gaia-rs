@@ -104,6 +104,8 @@ long range of blocks. This decides whether the later stages are worth doing.
    they can be read, what their messages are then, and `ValidateBasic`.
    And with messages inside others that Celestia does not know, among them those of
    the removed interchain security module and old kinds of proposals.
+   And with 10,053 URLs and names of Docker images, which can say how a contract was
+   built: whether they are valid, and the error if not.
    Most messages that succeed there are also tried with less gas than they take.
    The other listed messages are not checked against mainnet's app hashes yet.
    Nor are x/wasm's messages other than those above, the other messages that
@@ -115,14 +117,10 @@ long range of blocks. This decides whether the later stages are worth doing.
    - Queries by an interchain account for a page whose key is present but empty.
    - Queries of contracts with values of other types than Go expects, or about
      several things at once.
-   - Information to verify the code of a contract that is stored and instantiated
-     at once.
    - An upgrade itself. Blocks between scheduling one and its height run.
    - Transactions while the fee market is off.
    - Storing packed code that is corrupt, for which Go's error has where, or that
      has exactly the maximum size.
-   - Old kinds of proposals about contracts, if they are submitted as such. Go
-     refuses them after it validated them.
    - Transactions that time out at a given time, unless all of their signatures
      are for the bytes of the transaction.
 

@@ -29,6 +29,7 @@ math.workspace = true
 multistore.workspace = true
 prost.workspace = true
 prost-types.workspace = true
+regex.workspace = true
 protobuf-wkt.workspace = true
 sdk.workspace = true
 serde.workspace = true

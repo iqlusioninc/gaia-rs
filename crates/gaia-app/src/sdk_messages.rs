@@ -1,7 +1,7 @@
 //! Messages of the Cosmos SDK that differ from Celestia's in small ways.
 
 use celestia_proto::Any;
-use celestia_proto::cosmos::gov::v1::{MsgExecLegacyContent, MsgExecLegacyContentResponse};
+use celestia_proto::cosmos::gov::v1::{self, MsgExecLegacyContent, MsgExecLegacyContentResponse};
 use celestia_proto::cosmos::gov::v1beta1::{
     MsgSubmitProposal, MsgSubmitProposalResponse, TextProposal,
 };
@@ -9,7 +9,7 @@ use prost::Name;
 use sdk::{Context, Result, SdkError};
 
 use crate::router::Router;
-use crate::unsupported;
+use crate::wasm;
 
 /// The routes of the old proposals that the shared crates do not know, by the
 /// start of their types.
@@ -66,10 +66,41 @@ pub(crate) fn submit_legacy_proposal(
         };
         return Err(x_gov::errors::invalid_proposal_type().wrap(name));
     }
-    if kind.starts_with("/cosmwasm.") {
-        return Err(unsupported(&format!("a proposal of the type {kind}")));
+    if let Some(content) = &msg.content
+        && let Some(texts) = wasm::read_old_proposal(content)
+    {
+        let (title, summary) = texts?;
+        return submit_contract_proposal(ctx, router, msg, content, title, summary);
     }
     x_gov::msgs::legacy_submit_proposal(ctx, router, msg)
+}
+
+/// Submits a valid proposal as a message that runs it, as `SubmitProposal` does
+/// for every kind.
+fn submit_contract_proposal(
+    ctx: &mut Context<'_>,
+    router: &Router<'_>,
+    msg: &MsgSubmitProposal,
+    content: &Any,
+    title: String,
+    summary: String,
+) -> Result<MsgSubmitProposalResponse> {
+    let message = MsgExecLegacyContent {
+        content: Some(txdecode::gogo_repack(content)),
+        authority: x_auth::bech32(&x_gov::keeper::module_address())?,
+    };
+    let proposal = v1::MsgSubmitProposal {
+        messages: vec![Any::pack(&message)],
+        initial_deposit: msg.initial_deposit.clone(),
+        proposer: msg.proposer.clone(),
+        title,
+        summary,
+        ..v1::MsgSubmitProposal::default()
+    };
+    let response = x_gov::msgs::submit_proposal(ctx, router, &proposal)?;
+    Ok(MsgSubmitProposalResponse {
+        proposal_id: response.proposal_id,
+    })
 }
 
 /// The package of messages and proposals of the interchain security that Gaia

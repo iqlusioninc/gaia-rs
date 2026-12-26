@@ -15,10 +15,9 @@ use super::manage::{
 };
 use super::{
     CodeInfo, Result, STORE, charge, code_key, get_code, instance, parse_address, setup_cost,
-    wasm_error,
+    verification, wasm_error,
 };
 use crate::router::Router;
-use crate::unsupported;
 
 /// `PinnedCodeIndexPrefix`.
 const PINNED: u8 = 7;
@@ -114,8 +113,8 @@ pub(super) struct MsgStoreAndInstantiateContract {
     pub(super) source: String,
     #[prost(string, tag = "11")]
     pub(super) builder: String,
-    #[prost(bytes = "vec", tag = "12")]
-    pub(super) code_hash: Vec<u8>,
+    #[prost(bytes = "vec", optional, tag = "12")]
+    pub(super) code_hash: Option<Vec<u8>>,
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -263,10 +262,8 @@ impl MsgStoreAndInstantiateContract {
         if !self.admin.is_empty() {
             parse_address(&self.admin, "admin")?;
         }
-        if !(self.source.is_empty() && self.builder.is_empty() && self.code_hash.is_empty()) {
-            // Go parses a URL and a reference to a Docker image.
-            return Err(unsupported("information to verify a contract's code"));
-        }
+        verification::validate(&self.source, &self.builder, self.code_hash.as_deref())
+            .map_err(|e| e.wrap("code verification info"))?;
         check_json(&self.msg).map_err(|e| e.wrap("payload msg"))?;
         validate_code(&self.wasm_byte_code, self.instantiate_permission.as_ref())
     }
