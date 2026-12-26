@@ -278,7 +278,7 @@ impl WasmClient<'_> {
     ) -> Result<()> {
         ibc::route_to(ctx, self.id, CLIENT_TYPE)?;
         let status = self.status(ctx)?;
-        ibc::check_active(self.id, status)?;
+        ibc::check_active("call verify non membership on", self.id, status)?;
         let state = self.state(ctx)?;
         let latest = state.latest_height.unwrap_or_default();
         if height::lt(&latest, height) {

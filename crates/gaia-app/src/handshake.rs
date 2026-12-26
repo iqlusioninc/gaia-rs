@@ -66,6 +66,12 @@ pub(crate) fn check_supported(msg: &Any) -> Result<()> {
             )));
         }
         false
+    } else if msg.type_url == ibc::MsgUpgradeClient::type_url() {
+        let state = decode::<ibc::MsgUpgradeClient>(msg)?.client_state;
+        if state.is_some_and(|state| state.type_url == "/ibc.lightclients.wasm.v1.ClientState") {
+            return Err(unsupported("an upgrade to a client of the type 08-wasm"));
+        }
+        false
     } else if msg.type_url == MsgChannelOpenInit::type_url() {
         is_upgraded(decode::<MsgChannelOpenInit>(msg)?.channel)
     } else if msg.type_url == MsgChannelOpenTry::type_url() {
@@ -188,7 +194,7 @@ pub(crate) fn connection_open_init(
         versions = vec![version.clone()];
     }
     let client = msg.client_id.as_str();
-    ibc::active_client(ctx, client).map_err(failed)?;
+    ibc::check_status(ctx, client).map_err(failed)?;
     let id = connection::generate_connection_identifier(ctx)?;
     connection::add_connection_to_client(ctx, client, &id).map_err(failed)?;
     let counterparty = msg.counterparty.clone().unwrap_or_default();
@@ -414,7 +420,7 @@ pub(crate) fn open_init(
 ) -> Result<MsgChannelOpenInitResponse> {
     let connection = ibc::connection_of(ctx, proposed)?;
     channel::single_version_supports(&connection, proposed.ordering)
-        .and_then(|()| ibc::active_client(ctx, &connection.client_id))
+        .and_then(|()| ibc::check_status(ctx, &connection.client_id))
         .map_err(|e| e.wrap("channel handshake open init failed"))?;
     let id = channel::generate_channel_identifier(ctx)?;
     let counterparty = proposed.counterparty.clone().unwrap_or_default();
@@ -699,7 +705,7 @@ pub(crate) fn channel_close_init(
     })?;
     let mut channel = unclosed(ctx, port, id)?;
     let client = ibc::connection_of(ctx, &channel)?;
-    ibc::active_client(ctx, &client.client_id)?;
+    ibc::check_status(ctx, &client.client_id)?;
     if client.state != i32::from(ConnectionState::Open) {
         return Err(connection_errors::invalid_connection_state(
             "connection state is not OPEN",

@@ -49,6 +49,10 @@ long range of blocks. This decides whether the later stages are worth doing.
    Nor is a packet of an interchain account in these blocks. The tests repeat
    one that mainnet received over an ordered channel, and one that it sent and
    its acknowledgement. Timeouts on ordered channels have only unit tests.
+   No client is upgraded, recovered or frozen in them either. The tests compare
+   257 messages for clients of a made-up chain with what Gaia v29.2.1 did.
+   A proof that fails gives Go's error code, but describes the error in other
+   words. A failed proposal would store them.
    The other listed messages are not checked against mainnet's app hashes yet.
    Nor are x/wasm's messages other than those above, the other messages that
    only governance can send, calls that a grant with a limit on funds allows,
@@ -70,8 +74,7 @@ long range of blocks. This decides whether the later stages are worth doing.
      of these packets.
    - Messages in JSON for this chain's interchain accounts, and any that cannot
      be read.
-   - Creating light clients other than Tendermint's, upgrading clients, and
-     `MsgSubmitMisbehaviour`.
+   - Creating light clients other than Tendermint's, and upgrades to them.
    - Most invalid memos to forward a packet.
    - Callbacks for transfers over IBC v2 and from interchain accounts.
 

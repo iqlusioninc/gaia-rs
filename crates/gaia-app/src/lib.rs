@@ -10,6 +10,8 @@
 
 mod distribution;
 mod feemarket;
+#[cfg(test)]
+mod go_cases;
 mod gov;
 mod handshake;
 mod ibc;
