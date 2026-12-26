@@ -29,7 +29,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-pub(crate) use self::authz::exec;
+pub(crate) use self::authz::{exec, grant};
 use self::manage::{AccessConfig, Position};
 pub(crate) use self::manage::{is_wasm_message, validate};
 use self::messages::check_json;

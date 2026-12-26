@@ -66,7 +66,7 @@ routes! {
     gov::v1::MsgVoteWeighted => votes::vote_weighted,
     gov::v1beta1::MsgVote => votes::legacy_vote,
     gov::v1beta1::MsgVoteWeighted => votes::legacy_vote_weighted,
-    authz::v1beta1::MsgGrant => |ctx: &mut _, msg: &_| x_authz::handle_grant(ctx, router, msg),
+    authz::v1beta1::MsgGrant => |ctx: &mut _, msg: &_| wasm::grant(ctx, router, msg),
     authz::v1beta1::MsgExec => |ctx: &mut _, msg: &_| wasm::exec(ctx, router, msg),
     authz::v1beta1::MsgRevoke => x_authz::handle_revoke,
     feegrant::v1beta1::MsgGrantAllowance => x_feegrant::handle_grant_allowance,
