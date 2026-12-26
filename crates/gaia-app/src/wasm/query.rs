@@ -11,10 +11,11 @@ use sdk::error::sdk as errors;
 use serde::Serialize;
 use serde_json::Value;
 
+use super::json::check_json;
 use super::{
-    Failure, FailureKind, GAS_MULTIPLIER, JsonCoin, Result, STORE, charge, check_json,
-    distribution, get_code, get_contract, go_json, grpc, instance, is_pinned, messages,
-    settle_out_of_gas, setup_cost, staking, storage_prefix, wasm_error,
+    Failure, FailureKind, GAS_MULTIPLIER, JsonCoin, Result, STORE, charge, distribution, get_code,
+    get_contract, go_json, grpc, instance, is_pinned, messages, settle_out_of_gas, setup_cost,
+    staking, storage_prefix, wasm_error,
 };
 use crate::router::Router;
 use crate::unsupported;

@@ -7,12 +7,12 @@ use prost::Message;
 use sdk::Context;
 use sdk::error::sdk as errors;
 
+use super::json::check_json;
 use super::manage::{
     ANY_OF_ADDRESSES, AccessConfig, EVERYBODY, MsgInstantiateContract, MsgMigrateContract, NOBODY,
     Params, check_authority, dispatch_error, is_governance, modifiable_contract, set_contract,
     validate_addresses, validate_code, validate_label,
 };
-use super::messages::check_json;
 use super::{
     CodeInfo, Result, STORE, charge, code_key, get_code, instance, parse_address, setup_cost,
     wasm_error,

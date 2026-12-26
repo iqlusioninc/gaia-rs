@@ -1,5 +1,5 @@
-// Runs messages in Gaia and writes down what they do. connections_test.go and
-// moves_test.go use it.
+// Runs messages in Gaia and writes down what they do. connections_test.go,
+// moves_test.go and queries_test.go use it.
 package clientcode
 
 import (
@@ -119,6 +119,9 @@ func (r *Recorder) after(name string, msg proto.Message, change func(sdk.Context
 			space, code, _ := errorsmod.ABCIInfo(err, true)
 			c.Error = []any{space, code, err.Error()}
 			return
+		}
+		if strings.HasSuffix(kind, ".MsgModuleQuerySafe") {
+			c.Data = res.MsgResponses[0].Value
 		}
 		for _, e := range res.Events {
 			attributes := [][]string{}

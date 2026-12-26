@@ -79,6 +79,9 @@ long range of blocks. This decides whether the later stages are worth doing.
    they are asked. Most cases are states or messages that do not fit.
    And with 455 messages about upgrading such clients, and about replacing one
    that is frozen or expired. The contracts there are also stand-ins.
+   And with 3,566 messages with a query by an interchain account, of all 49 that
+   Gaia allows. For these the test also compares the answers, and the gas of those
+   that fail without a panic.
    The other listed messages are not checked against mainnet's app hashes yet.
    Nor are x/wasm's messages other than those above, the other messages that
    only governance can send, calls that a grant with a limit on funds allows,
@@ -86,8 +89,7 @@ long range of blocks. This decides whether the later stages are worth doing.
    acknowledge later, coins that they burn, and tokenfactory's JSON messages
    other than minting and burning.
    Anything else stops the block:
-   - The one of Gaia's 122 messages that `router.rs` lists as not routed: queries
-     by an interchain account.
+   - Queries by an interchain account for a page whose key is present but empty.
    - The messages and queries of contracts that `wasm/messages.rs` and
      `wasm/query.rs` do not have, and information to verify the code of a
      contract that is stored and instantiated at once.
@@ -140,4 +142,6 @@ these are upstream:
   types that Celestia only has the messages of. Neither are the changes that let
   registered messages be extension options of transactions and authorizations, and that encode
   messages inside others again, as cosmos-sdk v0.53 does. Nor is
-  `x_auth::set_module_accounts`, which makes the module accounts a setting.
+  `x_auth::set_module_accounts`, which makes the module accounts a setting, nor
+  `grpc_query::set_sdk_v053` with the changes that let `grpc-query` answer for
+  other chains and fail like Go.

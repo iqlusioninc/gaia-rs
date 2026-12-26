@@ -101,6 +101,9 @@ routes! {
     params::Transfer => params::transfer,
     params::Host => params::host,
     interchain::MsgUpdateParams => interchain::update_params,
+    interchain::queries::MsgModuleQuerySafe => |ctx: &mut _, msg: &_| {
+        interchain::queries::answer(ctx, router.contracts, msg)
+    },
     tokenfactory::MsgUpdateParams => tokenfactory::update_params,
     feemarket::MsgParams => feemarket::update_params,
     liquid::MsgUpdateParams => liquid::update_params,
@@ -228,13 +231,7 @@ impl<'a> Router<'a> {
     }
 }
 
-/// Messages that Gaia has handlers for, but this program does not.
-const NOT_ROUTED: [&str; 1] = ["/ibc.applications.interchain_accounts.host.v1.MsgModuleQuerySafe"];
-
 pub(crate) fn has_handler(type_url: &str) -> bool {
-    if NOT_ROUTED.contains(&type_url) {
-        unsupported(type_url);
-    }
     is_routed(type_url) || wasm::is_wasm_message(type_url)
 }
 
@@ -271,6 +268,7 @@ fn validate_others(msg: &Any) -> Option<Result<()>> {
         interchain::MsgUpdateParams => |msg: &interchain::MsgUpdateParams| {
             params::validate_signer(&msg.signer)
         },
+        interchain::queries::MsgModuleQuerySafe => interchain::queries::validate,
         tokenfactory::MsgUpdateParams => tokenfactory::validate_update_params,
         ratelimit::MsgAddRateLimit => ratelimit::validate_add,
         ratelimit::MsgUpdateRateLimit => ratelimit::validate_update,

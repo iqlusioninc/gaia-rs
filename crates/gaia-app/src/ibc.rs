@@ -5,6 +5,7 @@
 
 pub(crate) mod clients;
 pub(crate) mod light_clients;
+pub(crate) mod queries;
 mod recover;
 mod upgrade;
 mod validate;
@@ -84,6 +85,13 @@ pub(crate) fn route_to(ctx: &mut Context<'_>, client_id: &str, expected: &str) -
 
 pub(crate) fn route(ctx: &mut Context<'_>, client_id: &str) -> Result<()> {
     route_to(ctx, client_id, TENDERMINT)
+}
+
+/// The same for a client of any module that Gaia has.
+fn route_any(ctx: &mut Context<'_>, client_id: &str) -> Result<()> {
+    let known = [light_client::CLIENT_TYPE, client::LOCALHOST_CLIENT_ID];
+    let expected = client_type(client_id).filter(|found| known.contains(found));
+    route_to(ctx, client_id, expected.unwrap_or(TENDERMINT))
 }
 
 /// The Tendermint module's `getClientState`.

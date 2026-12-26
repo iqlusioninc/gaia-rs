@@ -102,15 +102,28 @@ impl Contracts {
         if let Some(module) = self.modules.borrow().get(&checksum) {
             return Ok(module.clone());
         }
-        let code = std::fs::read(self.dir.join(kind).join(checksum.to_hex()))
-            .map_err(|e| failed(e.to_string()))?;
-        if Checksum::generate(&code) != checksum {
-            return Err(failed("its file has other code".into()));
-        }
+        let code = self.code(kind, checksum).map_err(failed)?;
         let module =
             compile_module(&code, Some(MEMORY_LIMIT)).map_err(|e| failed(e.to_string()))?;
         self.keep(checksum, module.clone());
         Ok(module)
+    }
+
+    fn code(&self, kind: &str, checksum: Checksum) -> core::result::Result<Vec<u8>, String> {
+        let path = self.dir.join(kind).join(checksum.to_hex());
+        let code = std::fs::read(path).map_err(|e| e.to_string())?;
+        if Checksum::generate(&code) == checksum {
+            Ok(code)
+        } else {
+            Err("its file has other code".into())
+        }
+    }
+
+    /// `GetByteCode` of one of wasmd's contracts.
+    pub(super) fn byte_code(&self, code_hash: &[u8]) -> sdk::Result<Vec<u8>> {
+        let checksum = Checksum::try_from(code_hash).map_err(|e| e.to_string());
+        let code = checksum.and_then(|checksum| self.code("wasm", checksum));
+        code.map_err(|e| unsupported(&format!("the code {}: {e}", hex::encode(code_hash))))
     }
 
     fn keep(&self, checksum: Checksum, module: (Module, Engine)) {

@@ -13,8 +13,8 @@ use sdk::{Context, Result, SdkError};
 use x_authz::Authorization;
 use x_authz::errors as authz_errors;
 
+use super::json::check_json;
 use super::manage::MsgMigrateContract;
-use super::messages::check_json;
 use super::{MsgExecuteContract, is_wasm_message, name, parse_address, validate, wasm_error};
 use crate::router::{Router, decode};
 use crate::unsupported;

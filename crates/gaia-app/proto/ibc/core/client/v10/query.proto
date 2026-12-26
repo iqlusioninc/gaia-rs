@@ -1,0 +1,22 @@
+// The request of ibc-go v10's ibc.core.client.v1.Query/VerifyMembership. It has
+// the path in another field than the message of ibc-go v8 with the same name,
+// which Celestia has, so it is in a package that Go does not have.
+syntax = "proto3";
+package ibc.core.client.v10;
+
+import "gogoproto/gogo.proto";
+import "ibc/core/client/v1/client.proto";
+
+message QueryVerifyMembershipRequest {
+  string client_id = 1;
+  bytes proof = 2;
+  ibc.core.client.v1.Height proof_height = 3 [ (gogoproto.nullable) = false ];
+  reserved 4;
+  bytes value = 5;
+  uint64 time_delay = 6;
+  uint64 block_delay = 7;
+  MerklePath merkle_path = 8 [ (gogoproto.nullable) = false ];
+}
+
+// ibc.core.commitment.v2.MerklePath
+message MerklePath { repeated bytes key_path = 1; }
