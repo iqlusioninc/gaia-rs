@@ -1,5 +1,6 @@
 //! ibc-go v10 `transfer`: tokens sent to and received from other chains.
 
+pub(crate) mod callbacks;
 pub(crate) mod forward;
 pub(crate) mod send;
 
@@ -16,6 +17,7 @@ use x_ibc::gojson::escape_string;
 use x_ibc::router::Acknowledgement;
 use x_transfer::relay::{self, PacketData, errors as transfer_errors};
 
+use crate::router::Router;
 use crate::unsupported;
 
 pub(crate) const PORT: &str = "transfer";
@@ -194,9 +196,6 @@ fn is_client_id(id: &str) -> bool {
             && number.parse::<u64>().is_ok()
 }
 
-/// What the callbacks middleware looks for in the memo of a received packet.
-const CALLBACK: &str = "dest_callback";
-
 /// Packet data that Go's various decoders could read differently, or whose memo
 /// has one of the `instructions`, is not supported.
 pub(crate) fn packet_data(packet: &Packet, instructions: &[&str]) -> Result<PacketData> {
@@ -232,8 +231,13 @@ fn validate(data: &PacketData) -> Result<Int> {
 }
 
 /// The transfer module's `OnRecvPacket`, with the callbacks middleware's.
-pub(crate) fn receive_packet(ctx: &mut Context<'_>, packet: &Packet) -> Result<Acknowledgement> {
-    let data = packet_data(packet, &[CALLBACK])?;
+pub(crate) fn receive_packet(
+    ctx: &mut Context<'_>,
+    router: Router<'_>,
+    packet: &Packet,
+) -> Result<Acknowledgement> {
+    let packet_data = packet_data(packet, &[])?;
+    let data = packet_data.clone();
     let result = match validate(&data) {
         Ok(amount) => {
             receive_tokens(ctx, packet, &data, amount).map_err(|error| (error, data.clone()))
@@ -261,10 +265,10 @@ pub(crate) fn receive_packet(ctx: &mut Context<'_>, packet: &Packet) -> Result<A
         event("message", [("module", "transfer")]),
     ]);
     if ack.success {
-        // The callbacks middleware reads the channel's version to decode the
-        // packet, before it finds nothing to call.
-        let (port, id) = (&packet.destination_port, &packet.destination_channel);
-        x_ibc::channel::get_channel(ctx, port, id)?;
+        let called = callbacks::receive_packet(ctx, router, packet, &packet_data, &ack.bytes)?;
+        if let Err(error) = called {
+            return Ok(Acknowledgement::error(&error));
+        }
     }
     Ok(ack)
 }
@@ -408,7 +412,7 @@ mod tests {
                 ..PacketData::default()
             }
             .marshal_unsorted();
-            packet_data(&packet, &[CALLBACK])
+            packet_data(&packet, &["dest_callback"])
         };
         for memo in ["", "forward", r#"{"note":"forward"}"#] {
             assert!(data(memo).is_ok(), "{memo}");

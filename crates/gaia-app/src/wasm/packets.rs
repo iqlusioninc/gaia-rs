@@ -107,6 +107,21 @@ struct AcknowledgeMsg<'a> {
     relayer: &'a str,
 }
 
+/// `IBCSourceCallbackMsg`.
+#[derive(Serialize)]
+#[serde(rename_all = "lowercase")]
+enum SourceCallback<'a> {
+    Acknowledgement(AcknowledgeMsg<'a>),
+    Timeout(PacketMsg<'a>),
+}
+
+/// `IBCDestinationCallbackMsg`.
+#[derive(Serialize)]
+struct DestinationCallback<'a> {
+    ack: JsonAcknowledgement,
+    packet: JsonPacket<'a>,
+}
+
 #[derive(Clone, PartialEq, Message)]
 pub(super) struct MsgIBCSendResponse {
     #[prost(uint64, tag = "1")]
@@ -246,10 +261,13 @@ impl Router<'_> {
             relayer,
         };
         let reason = "Loading CosmWasm module: ibc-ack-packet";
-        self.settle_packet(ctx, packet, &msg, reason, |vm, env, msg| {
-            cosmwasm_vm::call_ibc_packet_ack_raw(vm, env, msg)
-        })
-        .map_err(|e| e.error.wrap("on ack"))
+        contract_of(&packet.source_port)
+            .and_then(|contract| {
+                self.tell(ctx, &contract, &msg, reason, |vm, env, msg| {
+                    cosmwasm_vm::call_ibc_packet_ack_raw(vm, env, msg)
+                })
+            })
+            .map_err(|e| e.error.wrap("on ack"))
     }
 
     /// `OnTimeoutPacket`.
@@ -264,22 +282,81 @@ impl Router<'_> {
             relayer,
         };
         let reason = "Loading CosmWasm module: ibc-timeout-packet";
-        self.settle_packet(ctx, packet, &msg, reason, |vm, env, msg| {
-            cosmwasm_vm::call_ibc_packet_timeout_raw(vm, env, msg)
-        })
-        .map_err(|e| e.error.wrap("on timeout"))
+        contract_of(&packet.source_port)
+            .and_then(|contract| {
+                self.tell(ctx, &contract, &msg, reason, |vm, env, msg| {
+                    cosmwasm_vm::call_ibc_packet_timeout_raw(vm, env, msg)
+                })
+            })
+            .map_err(|e| e.error.wrap("on timeout"))
     }
 
-    /// Tells a contract what became of a packet that it sent.
-    fn settle_packet(
+    /// `IBCOnAcknowledgementPacketCallback`, or `IBCOnTimeoutPacketCallback`
+    /// without an acknowledgement: about a transfer that the contract sent.
+    pub(crate) fn source_callback(
         self,
         ctx: &mut Context<'_>,
+        contract: &[u8],
         packet: &Packet,
+        acknowledgement: Option<&[u8]>,
+        relayer: &str,
+    ) -> sdk::Result<()> {
+        let (msg, context) = match acknowledgement {
+            Some(acknowledgement) => {
+                let msg = AcknowledgeMsg {
+                    acknowledgement: JsonAcknowledgement {
+                        data: acknowledgement.into(),
+                    },
+                    original_packet: packet.into(),
+                    relayer,
+                };
+                let context = "on source chain callback ack";
+                (SourceCallback::Acknowledgement(msg), context)
+            }
+            None => {
+                let packet = packet.into();
+                let msg = PacketMsg { packet, relayer };
+                let context = "on source chain callback timeout";
+                (SourceCallback::Timeout(msg), context)
+            }
+        };
+        let reason = "Loading CosmWasm module: ibc-source-chain-callback";
+        self.tell(ctx, contract, &msg, reason, |vm, env, msg| {
+            cosmwasm_vm::call_ibc_source_callback_raw(vm, env, msg)
+        })
+        .map_err(|e| e.error.wrap(context))
+    }
+
+    /// `IBCReceivePacketCallback`: about a transfer that was received.
+    pub(crate) fn destination_callback(
+        self,
+        ctx: &mut Context<'_>,
+        contract: &[u8],
+        packet: &Packet,
+        acknowledgement: &[u8],
+    ) -> sdk::Result<()> {
+        let msg = DestinationCallback {
+            ack: JsonAcknowledgement {
+                data: acknowledgement.into(),
+            },
+            packet: packet.into(),
+        };
+        let reason = "Loading CosmWasm module: ibc-destination-chain-callback";
+        self.tell(ctx, contract, &msg, reason, |vm, env, msg| {
+            cosmwasm_vm::call_ibc_destination_callback_raw(vm, env, msg)
+        })
+        .map_err(|e| e.error.wrap("on destination chain callback"))
+    }
+
+    /// Tells a contract what became of a packet.
+    fn tell(
+        self,
+        ctx: &mut Context<'_>,
+        contract: &[u8],
         msg: &(impl Serialize + Sync),
         reason: &'static str,
         entry: impl FnOnce(&mut ContractInstance, &[u8], &[u8]) -> cosmwasm_vm::VmResult<Vec<u8>> + Send,
     ) -> Result<()> {
-        let contract = &contract_of(&packet.source_port)?;
         let (info, code) = instance(ctx, contract)?;
         let cost = setup_cost(ctx, info.code_id)?;
         charge(ctx, cost, reason)?;

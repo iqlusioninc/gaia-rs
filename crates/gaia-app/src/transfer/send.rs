@@ -195,22 +195,19 @@ fn take_tokens(
 fn send_packet(ctx: &mut Context<'_>, packet: Packet, data: &PacketData) -> Result<u64> {
     let packet = ibc::send_packet(ctx, packet)?;
     crate::ratelimit::send_packet(ctx, &packet, data)?;
-    find_callback(ctx, &packet)?;
+    // As it is sent, so that a memo that Go could read differently stops.
+    let data = packet_data(&packet, &[])?;
+    callbacks::send_packet(ctx, &packet, &data)?;
     Ok(packet.sequence)
-}
-
-/// The callbacks middleware reads the channel's version to decode the packet,
-/// before it finds nothing to call.
-fn find_callback(ctx: &mut Context<'_>, packet: &Packet) -> Result<()> {
-    x_ibc::channel::get_channel(ctx, &packet.source_port, &packet.source_channel)?;
-    packet_data(packet, &[CALLBACK]).map(drop)
 }
 
 /// The middlewares' and the transfer module's `OnAcknowledgementPacket`.
 pub(crate) fn acknowledge_packet(
     ctx: &mut Context<'_>,
+    router: Router<'_>,
     packet: &Packet,
     acknowledgement: &[u8],
+    relayer: &str,
 ) -> Result<()> {
     let ack = x_ibc::channel::decode_acknowledgement(acknowledgement).map_err(|e| {
         sdk::error::sdk::unknown_request(format!(
@@ -245,29 +242,35 @@ pub(crate) fn acknowledge_packet(
         AckResponse::Error(error) => ("error", error.clone()),
         AckResponse::Empty => ("error", String::new()),
     };
+    let parties = data.clone();
     ctx.events.emit_all([
         event(
             "fungible_token_packet",
             [
-                ("sender", data.sender),
-                ("receiver", data.receiver),
-                ("denom", data.denom),
-                ("amount", data.amount),
-                ("memo", data.memo),
+                ("sender", parties.sender),
+                ("receiver", parties.receiver),
+                ("denom", parties.denom),
+                ("amount", parties.amount),
+                ("memo", parties.memo),
                 ("acknowledgement", relay::ack_text(&ack)),
             ],
         ),
         event("message", [("module", "transfer")]),
         event("fungible_token_packet", [outcome]),
     ]);
-    find_callback(ctx, packet)
+    callbacks::settle_packet(ctx, router, packet, &data, Some(acknowledgement), relayer)
 }
 
 /// The middlewares' and the transfer module's `OnTimeoutPacket`.
-pub(crate) fn time_out_packet(ctx: &mut Context<'_>, packet: &Packet) -> Result<()> {
+pub(crate) fn time_out_packet(
+    ctx: &mut Context<'_>,
+    router: Router<'_>,
+    packet: &Packet,
+    relayer: &str,
+) -> Result<()> {
     let data = packet_data(packet, &[])?;
     crate::ratelimit::settle_sent_packet(ctx, packet, &data, false)?;
-    forward::time_out_packet(ctx, packet, &data)
+    forward::time_out_packet(ctx, router, packet, &data, relayer)
 }
 
 /// The same for a packet of IBC v2, which is not forwarded. The callbacks
@@ -282,11 +285,13 @@ pub(crate) fn time_out_packet_v2(ctx: &mut Context<'_>, packet: &Packet) -> Resu
 /// `OnTimeoutPacket` of the transfer module and the callbacks middleware.
 pub(super) fn refund_timed_out(
     ctx: &mut Context<'_>,
+    router: Router<'_>,
     packet: &Packet,
     data: &PacketData,
+    relayer: &str,
 ) -> Result<()> {
     refund_and_report(ctx, packet, data)?;
-    find_callback(ctx, packet)
+    callbacks::settle_packet(ctx, router, packet, data, None, relayer)
 }
 
 fn refund_and_report(ctx: &mut Context<'_>, packet: &Packet, data: &PacketData) -> Result<()> {
