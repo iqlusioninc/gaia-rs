@@ -46,18 +46,45 @@ fn find(memo: &str, key: &str, gas_left: u64) -> Result<Option<Callback>> {
     let mut full_gas_limit = match get("gas_limit") {
         None => 0,
         Some(Kind::String(limit)) if limit.is_empty() => 0,
-        Some(Kind::String(limit)) if limit.bytes().all(|b| b.is_ascii_digit()) => limit
-            .parse()
-            .map_err(|_| invalid_data().wrap("gas limit must be a valid uint64"))?,
-        Some(_) => return Err(invalid_data().wrap("gas limit must be a string with a uint64")),
+        Some(Kind::String(limit)) => {
+            let is_number = limit.bytes().all(|b| b.is_ascii_digit());
+            let reason = if is_number {
+                "value out of range"
+            } else {
+                "invalid syntax"
+            };
+            let parsed = limit.parse().ok().filter(|_| is_number);
+            parsed.ok_or_else(|| {
+                invalid_data().wrap(format!(
+                    "gas limit must be a valid uint64: strconv.ParseUint: parsing {}: {reason}",
+                    gostr::quote(limit)
+                ))
+            })?
+        }
+        Some(other) => {
+            let other = match other {
+                Kind::Null => "<nil>",
+                Kind::Bool(true) => "true",
+                Kind::Bool(false) => "false",
+                Kind::Number(number) => number,
+                // Go has its elements.
+                other => other.type_name(),
+            };
+            return Err(invalid_data().wrap(format!("gas limit [{other}] must be a string")));
+        }
     };
     if full_gas_limit == 0 || full_gas_limit > MAX_GAS {
         full_gas_limit = MAX_GAS;
     }
     match get("calldata") {
         None => {}
-        Some(Kind::String(data)) if hex::decode(data).is_ok() => {}
-        Some(_) => return Err(invalid_data().wrap("calldata must be a hex string")),
+        Some(Kind::String(data)) => {
+            if let Some(error) = hex_error(data) {
+                let log = format!("calldata must be a valid hex string: encoding/hex: {error}");
+                return Err(invalid_data().wrap(log));
+            }
+        }
+        Some(_) => return Err(invalid_data().wrap("calldata must be a string")),
     }
     Ok(Some(Callback {
         address,
@@ -66,14 +93,41 @@ fn find(memo: &str, key: &str, gas_left: u64) -> Result<Option<Callback>> {
     }))
 }
 
+/// Why `hex.DecodeString` cannot read a text.
+fn hex_error(text: &str) -> Option<String> {
+    let mut bytes = text.bytes();
+    if let Some(byte) = bytes.find(|byte| !byte.is_ascii_hexdigit()) {
+        let c = char::from(byte);
+        let printed = if gostr::is_print(c) {
+            format!(" '{c}'")
+        } else {
+            String::new()
+        };
+        return Some(format!("invalid byte: U+{byte:04X}{printed}"));
+    }
+    (text.len() % 2 == 1).then(|| "odd length hex string".to_owned())
+}
+
+/// What a packet goes through.
+#[derive(Clone, Copy)]
+pub(crate) enum Path {
+    Channels,
+    /// As in IBC v2, whose packets have clients in place of channels.
+    Clients,
+}
+
 /// The callback of a packet with the port and channel on this chain. The
 /// middleware reads the channel's version first, to decode the packet.
 fn find_in_packet(
     ctx: &mut Context<'_>,
+    path: Path,
     (port, channel): (&str, &str),
     data: &PacketData,
     key: &str,
 ) -> Result<Option<Callback>> {
+    if let Path::Clients = path {
+        return find(&data.memo, key, ctx.gas.remaining().unwrap_or(u64::MAX));
+    }
     let channel = x_ibc::channel::get_channel(ctx, port, channel)?;
     let callback = find(&data.memo, key, ctx.gas.remaining().unwrap_or(u64::MAX));
     if channel.is_some_and(|channel| channel.version == VERSION) {
@@ -88,11 +142,12 @@ fn find_in_packet(
 impl Callback {
     fn find_source(
         ctx: &mut Context<'_>,
+        path: Path,
         packet: &Packet,
         data: &PacketData,
     ) -> Result<Option<Self>> {
         let channel = (&*packet.source_port, &*packet.source_channel);
-        find_in_packet(ctx, channel, data, "src_callback")
+        find_in_packet(ctx, path, channel, data, "src_callback")
     }
 
     /// `validateSender`: only the contract that sent the packet is called.
@@ -204,8 +259,13 @@ const RECEIVED: &str = "receive_packet";
 
 /// The middleware's `SendPacket`, after the packet was sent. x/wasm only checks
 /// that the contract is the sender, and does not call it.
-pub(crate) fn send_packet(ctx: &mut Context<'_>, packet: &Packet, data: &PacketData) -> Result<()> {
-    let Some(callback) = Callback::find_source(ctx, packet, data)? else {
+pub(crate) fn send_packet(
+    ctx: &mut Context<'_>,
+    path: Path,
+    packet: &Packet,
+    data: &PacketData,
+) -> Result<()> {
+    let Some(callback) = Callback::find_source(ctx, path, packet, data)? else {
         return Ok(());
     };
     callback.sender(data)?;
@@ -219,12 +279,13 @@ pub(crate) fn send_packet(ctx: &mut Context<'_>, packet: &Packet, data: &PacketD
 pub(crate) fn settle_packet(
     ctx: &mut Context<'_>,
     router: Router<'_>,
+    path: Path,
     packet: &Packet,
     data: &PacketData,
     acknowledgement: Option<&[u8]>,
     relayer: &str,
 ) -> Result<()> {
-    let Some(callback) = Callback::find_source(ctx, packet, data)? else {
+    let Some(callback) = Callback::find_source(ctx, path, packet, data)? else {
         return Ok(());
     };
     let kind = match acknowledgement {
@@ -244,12 +305,13 @@ pub(crate) fn settle_packet(
 pub(crate) fn receive_packet(
     ctx: &mut Context<'_>,
     router: Router<'_>,
+    path: Path,
     packet: &Packet,
     data: &PacketData,
     acknowledgement: &[u8],
 ) -> Result<Result<()>> {
     let channel = (&*packet.destination_port, &*packet.destination_channel);
-    let callback = match find_in_packet(ctx, channel, data, "dest_callback") {
+    let callback = match find_in_packet(ctx, path, channel, data, "dest_callback") {
         Ok(Some(callback)) => callback,
         Ok(None) => return Ok(Ok(())),
         Err(error) if error.codespace == "ibccallbacks" => return Ok(Err(error)),

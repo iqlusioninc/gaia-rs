@@ -1,8 +1,8 @@
 //! 08-wasm v10: light clients that are `CosmWasm` contracts.
 //!
 //! A contract keeps its client's state in the store of x/ibc. Clients can be
-//! updated, and prove that a packet was not received; creating them, storing
-//! their code and verifying other packets with them is not implemented.
+//! updated, and prove what the other chain has; creating them and storing their
+//! code is not implemented.
 
 use blst::BLST_ERROR;
 use blst::min_pk::{AggregatePublicKey, PublicKey, Signature};
@@ -43,7 +43,8 @@ enum QueryMsg<'a> {
 enum SudoMsg<'a> {
     UpdateState(Update<'a>),
     UpdateStateOnMisbehaviour(Update<'a>),
-    VerifyNonMembership(Absence),
+    VerifyMembership(Proof),
+    VerifyNonMembership(Proof),
 }
 
 #[derive(Serialize)]
@@ -51,14 +52,16 @@ struct Update<'a> {
     client_message: &'a Binary,
 }
 
-/// `VerifyNonMembershipMsg`.
+/// `VerifyMembershipMsg`, or `VerifyNonMembershipMsg` without a value.
 #[derive(Serialize)]
-struct Absence {
+struct Proof {
     height: JsonHeight,
     delay_time_period: u64,
     delay_block_period: u64,
     proof: Binary,
     merkle_path: MerklePath,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    value: Option<Binary>,
 }
 
 #[derive(Serialize)]
@@ -267,26 +270,31 @@ impl WasmClient<'_> {
         Ok(parse::<TimestampResult>(&answer)?.timestamp)
     }
 
-    /// `ClientKeeper.VerifyNonMembership`: proves that the other chain has
-    /// nothing at `path`.
-    pub(crate) fn verify_non_membership(
+    /// `ClientKeeper.VerifyMembership`: proves that the other chain has `value`
+    /// at `path`, or nothing (`VerifyNonMembership`).
+    pub(crate) fn verify(
         self,
         ctx: &mut Context<'_>,
         height: &Height,
         proof: &[u8],
         path: Vec<Vec<u8>>,
+        value: Option<&[u8]>,
     ) -> Result<()> {
         ibc::route_to(ctx, self.id, CLIENT_TYPE)?;
         let status = self.status(ctx)?;
-        ibc::check_active("call verify non membership on", self.id, status)?;
+        ibc::check_active(ibc::verifying(value), self.id, status)?;
         let state = self.state(ctx)?;
         let latest = state.latest_height.unwrap_or_default();
         if height::lt(&latest, height) {
-            return Err(x_ibc::errors::ibc::invalid_height(
-                "client state height < proof height, please ensure the client has been updated",
-            ));
+            return Err(x_ibc::errors::ibc::invalid_height(format!(
+                "client state height < proof height ({} < {}), please ensure the client has \
+                 been updated",
+                height::go_fmt_d(&latest),
+                height::go_fmt_d(height)
+            )));
         }
-        let message = SudoMsg::VerifyNonMembership(Absence {
+        let is_present = value.is_some();
+        let proof = Proof {
             height: height.into(),
             delay_time_period: 0,
             delay_block_period: 0,
@@ -294,7 +302,13 @@ impl WasmClient<'_> {
             merkle_path: MerklePath {
                 key_path: path.into_iter().map(Binary::new).collect(),
             },
-        });
+            value: value.map(Binary::from),
+        };
+        let message = if is_present {
+            SudoMsg::VerifyMembership(proof)
+        } else {
+            SudoMsg::VerifyNonMembership(proof)
+        };
         self.sudo(ctx, &state, &message).map(drop)
     }
 
@@ -572,6 +586,39 @@ pub(crate) mod tests {
             .unwrap();
         let contracts = &Contracts::new(dir.path().to_owned());
         check(ctx, WasmClient { contracts, id: ID }, &state)
+    }
+
+    /// Go's JSON of these messages.
+    #[test]
+    fn proofs_are_sent_as_go_does() {
+        let proof = |revision_number, value: Option<&[u8]>| Proof {
+            height: JsonHeight {
+                revision_number,
+                revision_height: 8,
+            },
+            delay_time_period: 0,
+            delay_block_period: 0,
+            proof: Binary::from(&[1]),
+            merkle_path: MerklePath {
+                key_path: vec![Binary::from(b"ibc"), Binary::from(&[255])],
+            },
+            value: value.map(Binary::from),
+        };
+        let json = |message| serde_json::to_string(&message).unwrap();
+        assert_eq!(
+            json(SudoMsg::VerifyMembership(proof(0, Some(&[2, 3])))),
+            concat!(
+                r#"{"verify_membership":{"height":{"revision_number":0,"revision_height":8},"delay_time_period":0,"delay_block_period":0,"#,
+                r#""proof":"AQ==","merkle_path":{"key_path":["aWJj","/w=="]},"value":"AgM="}}"#
+            )
+        );
+        assert_eq!(
+            json(SudoMsg::VerifyNonMembership(proof(1, None))),
+            concat!(
+                r#"{"verify_non_membership":{"height":{"revision_number":1,"revision_height":8},"delay_time_period":0,"delay_block_period":0,"#,
+                r#""proof":"AQ==","merkle_path":{"key_path":["aWJj","/w=="]}}}"#
+            )
+        );
     }
 
     fn update(response: &str) -> Result<Binary> {

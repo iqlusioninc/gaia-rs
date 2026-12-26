@@ -105,7 +105,7 @@ pub(crate) fn repeat(fixtures: &str, seconds: i64) {
     sdk::version::set_app_version(SHARED_MODULE_RULES);
     let fixtures: Fixtures = serde_json::from_str(fixtures).unwrap();
     let mut stores = MultiStore::new();
-    for store in STORES.into_iter().chain(["08-wasm"]) {
+    for store in STORES.into_iter().chain(["08-wasm", "wasm"]) {
         stores.mount(store, Kind::Iavl).unwrap();
     }
     let header = Header {
@@ -142,7 +142,12 @@ pub(crate) fn repeat(fixtures: &str, seconds: i64) {
             _ => router.handle(ctx, &message).map(|_| ()),
         });
         let gas = ctx.gas.consumed() - gas;
-        let events = take_events(ctx);
+        let mut events = take_events(ctx);
+        for (_, attributes) in &mut events {
+            for (_, value) in attributes {
+                *value = as_json_has_it(value);
+            }
+        }
         let after = state(ctx);
         for (store, key, value) in &before {
             ctx.set(store, key.clone(), value.clone()).unwrap();
@@ -169,9 +174,14 @@ pub(crate) fn repeat(fixtures: &str, seconds: i64) {
             (ours, gos) => ours == gos && after == expected,
         };
         if !is_same {
-            let stored = after == expected;
+            let other = after.iter().filter(|entry| !expected.contains(entry));
+            let other: Vec<String> = other
+                .map(|(store, key, value)| {
+                    format!("{store} {}: {}", hex::encode(key), hex::encode(value))
+                })
+                .collect();
             differences.push(format!(
-                "{}: {error:?} instead of {:?}, stored the same: {stored}",
+                "{}: {error:?} instead of {:?}, stored otherwise: {other:?}",
                 case.name, case.error
             ));
         } else if case.error.is_none() && (events != case.events || gas != case.gas) {

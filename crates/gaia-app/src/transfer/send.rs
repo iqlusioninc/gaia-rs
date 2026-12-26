@@ -2,12 +2,11 @@
 
 pub(crate) use celestia_proto::ibc::applications::transfer::v1::MsgTransfer;
 use celestia_proto::ibc::applications::transfer::v1::MsgTransferResponse;
-use x_ibc::channel::AckResponse;
 
 use super::*;
-use crate::ibc;
+use crate::ibc_v2::{MsgSendPacket, Payload};
+use crate::{ibc, ibc_v2};
 
-const CALLBACK: &str = "src_callback";
 /// Stands for all that the sender has: 2^256 - 1.
 const ENTIRE_BALANCE: &str =
     "115792089237316195423570985008687907853269984665640564039457584007913129639935";
@@ -79,8 +78,20 @@ fn send_v2(
     msg: &MsgTransfer,
     data: Vec<u8>,
 ) -> Result<u64> {
-    let (client, timeout) = (&msg.source_channel, msg.timeout_timestamp);
-    crate::ibc_v2::send_transfer(ctx, router.contracts, client, timeout, data)
+    let msg = MsgSendPacket {
+        source_client: msg.source_channel.clone(),
+        timeout_timestamp: msg.timeout_timestamp,
+        payloads: vec![Payload {
+            source_port: PORT.into(),
+            destination_port: PORT.into(),
+            version: VERSION.into(),
+            encoding: encoding::JSON.into(),
+            value: data,
+        }],
+        signer: msg.sender.clone(),
+    };
+    ibc_v2::validate_send(&msg)?;
+    Ok(ibc_v2::send_packet(ctx, router.contracts, &msg)?.sequence)
 }
 
 /// `Transfer` of the packet-forward middleware's keeper. Gaia copies the
@@ -131,7 +142,7 @@ fn transfer_with(
         return Ok(MsgTransferResponse { sequence });
     }
 
-    take_tokens(ctx, channel, &denom, &coin, &sender)?;
+    take_tokens(ctx, channel, &denom, coin.amount, &sender)?;
     let packet = Packet {
         source_port: PORT.to_owned(),
         source_channel: channel.clone(),
@@ -145,31 +156,8 @@ fn transfer_with(
     Ok(MsgTransferResponse { sequence })
 }
 
-/// `OnSendPacket` of IBC v2's middlewares and transfer module.
-pub(crate) fn send_tokens_v2(ctx: &mut Context<'_>, packet: &Packet) -> Result<()> {
-    let data = packet_data(packet, &[CALLBACK])?;
-    let amount = validate(&data)?;
-    crate::ratelimit::send_packet(ctx, packet, &data)?;
-    if !is_client_id(&packet.source_channel) || !is_client_id(&packet.destination_channel) {
-        let log = "client IDs must be in valid format: {string}-{number}: invalid packet";
-        return Err(SdkError::new("channelv2", 2, log));
-    }
-    let sender = sdk::address::acc_codec_to_bytes(&data.sender)?;
-    let denom = Denom::parse(&data.denom)?;
-    if denom.base.contains('/') {
-        return Err(transfer_errors::invalid_denom_for_transfer(&format!(
-            "base denomination {} cannot contain slashes for IBC v2 packet",
-            denom.base
-        )));
-    }
-    let coin = relay::new_coin(&denom.local_name(), amount)?;
-    take_tokens(ctx, &packet.source_channel, &denom, &coin, &sender)?;
-    report_transfer(ctx, data);
-    Ok(())
-}
-
 /// `EmitTransferEvent`.
-fn report_transfer(ctx: &mut Context<'_>, data: PacketData) {
+pub(super) fn report_transfer(ctx: &mut Context<'_>, data: PacketData) {
     ctx.events.emit_all([
         event(
             "ibc_transfer",
@@ -217,11 +205,11 @@ fn data_json(data: &PacketData) -> Vec<u8> {
 
 /// `SendTransfer`: burns tokens that return to the chain they came from, and
 /// keeps others in escrow.
-fn take_tokens(
+pub(super) fn take_tokens(
     ctx: &mut Context<'_>,
     channel: &str,
     denom: &Denom,
-    coin: &Coin,
+    amount: Int,
     sender: &[u8],
 ) -> Result<()> {
     if !x_transfer::get_params(ctx)?.send_enabled {
@@ -233,6 +221,7 @@ fn take_tokens(
             x_auth::bech32(sender)?
         )));
     }
+    let coin = relay::new_coin(&denom.local_name(), amount)?;
     let coins = Coins(vec![coin.clone()]);
     x_bank::msgs::is_send_enabled_coins(ctx, &coins)
         .map_err(|e| transfer_errors::send_disabled(&e.log))?;
@@ -243,7 +232,7 @@ fn take_tokens(
             &x_transfer::escrow_address(PORT, channel),
             &coins,
         )?;
-        return relay::add_escrow(ctx, coin);
+        return relay::add_escrow(ctx, &coin);
     }
     x_bank::send_from_account_to_module(ctx, sender, "transfer", &coins)?;
     x_bank::burn_coins(ctx, "transfer", &coins).map_err(|e| {
@@ -261,8 +250,27 @@ fn send_packet(ctx: &mut Context<'_>, packet: Packet, data: &PacketData) -> Resu
     crate::ratelimit::send_packet(ctx, &packet, data)?;
     // As it is sent, so that a memo that Go could read differently stops.
     let data = packet_data(&packet, &[])?;
-    callbacks::send_packet(ctx, &packet, &data)?;
+    callbacks::send_packet(ctx, callbacks::Path::Channels, &packet, &data)?;
     Ok(packet.sequence)
+}
+
+/// `CheckAcknowledementSucceeded`, for the acknowledgement of a channel's packet.
+pub(super) fn decode_acknowledgement(bytes: &[u8]) -> Result<AckResponse> {
+    let ack = x_ibc::channel::decode_acknowledgement(bytes).map_err(|e| {
+        sdk::error::sdk::unknown_request(format!(
+            "cannot unmarshal ICS-20 transfer packet acknowledgement: {e}"
+        ))
+    })?;
+    match &ack {
+        AckResponse::Error(_) => Ok(ack),
+        AckResponse::Result(result) if !result.is_empty() => Ok(ack),
+        AckResponse::Result(_) => Err(x_ibc::errors::channel::invalid_acknowledgement(
+            "acknowledgement result cannot be empty",
+        )),
+        AckResponse::Empty => Err(x_ibc::errors::channel::invalid_acknowledgement(
+            "unsupported acknowledgement response field type <nil>",
+        )),
+    }
 }
 
 /// The middlewares' and the transfer module's `OnAcknowledgementPacket`.
@@ -273,36 +281,28 @@ pub(crate) fn acknowledge_packet(
     acknowledgement: &[u8],
     relayer: &str,
 ) -> Result<()> {
-    let ack = x_ibc::channel::decode_acknowledgement(acknowledgement).map_err(|e| {
-        sdk::error::sdk::unknown_request(format!(
-            "cannot unmarshal ICS-20 transfer packet acknowledgement: {e}"
-        ))
-    })?;
+    let ack = decode_acknowledgement(acknowledgement)?;
     let data = packet_data(packet, &[])?;
-    let error = match &ack {
-        AckResponse::Result(result) if !result.is_empty() => None,
-        AckResponse::Error(error) => Some(error),
-        AckResponse::Result(_) | AckResponse::Empty => {
-            return Err(x_ibc::errors::channel::invalid_acknowledgement(
-                "acknowledgement result cannot be empty",
-            ));
-        }
-    };
-    crate::ratelimit::settle_sent_packet(ctx, packet, &data, error.is_none())?;
+    let is_success = matches!(ack, AckResponse::Result(_));
+    crate::ratelimit::settle_sent_packet(ctx, packet, &data, is_success)?;
     if forward::acknowledge_packet(ctx, packet, &data, &ack)? {
         return Ok(());
     }
 
     let amount = validate(&data).map_err(|e| e.wrap("invalid packet data"))?;
-    if error.is_some() {
+    if !is_success {
         refund(ctx, packet, &data, amount)?;
     }
-    let outcome = match &ack {
-        AckResponse::Result(result) => {
-            let result = String::from_utf8(result.clone());
-            let result = result.map_err(|_| unsupported("a binary acknowledgement"))?;
-            ("success", result)
-        }
+    report_acknowledged(ctx, &data, &ack);
+    let path = callbacks::Path::Channels;
+    let acknowledgement = Some(acknowledgement);
+    callbacks::settle_packet(ctx, router, path, packet, &data, acknowledgement, relayer)
+}
+
+/// `EmitOnAcknowledgementPacketEvent`.
+pub(super) fn report_acknowledged(ctx: &mut Context<'_>, data: &PacketData, ack: &AckResponse) {
+    let outcome = match ack {
+        AckResponse::Result(result) => ("success", gostr::from_go_vec(result.clone())),
         AckResponse::Error(error) => ("error", error.clone()),
         AckResponse::Empty => ("error", String::new()),
     };
@@ -316,13 +316,12 @@ pub(crate) fn acknowledge_packet(
                 ("denom", parties.denom),
                 ("amount", parties.amount),
                 ("memo", parties.memo),
-                ("acknowledgement", relay::ack_text(&ack)),
+                ("acknowledgement", relay::ack_text(ack)),
             ],
         ),
         event("message", [("module", "transfer")]),
         event("fungible_token_packet", [outcome]),
     ]);
-    callbacks::settle_packet(ctx, router, packet, &data, Some(acknowledgement), relayer)
 }
 
 /// The middlewares' and the transfer module's `OnTimeoutPacket`.
@@ -337,15 +336,6 @@ pub(crate) fn time_out_packet(
     forward::time_out_packet(ctx, router, packet, &data, relayer)
 }
 
-/// The same for a packet of IBC v2, which is not forwarded. The callbacks
-/// middleware finds nothing to call, without reading a channel.
-pub(crate) fn time_out_packet_v2(ctx: &mut Context<'_>, packet: &Packet) -> Result<()> {
-    let data = packet_data(packet, &[CALLBACK])?;
-    validate(&data).map_err(|e| e.wrap("invalid packet data"))?;
-    crate::ratelimit::settle_sent_packet(ctx, packet, &data, false)?;
-    refund_and_report(ctx, packet, &data)
-}
-
 /// `OnTimeoutPacket` of the transfer module and the callbacks middleware.
 pub(super) fn refund_timed_out(
     ctx: &mut Context<'_>,
@@ -354,12 +344,25 @@ pub(super) fn refund_timed_out(
     data: &PacketData,
     relayer: &str,
 ) -> Result<()> {
-    refund_and_report(ctx, packet, data)?;
-    callbacks::settle_packet(ctx, router, packet, data, None, relayer)
+    let amount = validate(data).map_err(|e| e.wrap("invalid packet data"))?;
+    refund_and_report(ctx, packet, data, amount)?;
+    callbacks::settle_packet(
+        ctx,
+        router,
+        callbacks::Path::Channels,
+        packet,
+        data,
+        None,
+        relayer,
+    )
 }
 
-fn refund_and_report(ctx: &mut Context<'_>, packet: &Packet, data: &PacketData) -> Result<()> {
-    let amount = validate(data).map_err(|e| e.wrap("invalid packet data"))?;
+pub(super) fn refund_and_report(
+    ctx: &mut Context<'_>,
+    packet: &Packet,
+    data: &PacketData,
+    amount: Int,
+) -> Result<()> {
     refund(ctx, packet, data, amount)?;
     let token = format!(
         r#"{{"denom":{},"amount":{}}}"#,
@@ -381,7 +384,12 @@ fn refund_and_report(ctx: &mut Context<'_>, packet: &Packet, data: &PacketData) 
 }
 
 /// `refundPacketTokens`.
-fn refund(ctx: &mut Context<'_>, packet: &Packet, data: &PacketData, amount: Int) -> Result<()> {
+pub(super) fn refund(
+    ctx: &mut Context<'_>,
+    packet: &Packet,
+    data: &PacketData,
+    amount: Int,
+) -> Result<()> {
     let sender = sdk::address::acc_codec_to_bytes(&data.sender)?;
     if is_blocked(&sender) {
         return Err(errors::unauthorized(format!(
@@ -472,7 +480,7 @@ mod tests {
         let escrow = x_transfer::escrow_address(PORT, "channel-141");
 
         let sent = Coin::new("uatom", 40);
-        take_tokens(ctx, "channel-141", &denom, &sent, &SENDER).unwrap();
+        take_tokens(ctx, "channel-141", &denom, sent.amount.clone(), &SENDER).unwrap();
         assert_eq!(balance(ctx, &SENDER, &coin), "60");
         assert_eq!(balance(ctx, &escrow, &coin), "40");
         let total = x_transfer::get_total_escrow_for_denom(ctx, "uatom").unwrap();
@@ -493,12 +501,11 @@ mod tests {
         let ctx = &mut context(stores, &coin);
         let key = [&[DENOM_KEY], &denom.hash()[..]].concat();
         assert!(Denom::of_local(ctx, &name).is_err());
-        ctx.set(x_transfer::STORE_KEY, key, denom.encode_to_vec())
-            .unwrap();
+        ctx.set(x_transfer::STORE_KEY, key, denom.stored()).unwrap();
         assert_eq!(Denom::of_local(ctx, &name).unwrap(), denom);
 
         let sent = Coin::new(&name, 40);
-        take_tokens(ctx, "channel-141", &denom, &sent, &SENDER).unwrap();
+        take_tokens(ctx, "channel-141", &denom, sent.amount.clone(), &SENDER).unwrap();
         assert_eq!(balance(ctx, &SENDER, &coin), "60");
         let supply = x_bank::get_supply(ctx, &name).unwrap();
         assert_eq!(supply.amount, Int::from_u64(60));

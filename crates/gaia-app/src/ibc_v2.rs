@@ -1,6 +1,7 @@
 //! The version 2 of IBC, whose packets go between clients without channels.
-//! Only sending tokens to light clients in `CosmWasm`, and packets to them that
-//! time out, are implemented.
+//! In Gaia only transfers use it.
+
+use std::sync::LazyLock;
 
 use celestia_proto::ibc::core::channel::v1::{Packet as PacketV1, ResponseResultType};
 use celestia_proto::ibc::core::client::v1::Height;
@@ -13,20 +14,87 @@ use x_ibc::client::Status;
 use x_ibc::errors::{client as client_v1_errors, commitment as commitment_errors};
 use x_ibc::{height, host};
 
+use crate::ibc::light_clients::LightClient;
 use crate::ibc::{self, check_relayer};
+use crate::router::Router;
 use crate::wasm::Contracts;
-use crate::wasm::light_client::WasmClient;
 use crate::{transfer, unsupported};
 
 const STORE: &str = x_ibc::STORE_KEY;
-/// `EncodingJSON` of the transfer module.
-const JSON: &str = "application/json";
 const COMMITMENT: u8 = 1;
 const RECEIPT: u8 = 2;
+const ACKNOWLEDGEMENT: u8 = 3;
+/// What every module acknowledges a packet with that it refuses.
+pub(crate) static ERROR_ACKNOWLEDGEMENT: LazyLock<[u8; 32]> =
+    LazyLock::new(|| Sha256::digest("UNIVERSAL_ERROR_ACKNOWLEDGEMENT").into());
 /// `MaxTimeoutDelta`, in seconds.
 const MAX_TIMEOUT: i64 = 24 * 60 * 60;
 /// `MaximumPayloadsSize`.
 const MAX_PAYLOAD: usize = 262_144;
+
+#[derive(Clone, PartialEq, Message)]
+pub(crate) struct MsgSendPacket {
+    #[prost(string, tag = "1")]
+    pub(crate) source_client: String,
+    /// In seconds.
+    #[prost(uint64, tag = "2")]
+    pub(crate) timeout_timestamp: u64,
+    #[prost(message, repeated, tag = "3")]
+    pub(crate) payloads: Vec<Payload>,
+    #[prost(string, tag = "4")]
+    pub(crate) signer: String,
+}
+
+#[derive(Clone, PartialEq, Message)]
+pub(crate) struct MsgSendPacketResponse {
+    #[prost(uint64, tag = "1")]
+    pub(crate) sequence: u64,
+}
+
+#[derive(Clone, PartialEq, Message)]
+pub(crate) struct MsgRecvPacket {
+    #[prost(message, optional, tag = "1")]
+    packet: Option<Packet>,
+    #[prost(bytes = "vec", tag = "2")]
+    proof_commitment: Vec<u8>,
+    #[prost(message, optional, tag = "3")]
+    proof_height: Option<Height>,
+    #[prost(string, tag = "4")]
+    signer: String,
+}
+
+#[derive(Clone, PartialEq, Message)]
+pub(crate) struct MsgRecvPacketResponse {
+    #[prost(enumeration = "ResponseResultType", tag = "1")]
+    result: i32,
+}
+
+#[derive(Clone, PartialEq, Message)]
+pub(crate) struct MsgAcknowledgement {
+    #[prost(message, optional, tag = "1")]
+    packet: Option<Packet>,
+    #[prost(message, optional, tag = "2")]
+    acknowledgement: Option<Acknowledgement>,
+    #[prost(bytes = "vec", tag = "3")]
+    proof_acked: Vec<u8>,
+    #[prost(message, optional, tag = "4")]
+    proof_height: Option<Height>,
+    #[prost(string, tag = "5")]
+    signer: String,
+}
+
+#[derive(Clone, PartialEq, Message)]
+pub(crate) struct MsgAcknowledgementResponse {
+    #[prost(enumeration = "ResponseResultType", tag = "1")]
+    result: i32,
+}
+
+/// What a packet's payloads are answered with.
+#[derive(Clone, PartialEq, Message)]
+struct Acknowledgement {
+    #[prost(bytes = "vec", repeated, tag = "1")]
+    app_acknowledgements: Vec<Vec<u8>>,
+}
 
 #[derive(Clone, PartialEq, Message)]
 pub(crate) struct MsgTimeout {
@@ -62,17 +130,17 @@ struct Packet {
 }
 
 #[derive(Clone, PartialEq, Message)]
-struct Payload {
+pub(crate) struct Payload {
     #[prost(string, tag = "1")]
-    source_port: String,
+    pub(crate) source_port: String,
     #[prost(string, tag = "2")]
-    destination_port: String,
+    pub(crate) destination_port: String,
     #[prost(string, tag = "3")]
-    version: String,
+    pub(crate) version: String,
     #[prost(string, tag = "4")]
-    encoding: String,
+    pub(crate) encoding: String,
     #[prost(bytes = "vec", tag = "5")]
-    value: Vec<u8>,
+    pub(crate) value: Vec<u8>,
 }
 
 /// The client on the other chain that a client's packets go to.
@@ -107,16 +175,23 @@ macro_rules! names {
     };
 }
 
-names!(MsgTimeout MsgTimeoutResponse);
+names! {
+    MsgSendPacket MsgSendPacketResponse
+    MsgRecvPacket MsgRecvPacketResponse
+    MsgAcknowledgement MsgAcknowledgementResponse
+    MsgTimeout MsgTimeoutResponse
+}
 
-fn error(code: u32, log: &str) -> SdkError {
+pub(crate) fn error(code: u32, log: &str) -> SdkError {
     let description = match code {
         2 => "invalid packet",
         3 => "invalid payload",
         4 => "sequence send not found",
+        5 => "invalid acknowledgement",
         8 => "invalid packet timeout",
         9 => "timeout elapsed",
         10 => "timeout not reached",
+        11 => "acknowledgement for packet already exists",
         _ => "channelv2",
     };
     SdkError::new("channelv2", code, format!("{log}: {description}"))
@@ -130,6 +205,66 @@ pub(crate) fn client_error(code: u32, log: &str) -> SdkError {
     SdkError::new("clientv2", code, format!("{log}: {description}"))
 }
 
+fn validate_signer(signer: &str) -> Result<()> {
+    sdk::address::acc_from_bech32(signer)
+        .map(drop)
+        .map_err(|e| {
+            x_ibc::errors::ibc::invalid_address(format!(
+                "string could not be parsed as address: {}",
+                e.log
+            ))
+        })
+}
+
+/// `MsgSendPacket.ValidateBasic`.
+pub(crate) fn validate_send(msg: &MsgSendPacket) -> Result<()> {
+    ibc::client_identifier(&msg.source_client)?;
+    if msg.timeout_timestamp == 0 {
+        return Err(error(8, "timeout must not be 0"));
+    }
+    let [payload] = msg.payloads.as_slice() else {
+        let log = format!(
+            "payloads must be of length 1, got {} instead",
+            msg.payloads.len()
+        );
+        return Err(error(3, &log));
+    };
+    validate_payload(payload)?;
+    validate_signer(&msg.signer)
+}
+
+/// `MsgRecvPacket.ValidateBasic`.
+pub(crate) fn validate_receive(msg: &MsgRecvPacket) -> Result<()> {
+    if msg.proof_commitment.is_empty() {
+        return Err(commitment_errors::invalid_proof(
+            "proof commitment can not be empty",
+        ));
+    }
+    validate_signer(&msg.signer)?;
+    validate_packet(&msg.packet.clone().unwrap_or_default())
+}
+
+/// `MsgAcknowledgement.ValidateBasic`.
+pub(crate) fn validate_acknowledgement(msg: &MsgAcknowledgement) -> Result<()> {
+    if msg.proof_acked.is_empty() {
+        return Err(commitment_errors::invalid_proof(
+            "cannot submit an empty acknowledgement proof",
+        ));
+    }
+    single_acknowledgement(&msg.acknowledgement.clone().unwrap_or_default())?;
+    validate_signer(&msg.signer)?;
+    validate_packet(&msg.packet.clone().unwrap_or_default())
+}
+
+/// `Acknowledgement.Validate`: the answer to the only payload.
+fn single_acknowledgement(ack: &Acknowledgement) -> Result<&[u8]> {
+    match ack.app_acknowledgements.as_slice() {
+        [ack] if ack.is_empty() => Err(error(5, "app acknowledgement cannot be empty")),
+        [ack] => Ok(ack),
+        _ => Err(error(5, "app acknowledgements must be of length one")),
+    }
+}
+
 /// `MsgTimeout.ValidateBasic`.
 pub(crate) fn validate_timeout(msg: &MsgTimeout) -> Result<()> {
     if msg.proof_unreceived.is_empty() {
@@ -137,12 +272,7 @@ pub(crate) fn validate_timeout(msg: &MsgTimeout) -> Result<()> {
             "proof unreceived can not be empty",
         ));
     }
-    sdk::address::acc_from_bech32(&msg.signer).map_err(|e| {
-        x_ibc::errors::ibc::invalid_address(format!(
-            "string could not be parsed as address: {}",
-            e.log
-        ))
-    })?;
+    validate_signer(&msg.signer)?;
     validate_packet(&msg.packet.clone().unwrap_or_default())
 }
 
@@ -187,7 +317,7 @@ fn validate_payload(payload: &Payload) -> Result<()> {
 }
 
 /// The key of a packet's commitment on the chain that sent it, or of its
-/// receipt on the other one.
+/// receipt or acknowledgement on the other one.
 fn packet_key(client: &str, kind: u8, sequence: u64) -> Vec<u8> {
     [client.as_bytes(), &[kind], &sequence.to_be_bytes()].concat()
 }
@@ -200,13 +330,13 @@ fn commit(packet: &Packet) -> [u8; 32] {
         .iter()
         .flat_map(|payload| {
             let fields = [
-                payload.source_port.as_bytes(),
-                payload.destination_port.as_bytes(),
-                payload.version.as_bytes(),
-                payload.encoding.as_bytes(),
-                &payload.value,
+                gostr::to_go_bytes(&payload.source_port),
+                gostr::to_go_bytes(&payload.destination_port),
+                gostr::to_go_bytes(&payload.version),
+                gostr::to_go_bytes(&payload.encoding),
+                payload.value.as_slice().into(),
             ];
-            hash(&fields.map(hash).concat())
+            hash(&fields.map(|field| hash(&field)).concat())
         })
         .collect();
     let packet = [
@@ -215,6 +345,49 @@ fn commit(packet: &Packet) -> [u8; 32] {
         hash(&payloads),
     ];
     hash(&[&[2], packet.concat().as_slice()].concat())
+}
+
+/// `CommitAcknowledgement`.
+fn commit_acknowledgement(ack: &Acknowledgement) -> [u8; 32] {
+    let acks = ack.app_acknowledgements.iter();
+    let hashes = acks.flat_map(|ack| <[u8; 32]>::from(Sha256::digest(ack)));
+    let bytes: Vec<u8> = [2].into_iter().chain(hashes).collect();
+    Sha256::digest(bytes).into()
+}
+
+/// The counterparty of a packet's client on this chain, if it is the packet's
+/// client on the other one.
+fn counterparty_of(
+    ctx: &mut Context<'_>,
+    own: &str,
+    (role, other): (&str, &str),
+) -> Result<CounterpartyInfo> {
+    let counterparty = counterparty(ctx, own)?;
+    if counterparty.client_id != other {
+        let log = format!(
+            "counterparty id ({}) does not match packet {role} id ({other})",
+            counterparty.client_id
+        );
+        return Err(client_error(34, &log));
+    }
+    Ok(counterparty)
+}
+
+/// `BuildMerklePath`.
+fn merkle_path(counterparty: CounterpartyInfo, key: Vec<u8>) -> Result<Vec<Vec<u8>>> {
+    let mut path = counterparty.merkle_prefix;
+    path.last_mut()
+        .ok_or_else(|| go_panic("cannot build merkle path with empty prefix"))?
+        .extend(key);
+    Ok(path)
+}
+
+/// `Router.Route`: Gaia has a module for no other port.
+fn check_port(port: &str) -> Result<()> {
+    if port == transfer::PORT {
+        return Ok(());
+    }
+    Err(go_panic(format!("no route for {port}")))
 }
 
 /// `GetClientCounterparty`.
@@ -236,16 +409,21 @@ fn seconds(nanoseconds: u64) -> u64 {
     nanoseconds.div_euclid(1_000_000_000).cast_unsigned()
 }
 
-/// The event about a packet that was sent or timed out.
-fn report(ctx: &mut Context<'_>, name: &str, packet: &Packet) {
+/// The event about what happened to a packet, and its acknowledgement if that
+/// was written.
+fn report(ctx: &mut Context<'_>, name: &str, packet: &Packet, ack: Option<&Acknowledgement>) {
     let timeout = packet.timeout_timestamp.to_string();
-    let attributes = [
+    let mut attributes = vec![
         ("packet_source_client", packet.source_client.clone()),
         ("packet_dest_client", packet.destination_client.clone()),
         ("packet_sequence", packet.sequence.to_string()),
         ("packet_timeout_timestamp", timeout),
         ("encoded_packet_hex", hex::encode(packet.encode_to_vec())),
     ];
+    if let Some(ack) = ack {
+        let ack = hex::encode(ack.encode_to_vec());
+        attributes.push(("encoded_acknowledgement_hex", ack));
+    }
     ctx.events.emit_all([
         event(name, attributes),
         event("message", [("module", "ibc_channelv2")]),
@@ -270,41 +448,29 @@ fn check_timeout(timeout: u64, now: i64) -> Result<()> {
     Ok(())
 }
 
-/// The message server's `SendPacket`, for tokens. Returns the packet's
-/// sequence number.
-pub(crate) fn send_transfer(
+/// The message server's `SendPacket`.
+pub(crate) fn send_packet(
     ctx: &mut Context<'_>,
     contracts: &Contracts,
-    id: &str,
-    timeout: u64,
-    data: Vec<u8>,
-) -> Result<u64> {
-    // `MsgSendPacket.ValidateBasic`
-    ibc::client_identifier(id)?;
-    if timeout == 0 {
-        return Err(error(8, "timeout must not be 0"));
-    }
-    let payload = Payload {
-        source_port: transfer::PORT.into(),
-        destination_port: transfer::PORT.into(),
-        version: transfer::VERSION.into(),
-        encoding: JSON.into(),
-        value: data,
-    };
-    let packet = send(ctx, contracts, id, timeout, payload.clone())
+    msg: &MsgSendPacket,
+) -> Result<MsgSendPacketResponse> {
+    let signer = sdk::address::acc_from_bech32(&msg.signer)
+        .map_err(|e| e.wrap("invalid address for msg Signer"))?;
+    let id = &msg.source_client;
+    let packet = send(ctx, contracts, msg)
         .map_err(|e| e.wrap(format!("send packet failed for source id: {id}")))?;
-    transfer::send::send_tokens_v2(ctx, &payload_packet(&packet, &payload))?;
-    Ok(packet.sequence)
+    for payload in &packet.payloads {
+        check_port(&payload.source_port)?;
+        transfer::v2::send_packet(ctx, &payload_packet(&packet, payload), payload, &signer)?;
+    }
+    Ok(MsgSendPacketResponse {
+        sequence: packet.sequence,
+    })
 }
 
 /// The keeper's `sendPacket`.
-fn send(
-    ctx: &mut Context<'_>,
-    contracts: &Contracts,
-    id: &str,
-    timeout: u64,
-    payload: Payload,
-) -> Result<Packet> {
+fn send(ctx: &mut Context<'_>, contracts: &Contracts, msg: &MsgSendPacket) -> Result<Packet> {
+    let (id, timeout) = (msg.source_client.as_str(), msg.timeout_timestamp);
     let counterparty = counterparty(ctx, id)?;
     check_timeout(timeout, ctx.header.time.seconds)?;
     let key = format!("nextSequenceSend/{id}").into_bytes();
@@ -321,15 +487,21 @@ fn send(
         source_client: id.to_owned(),
         destination_client: counterparty.client_id,
         timeout_timestamp: timeout,
-        payloads: vec![payload],
+        payloads: msg.payloads.clone(),
     };
     validate_packet(&packet).map_err(|e| {
-        let log = format!("constructed packet failed basic validation: {}", e.log);
+        // Go adds where in its code these are, as they are not wrapped again.
+        let line = if sequence == 0 { 60 } else { 49 };
+        let log = format!(
+            "constructed packet failed basic validation: {} \
+             [cosmos/ibc-go/v10@v10.7.0/modules/core/04-channel/v2/types/packet.go:{line}]",
+            e.log
+        );
         error(2, &log)
     })?;
 
-    let client = WasmClient { contracts, id };
-    let status = ibc::client_status(ctx, Some(contracts), id)?;
+    let client = LightClient { contracts, id };
+    let status = client.status(ctx)?;
     if status != Status::Active {
         let log = format!("client ({id}) status is {}", status.as_str());
         return Err(client_v1_errors::client_not_active(log));
@@ -350,8 +522,14 @@ fn send(
     ctx.set(STORE, key, next.to_vec())?;
     let key = packet_key(id, COMMITMENT, sequence);
     ctx.set(STORE, key, commit(&packet).to_vec())?;
-    report(ctx, "send_packet", &packet);
+    report(ctx, "send_packet", &packet, None);
     Ok(packet)
+}
+
+/// Bytes as `%v` prints them.
+fn go_bytes(bytes: &[u8]) -> String {
+    let bytes: Vec<String> = bytes.iter().map(u8::to_string).collect();
+    format!("[{}]", bytes.join(" "))
 }
 
 /// Like the rate limit middleware's `v2ToV1Packet`.
@@ -367,6 +545,198 @@ fn payload_packet(packet: &Packet, payload: &Payload) -> PacketV1 {
     }
 }
 
+/// `recvPacket`: whether the packet was not received before.
+fn receive(
+    ctx: &mut Context<'_>,
+    contracts: &Contracts,
+    packet: &Packet,
+    msg: &MsgRecvPacket,
+) -> Result<bool> {
+    let id = packet.destination_client.as_str();
+    let counterparty = counterparty_of(ctx, id, ("source", &packet.source_client))?;
+    let now = ctx.header.time.seconds.cast_unsigned();
+    if now >= packet.timeout_timestamp {
+        let log = format!(
+            "current timestamp: {now}, timeout timestamp: {}",
+            packet.timeout_timestamp
+        );
+        return Err(error(9, &log));
+    }
+    let receipt = packet_key(id, RECEIPT, packet.sequence);
+    if ctx.has(STORE, &receipt)? {
+        return Ok(false);
+    }
+
+    let key = packet_key(&packet.source_client, COMMITMENT, packet.sequence);
+    let path = merkle_path(counterparty, key)?;
+    let height = msg.proof_height.unwrap_or_default();
+    let (proof, commitment) = (&msg.proof_commitment, commit(packet));
+    LightClient { contracts, id }
+        .verify(ctx, &height, proof, path, Some(&commitment))
+        .map_err(|e| {
+            e.wrap(format!(
+                "failed packet commitment verification for client ({id})"
+            ))
+        })?;
+    ctx.set(STORE, receipt, vec![2])?;
+    report(ctx, "recv_packet", packet, None);
+    Ok(true)
+}
+
+/// The message server's `RecvPacket`.
+pub(crate) fn receive_packet(
+    ctx: &mut Context<'_>,
+    router: &Router<'_>,
+    msg: &MsgRecvPacket,
+) -> Result<MsgRecvPacketResponse> {
+    let packet = msg.packet.clone().unwrap_or_default();
+    check_relayer(ctx, &packet.destination_client, &msg.signer)?;
+    let branch = ctx.branch();
+    let is_new = receive(ctx, router.contracts, &packet, msg)
+        .map_err(|e| e.wrap("receive packet verification failed"))?;
+    if !is_new {
+        ctx.discard(branch);
+        return Ok(MsgRecvPacketResponse {
+            result: ResponseResultType::Noop.into(),
+        });
+    }
+    ctx.write(branch);
+
+    let mut acks = vec![];
+    for payload in &packet.payloads {
+        check_port(&payload.destination_port)?;
+        let branch = ctx.branch();
+        let before = ctx.events.len();
+        let received = payload_packet(&packet, payload);
+        let ack = transfer::v2::receive_packet(ctx, *router, &received, payload)?;
+        if let Some(ack) = ack {
+            ctx.write(branch);
+            acks.push(ack);
+        } else {
+            ibc::discard_received(ctx, branch, before);
+            acks = vec![ERROR_ACKNOWLEDGEMENT.to_vec()];
+            break;
+        }
+    }
+    let ack = Acknowledgement {
+        app_acknowledgements: acks,
+    };
+    write_acknowledgement(ctx, &packet, &ack)?;
+    Ok(MsgRecvPacketResponse {
+        result: ResponseResultType::Success.into(),
+    })
+}
+
+/// `writeAcknowledgement`.
+fn write_acknowledgement(
+    ctx: &mut Context<'_>,
+    packet: &Packet,
+    ack: &Acknowledgement,
+) -> Result<()> {
+    let id = packet.destination_client.as_str();
+    counterparty_of(ctx, id, ("source", &packet.source_client))?;
+    let key = packet_key(id, ACKNOWLEDGEMENT, packet.sequence);
+    if ctx.get(STORE, &key)?.is_some_and(|ack| !ack.is_empty()) {
+        let log = format!(
+            "acknowledgement for id {id}, sequence {} already exists",
+            packet.sequence
+        );
+        return Err(error(11, &log));
+    }
+    let receipt = packet_key(id, RECEIPT, packet.sequence);
+    if ctx.get(STORE, &receipt)?.is_none_or(|r| r.is_empty()) {
+        return Err(error(2, "receipt not found for packet"));
+    }
+    ctx.set(STORE, key, commit_acknowledgement(ack).to_vec())?;
+    report(ctx, "write_acknowledgement", packet, Some(ack));
+    Ok(())
+}
+
+/// `acknowledgePacket`: whether the packet was still pending.
+fn settle(
+    ctx: &mut Context<'_>,
+    contracts: &Contracts,
+    packet: &Packet,
+    msg: &MsgAcknowledgement,
+) -> Result<bool> {
+    let id = packet.source_client.as_str();
+    let other = ("destination", packet.destination_client.as_str());
+    let counterparty = counterparty_of(ctx, id, other)?;
+    let key = packet_key(id, COMMITMENT, packet.sequence);
+    let commitment = ctx.get(STORE, &key)?.unwrap_or_default();
+    if commitment.is_empty() {
+        return Ok(false);
+    }
+    let expected = commit(packet);
+    if commitment != expected {
+        let log = format!(
+            "commitment bytes are not equal: got ({}), expected ({})",
+            go_bytes(&expected),
+            go_bytes(&commitment)
+        );
+        return Err(error(2, &log));
+    }
+
+    let ack = packet_key(&packet.destination_client, ACKNOWLEDGEMENT, packet.sequence);
+    let path = merkle_path(counterparty, ack)?;
+    let height = msg.proof_height.unwrap_or_default();
+    let ack = commit_acknowledgement(&msg.acknowledgement.clone().unwrap_or_default());
+    LightClient { contracts, id }
+        .verify(ctx, &height, &msg.proof_acked, path, Some(&ack))
+        .map_err(|e| {
+            e.wrap(format!(
+                "failed packet acknowledgement verification for client ({id})"
+            ))
+        })?;
+    ctx.delete(STORE, &key)?;
+    report(ctx, "acknowledge_packet", packet, None);
+    Ok(true)
+}
+
+/// The message server's `Acknowledgement`: the other chain's answer to a packet.
+pub(crate) fn acknowledge(
+    ctx: &mut Context<'_>,
+    router: &Router<'_>,
+    msg: &MsgAcknowledgement,
+) -> Result<MsgAcknowledgementResponse> {
+    let packet = msg.packet.clone().unwrap_or_default();
+    check_relayer(ctx, &packet.source_client, &msg.signer)?;
+    let branch = ctx.branch();
+    let was_pending = settle(ctx, router.contracts, &packet, msg)
+        .map_err(|e| e.wrap("acknowledge packet verification failed"))?;
+    if !was_pending {
+        ctx.discard(branch);
+        return Ok(MsgAcknowledgementResponse {
+            result: ResponseResultType::Noop.into(),
+        });
+    }
+    ctx.write(branch);
+    let ack = msg.acknowledgement.clone().unwrap_or_default();
+    let ack = single_acknowledgement(&ack)?;
+    let relayer = relayer(&msg.signer)?;
+    for payload in &packet.payloads {
+        check_port(&payload.source_port)?;
+        let sent = payload_packet(&packet, payload);
+        transfer::v2::acknowledge_packet(ctx, *router, &sent, payload, ack, &relayer)
+            .map_err(|e| failed("OnAcknowledgementPacket", &sent, e))?;
+    }
+    Ok(MsgAcknowledgementResponse {
+        result: ResponseResultType::Success.into(),
+    })
+}
+
+/// A relayer's address as contracts see it.
+fn relayer(signer: &str) -> Result<String> {
+    x_auth::bech32(&sdk::address::acc_from_bech32(signer)?)
+}
+
+fn failed(what: &str, packet: &PacketV1, error: SdkError) -> SdkError {
+    error.wrap(format!(
+        "failed {what} for source port {}, source client {}, destination client {}",
+        packet.source_port, packet.source_channel, packet.destination_channel
+    ))
+}
+
 /// `timeoutPacket`: whether the packet was still pending.
 fn expire(
     ctx: &mut Context<'_>,
@@ -375,16 +745,10 @@ fn expire(
     msg: &MsgTimeout,
 ) -> Result<bool> {
     let id = packet.source_client.as_str();
-    let counterparty = counterparty(ctx, id)?;
-    if counterparty.client_id != packet.destination_client {
-        let log = format!(
-            "counterparty id ({}) does not match packet destination id ({})",
-            counterparty.client_id, packet.destination_client
-        );
-        return Err(client_error(34, &log));
-    }
+    let other = ("destination", packet.destination_client.as_str());
+    let counterparty = counterparty_of(ctx, id, other)?;
 
-    let client = WasmClient { contracts, id };
+    let client = LightClient { contracts, id };
     let proof_height = msg.proof_height.unwrap_or_default();
     let proof_time = seconds(client.timestamp_at_height(ctx, &proof_height)?);
     if proof_time < packet.timeout_timestamp {
@@ -400,37 +764,40 @@ fn expire(
     if commitment.is_empty() {
         return Ok(false);
     }
-    if commitment != commit(packet) {
-        return Err(error(2, "packet commitment bytes are not equal"));
+    let expected = commit(packet);
+    if commitment != expected {
+        let log = format!(
+            "packet commitment bytes are not equal: got ({}), expected ({})",
+            go_bytes(&commitment),
+            go_bytes(&expected)
+        );
+        return Err(error(2, &log));
     }
 
     let receipt = packet_key(&packet.destination_client, RECEIPT, packet.sequence);
-    let mut path = counterparty.merkle_prefix;
-    path.last_mut()
-        .ok_or_else(|| go_panic("cannot build merkle path with empty prefix"))?
-        .extend(receipt);
+    let path = merkle_path(counterparty, receipt)?;
     client
-        .verify_non_membership(ctx, &proof_height, &msg.proof_unreceived, path)
+        .verify(ctx, &proof_height, &msg.proof_unreceived, path, None)
         .map_err(|e| {
             e.wrap(format!(
                 "failed packet receipt absence verification for client ({id})"
             ))
         })?;
     ctx.delete(STORE, &key)?;
-    report(ctx, "timeout_packet", packet);
+    report(ctx, "timeout_packet", packet, None);
     Ok(true)
 }
 
 /// The message server's `Timeout`: a packet that can no longer be received.
 pub(crate) fn time_out(
     ctx: &mut Context<'_>,
-    contracts: &Contracts,
+    router: &Router<'_>,
     msg: &MsgTimeout,
 ) -> Result<MsgTimeoutResponse> {
     let packet = msg.packet.clone().unwrap_or_default();
     check_relayer(ctx, &packet.source_client, &msg.signer)?;
     let branch = ctx.branch();
-    let was_pending = expire(ctx, contracts, &packet, msg)
+    let was_pending = expire(ctx, router.contracts, &packet, msg)
         .map_err(|e| e.wrap("timeout packet verification failed"))?;
     if !was_pending {
         ctx.discard(branch);
@@ -439,23 +806,12 @@ pub(crate) fn time_out(
         });
     }
     ctx.write(branch);
+    let relayer = relayer(&msg.signer)?;
     for payload in &packet.payloads {
-        let is_known = payload.source_port == transfer::PORT
-            && payload.version == transfer::VERSION
-            && payload.encoding == JSON;
-        if !is_known {
-            return Err(unsupported(&format!(
-                "an IBC v2 packet from the port {} with the version {} as {}",
-                payload.source_port, payload.version, payload.encoding
-            )));
-        }
-        let packet = payload_packet(&packet, payload);
-        transfer::send::time_out_packet_v2(ctx, &packet).map_err(|e| {
-            e.wrap(format!(
-                "failed OnTimeoutPacket for source port {}, source client {}, destination client {}",
-                packet.source_port, packet.source_channel, packet.destination_channel
-            ))
-        })?;
+        check_port(&payload.source_port)?;
+        let sent = payload_packet(&packet, payload);
+        transfer::v2::time_out_packet(ctx, *router, &sent, payload, &relayer)
+            .map_err(|e| failed("OnTimeoutPacket", &sent, e))?;
     }
     Ok(MsgTimeoutResponse {
         result: ResponseResultType::Success.into(),
@@ -503,6 +859,13 @@ mod tests {
             hex::encode(commit(&packet())),
             "a096722aa6534040a0efbdae05765132a7b223ad306d6512f3734821bd046505"
         );
+    }
+
+    /// How messages end that Gaia v29.2.1 ran in a test, with the proofs of a
+    /// made-up chain: whole results, or an error and its gas.
+    #[test]
+    fn does_what_gaia_does_with_packets() {
+        crate::go_cases::repeat(include_str!("../testdata/packets_v2.json"), 1_700_000_000);
     }
 
     fn message() -> MsgTimeout {
@@ -562,7 +925,7 @@ mod tests {
     #[test]
     fn refunds_a_packet_once() {
         with_packet(100, OK, |ctx, contracts| {
-            let response = time_out(ctx, contracts, &message()).unwrap();
+            let response = time_out(ctx, &Router::new(contracts, None, 0), &message()).unwrap();
             assert_eq!(response.result, i32::from(ResponseResultType::Success));
             assert_eq!(balance(ctx), "40");
             let events = ctx.events.take();
@@ -570,7 +933,7 @@ mod tests {
             assert_eq!(names.first(), Some(&"timeout_packet"));
             assert!(names.contains(&"timeout"));
 
-            let response = time_out(ctx, contracts, &message()).unwrap();
+            let response = time_out(ctx, &Router::new(contracts, None, 0), &message()).unwrap();
             assert_eq!(response.result, i32::from(ResponseResultType::Noop));
             assert_eq!(balance(ctx), "40");
         });
@@ -641,6 +1004,73 @@ mod tests {
         });
     }
 
+    fn result(kind: ResponseResultType) -> i32 {
+        kind.into()
+    }
+
+    #[test]
+    fn receives_tokens_that_a_contract_proves() {
+        let mut packet = message().packet.unwrap();
+        (packet.source_client, packet.destination_client) =
+            (packet.destination_client, packet.source_client);
+        let receiver = x_auth::bech32(&SENDER).unwrap();
+        let data = json!({
+            "denom": "transfer/cosmoshub-0/uatom", "amount": "40", "sender": "0x1",
+            "receiver": receiver,
+        });
+        packet.payloads[0].value = data.to_string().into_bytes();
+        packet.timeout_timestamp = 101;
+        let message = MsgRecvPacket {
+            packet: Some(packet),
+            proof_commitment: vec![1],
+            proof_height: message().proof_height,
+            signer: receiver,
+        };
+        with_packet(100, OK, |ctx, contracts| {
+            can_send(ctx);
+            let router = &Router::new(contracts, None, 0);
+            let response = receive_packet(ctx, router, &message).unwrap();
+            assert_eq!(response.result, result(ResponseResultType::Success));
+            assert_eq!(balance(ctx), "80");
+            let response = receive_packet(ctx, router, &message).unwrap();
+            assert_eq!(response.result, result(ResponseResultType::Noop));
+            assert_eq!(balance(ctx), "80");
+        });
+        with_packet(100, r#"{"error":"no proof"}"#, |ctx, contracts| {
+            can_send(ctx);
+            let router = &Router::new(contracts, None, 0);
+            let error = receive_packet(ctx, router, &message).unwrap_err();
+            assert_eq!((error.codespace, error.code), ("08-wasm", 14));
+            assert_eq!(balance(ctx), "40");
+        });
+    }
+
+    #[test]
+    fn a_contract_proves_acknowledgements() {
+        for (ack, expected) in [
+            (br#"{"result":"AQ=="}"#.to_vec(), "0"),
+            (ERROR_ACKNOWLEDGEMENT.to_vec(), "40"),
+        ] {
+            let message = MsgAcknowledgement {
+                packet: message().packet,
+                acknowledgement: Some(Acknowledgement {
+                    app_acknowledgements: vec![ack],
+                }),
+                proof_acked: vec![1],
+                proof_height: message().proof_height,
+                signer: message().signer,
+            };
+            with_packet(100, OK, |ctx, contracts| {
+                let router = &Router::new(contracts, None, 0);
+                let response = acknowledge(ctx, router, &message).unwrap();
+                assert_eq!(response.result, result(ResponseResultType::Success));
+                assert_eq!(balance(ctx), expected);
+                let response = acknowledge(ctx, router, &message).unwrap();
+                assert_eq!(response.result, result(ResponseResultType::Noop));
+            });
+        }
+    }
+
     #[test]
     fn refuses_to_send() {
         with_packet(150, OK, |ctx, contracts| {
@@ -672,7 +1102,7 @@ mod tests {
     #[test]
     fn refuses_wrong_timeouts() {
         let code = |ctx: &mut Context<'_>, contracts: &Contracts, message: &MsgTimeout| {
-            let error = time_out(ctx, contracts, message).unwrap_err();
+            let error = time_out(ctx, &Router::new(contracts, None, 0), message).unwrap_err();
             assert_eq!(balance(ctx), "0");
             (error.codespace, error.code)
         };

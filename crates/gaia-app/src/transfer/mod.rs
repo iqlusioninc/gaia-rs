@@ -2,10 +2,13 @@
 
 pub(crate) mod callbacks;
 pub(crate) mod channels;
+pub(crate) mod encoding;
 pub(crate) mod forward;
 pub(crate) mod send;
+pub(crate) mod v2;
 
-use celestia_proto::cosmos::bank::v1beta1::{DenomUnit, Metadata};
+use celestia_proto::cosmos::bank::v1beta1::Metadata;
+use celestia_proto::ibc::applications::transfer::v1::DenomTrace;
 use celestia_proto::ibc::core::channel::v1::Packet;
 use gojson::Kind;
 use math::Int;
@@ -14,6 +17,7 @@ use sdk::coins::{Coin, Coins};
 use sdk::event::event;
 use sdk::{Context, Result, SdkError};
 use sha2::{Digest, Sha256};
+use x_ibc::channel::AckResponse;
 use x_ibc::errors::ibc as errors;
 use x_ibc::gojson::escape_string;
 use x_ibc::router::Acknowledgement;
@@ -29,10 +33,17 @@ const DENOM_KEY: u8 = 3;
 const BANK_METADATA_KEY: u8 = 1;
 
 /// A token's name on its own chain, and the channels it came through.
-#[derive(Clone, PartialEq, Message)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Denom {
-    #[prost(string, tag = "1")]
     base: String,
+    trace: Vec<Hop>,
+}
+
+/// The name may be any bytes.
+#[derive(Clone, PartialEq, Message)]
+struct StoredDenom {
+    #[prost(bytes = "vec", tag = "1")]
+    base: Vec<u8>,
     #[prost(message, repeated, tag = "3")]
     trace: Vec<Hop>,
 }
@@ -90,8 +101,16 @@ impl Denom {
         hops.chain([self.base.clone()]).collect()
     }
 
+    fn stored(&self) -> Vec<u8> {
+        let stored = StoredDenom {
+            base: gostr::to_go_bytes(&self.base).into_owned(),
+            trace: self.trace.clone(),
+        };
+        stored.encode_to_vec()
+    }
+
     fn hash(&self) -> [u8; 32] {
-        Sha256::digest(self.path()).into()
+        Sha256::digest(gostr::to_go_bytes(&self.path())).into()
     }
 
     /// `IBCDenom`: its name on this chain.
@@ -124,7 +143,12 @@ impl Denom {
         let denom = denom
             .filter(|denom| !denom.is_empty())
             .ok_or_else(|| transfer_errors::trace_not_found(hash))?;
-        Self::decode(denom.as_slice()).map_err(|e| sdk::error::go_panic(e.to_string()))
+        let stored = StoredDenom::decode(denom.as_slice())
+            .map_err(|e| sdk::error::go_panic(e.to_string()))?;
+        Ok(Self {
+            base: gostr::from_go_vec(stored.base),
+            trace: stored.trace,
+        })
     }
 
     /// The denom of a received packet on this chain, and whether it returns
@@ -167,18 +191,18 @@ impl Denom {
     }
 
     fn metadata(&self) -> Metadata {
-        let path = self.path();
+        let hops = self.trace.iter();
+        let hops: Vec<String> = hops
+            .map(|hop| format!("{}/{}", hop.port_id, hop.channel_id))
+            .collect();
+        let shared = x_transfer::denom_metadata(&DenomTrace {
+            path: hops.join("/"),
+            base_denom: self.base.clone(),
+        });
+        // The shared name has another hash if the base is not UTF-8.
         Metadata {
-            description: format!("IBC token from {path}"),
-            denom_units: vec![DenomUnit {
-                denom: self.base.clone(),
-                ..DenomUnit::default()
-            }],
             base: self.local_name(),
-            name: format!("{path} IBC token"),
-            display: path,
-            symbol: self.base.to_uppercase(),
-            ..Metadata::default()
+            ..shared
         }
     }
 }
@@ -275,6 +299,25 @@ pub(crate) fn receive_packet(
         Ok(()) => (Acknowledgement::result(&[1]), data, None),
         Err((error, data)) => (Acknowledgement::error(&error), data, Some(error)),
     };
+    report_received(ctx, data, &ack, error.as_ref());
+    if ack.success {
+        let path = callbacks::Path::Channels;
+        let called =
+            callbacks::receive_packet(ctx, router, path, packet, &packet_data, &ack.bytes)?;
+        if let Err(error) = called {
+            return Ok(Acknowledgement::error(&error));
+        }
+    }
+    Ok(ack)
+}
+
+/// `EmitOnRecvPacketEvent`.
+fn report_received(
+    ctx: &mut Context<'_>,
+    data: PacketData,
+    ack: &Acknowledgement,
+    error: Option<&SdkError>,
+) {
     let mut attributes = vec![
         ("sender", data.sender),
         ("receiver", data.receiver),
@@ -283,20 +326,13 @@ pub(crate) fn receive_packet(
         ("memo", data.memo),
         ("success", ack.success.to_string()),
     ];
-    if let Some(SdkError { log, .. }) = error {
-        attributes.push(("error", log));
+    if let Some(error) = error {
+        attributes.push(("error", error.log.clone()));
     }
     ctx.events.emit_all([
         event("fungible_token_packet", attributes),
         event("message", [("module", "transfer")]),
     ]);
-    if ack.success {
-        let called = callbacks::receive_packet(ctx, router, packet, &packet_data, &ack.bytes)?;
-        if let Err(error) = called {
-            return Ok(Acknowledgement::error(&error));
-        }
-    }
-    Ok(ack)
 }
 
 /// The keeper's `OnRecvPacket`.
@@ -329,7 +365,7 @@ fn receive_tokens(
 
     let key = [&[DENOM_KEY], &denom.hash()[..]].concat();
     if !ctx.has(x_transfer::STORE_KEY, &key)? {
-        ctx.set(x_transfer::STORE_KEY, key, denom.encode_to_vec())?;
+        ctx.set(x_transfer::STORE_KEY, key, denom.stored())?;
     }
     let key = [&[BANK_METADATA_KEY], coin.denom.as_bytes()].concat();
     if !ctx.has(x_bank::STORE_KEY, &key)? {
