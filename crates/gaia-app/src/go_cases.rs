@@ -110,6 +110,7 @@ pub(crate) fn repeat(fixtures: &str, seconds: i64) {
         stores.mount(store, Kind::Iavl).unwrap();
     }
     let header = Header {
+        chain_id: "gaia-app".to_owned(),
         height: 100,
         time: Timestamp { seconds, nanos: 0 },
         next_validators_hash: vec![7; 32],

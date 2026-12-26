@@ -1,8 +1,13 @@
 // Writes client_code.json, which src/wasm/light_client/code.rs reads: what Gaia
-// does with messages about the code of light clients. In a checkout of Gaia
-// v29.2.1, put this file into a directory of its own below app/ and run
+// does with messages that create light clients in CosmWasm, or are about their
+// code. In a checkout of Gaia v29.2.1, put this file into a directory of its own
+// below app/ and run
 //
-//	OUT=<path of client_code.json> go test ./app/<directory>/
+//	OUT=<path of client_code.json> CONTRACT=<path> go test ./app/<directory>/
+//
+// The contract is the light client for Ethereum that the Cosmos Hub has with the
+// SHA-256 af84cccca3e746d9c4ea980c6d1b4511de0fa962ed5003dee8cb44eda10e4568. Its
+// query is /ibc.lightclients.wasm.v1.Query/Code.
 package clientcode
 
 import (
@@ -60,10 +65,12 @@ type Case struct {
 
 var stores = []string{"acc", "bank", "distribution", "staking", "slashing", "ibc", "transfer", "tokenfactory", "liquid", "authz", "feegrant", "gov", "mint", "upgrade", "feemarket", "08-wasm"}
 
-// Contract is a small contract in WebAssembly. All its entry points return the
-// response, and "migrate" may write to its store first.
+// Contract is a small contract in WebAssembly. Its entry points return the
+// response, but "query" the answer if there is one. "instantiate" and "migrate"
+// may write to its store first.
 type Contract struct {
 	response   string
+	answer     string
 	key        string
 	value      []byte
 	deletes    bool
@@ -115,7 +122,7 @@ func (c Contract) code() []byte {
 		return join(sized([]byte("env")), sized([]byte(name)), []byte{0, kind})
 	}
 	body := func(code ...[]byte) []byte { return sized(join([]byte{0}, join(code...), []byte{0x0b})) }
-	const response, key, value = 16, 32, 48
+	const response, key, value, answer = 16, 32, 48, 64
 	migrate := []byte{}
 	if c.crashes {
 		migrate = []byte{0}
@@ -135,6 +142,10 @@ func (c Contract) code() []byte {
 	if c.parameters == 3 {
 		parameters = 4
 	}
+	reply := i32(answer)
+	if c.answer == "" {
+		reply = i32(response)
+	}
 	name := "migrate"
 	if c.migrate != "" {
 		name = c.migrate
@@ -145,7 +156,7 @@ func (c Contract) code() []byte {
 	for _, part := range []struct {
 		region int
 		bytes  []byte
-	}{{response, []byte(c.response)}, {key, []byte(c.key)}, {value, c.value}} {
+	}{{response, []byte(c.response)}, {key, []byte(c.key)}, {value, c.value}, {answer, []byte(c.answer)}} {
 		region := []byte{}
 		for _, n := range []int{at, len(part.bytes), len(part.bytes)} {
 			region = binary.LittleEndian.AppendUint32(region, uint32(n))
@@ -164,10 +175,16 @@ func (c Contract) code() []byte {
 		section(6, join([]byte{i, 1}, i32(65536), []byte{0x0b})),
 		section(7, append(sized([]byte("memory")), 2, 0), export("interface_version_8", 2), export("deallocate", 3),
 			export("allocate", 4), export("instantiate", 5), export(name, 6), export("query", 7), export("sudo", 8)),
-		section(10, body(), body(), allocate, body(i32(response)), body(migrate, i32(response)), body(i32(response)), body(i32(response))),
+		section(10, body(), body(), allocate, body(migrate, i32(response)), body(migrate, i32(response)), body(reply), body(i32(response))),
 		section(11, data...),
 		c.extra)
 }
+
+// What the Hub's client 08-wasm-1369 had at some time.
+const (
+	ethClient    = `{"chain_id":1,"genesis_validators_root":"0x4b363db94e286120d76eb905340fdd4e54bfe9f06bf33ff6cf5ad27f511bfe95","min_sync_committee_participants":171,"sync_committee_size":512,"genesis_time":1606824023,"genesis_slot":0,"fork_parameters":{"genesis_fork_version":"0x00000000","genesis_slot":0,"altair":{"version":"0x01000000","epoch":74240},"bellatrix":{"version":"0x02000000","epoch":144896},"capella":{"version":"0x03000000","epoch":194048},"deneb":{"version":"0x04000000","epoch":269568},"electra":{"version":"0x05000000","epoch":364032},"fulu":{"version":"0x06000000","epoch":411392}},"seconds_per_slot":12,"slots_per_epoch":32,"epochs_per_sync_committee_period":256,"latest_slot":15955968,"latest_execution_block_number":26715149,"is_frozen":false,"ibc_contract_address":"0x3af134307d5ee90faa2ba9cdba14ba66414cf1a7","ibc_commitment_slot":"0x1260944489272988d9df285149b5aa1b0f48f2136d6f416159f840a3e0747600"}`
+	ethConsensus = `{"slot":15955968,"state_root":"0xc63de13c3713c5ac2438394c7dd0a1ba308e68dc4237f30fc9c83a8301f7960c","storage_root":"0xdb9b39f4c7d3e1c1fa83b81047b808a2ff5f7bd790a6c8ed8979b69fdfebf50c","timestamp":1798295639,"current_sync_committee":{"pubkeys_hash":"0x355947b9f8635a8f3918d9e95a55fb2618e44850a3fb4541edc7c3f177f01a98","aggregate_pubkey":"0xa4ec52a9522da104b6cde1350013ecd21e6a7263abe58aeb162999992ae8eed39bf2fc9fc40aac497c204cbb385c41f4"},"next_sync_committee":{"pubkeys_hash":"0x64c3d82fa39f05a59e78b956134fd8b82e406a7331756a5c7ffaba485a825f2f","aggregate_pubkey":"0x865c711947c6892ecb463a25d62947aac0f0cdba2e50b5c10eb98e9ea4faa80f82275887dcfbc9cb3ec4b31bab3e1a7b"}}`
+)
 
 // contracts are those that come with wasmvm.
 func contracts(t *testing.T) string {
@@ -233,7 +250,9 @@ func TestFixtures(t *testing.T) {
 					c.Error = []any{"undefined", 111222, fmt.Sprint(r)}
 				}
 			}()
-			res, err := app.MsgServiceRouter().Handler(msg)(cached, msg)
+			var decoded sdk.Msg
+			require.NoError(t, app.InterfaceRegistry().UnpackAny(&codectypes.Any{TypeUrl: kind, Value: value}, &decoded), name)
+			res, err := app.MsgServiceRouter().Handler(decoded)(cached, decoded)
 			c.Gas = cached.GasMeter().GasConsumed()
 			if err != nil {
 				space, code, _ := errorsmod.ABCIInfo(err, true)
@@ -441,7 +460,107 @@ func TestFixtures(t *testing.T) {
 	migrate("to hackatom without its state", to(hackatom, `{"verifier":"`+user+`"}`), hackatom)
 	migrate("to floaty", to(real["floaty_2.0.wasm"], `{}`), real["floaty_2.0.wasm"])
 
-	for _, kind := range []string{"Store", "Remove", "Migrate"} {
+	// Creating clients. The first one gets this name.
+	const created = "08-wasm-0"
+	asAny := func(state proto.Message) *codectypes.Any {
+		packed, err := codectypes.NewAnyWithValue(state)
+		require.NoError(t, err)
+		return packed
+	}
+	wasmState := func(data string, checksum []byte) *codectypes.Any {
+		return asAny(&ibcwasm.ClientState{Data: []byte(data), Checksum: checksum, LatestHeight: clientv1.NewHeight(0, 15955968)})
+	}
+	some := asAny(&ibcwasm.ConsensusState{Data: []byte("consensus")})
+	create := func(name string, state, consensus *codectypes.Any, signer string, change func(sdk.Context)) {
+		after("create "+name, &clientv1.MsgCreateClient{ClientState: state, ConsensusState: consensus, Signer: signer}, change)
+	}
+	nothing := func(sdk.Context) {}
+
+	contract, err := os.ReadFile(os.Getenv("CONTRACT"))
+	require.NoError(t, err)
+	require.Equal(t, "af84cccca3e746d9c4ea980c6d1b4511de0fa962ed5003dee8cb44eda10e4568", fmt.Sprintf("%x", sum(contract)))
+	store("Ethereum", zip(contract))
+	stored := func(ctx sdk.Context) { allow(ctx, contract) }
+	ethereum := func(name, from, to string) {
+		create("Ethereum "+name, wasmState(strings.Replace(ethClient, from, to, 1), sum(contract)),
+			asAny(&ibcwasm.ConsensusState{Data: []byte(strings.Replace(ethConsensus, from, to, 1))}), user, stored)
+	}
+	ethereum("", "", "")
+	ethereum("that is frozen", `"is_frozen":false`, `"is_frozen":true`)
+	ethereum("at another slot", `"slot":15955968`, `"slot":15955969`)
+	ethereum("without a chain", `"chain_id":1,`, ``)
+	ethereum("that is no JSON", `{`, `[`)
+	create("Ethereum, not stored", wasmState(ethClient, sum(contract)), some, user, nothing)
+	create("Ethereum with another consensus", wasmState(ethClient, sum(contract)), some, user, stored)
+	after("create Ethereum that is not allowed", &clientv1.MsgCreateClient{ClientState: wasmState(ethClient, sum(contract)), ConsensusState: some, Signer: user}, func(ctx sdk.Context) {
+		stored(ctx)
+		clients.SetParams(ctx, clientv1.NewParams("07-tendermint"))
+	})
+	after("create the last one", &clientv1.MsgCreateClient{ClientState: wasmState(ethClient, sum(contract)), ConsensusState: asAny(&ibcwasm.ConsensusState{Data: []byte(ethConsensus)}), Signer: user}, func(ctx sdk.Context) {
+		stored(ctx)
+		clients.SetNextClientSequence(ctx, 1<<64-1)
+	})
+
+	tmState := tm.NewClientState("a-1", tm.DefaultTrustLevel, time.Hour, 2*time.Hour, time.Minute, clientv1.NewHeight(1, 1), commitment.GetSDKSpecs(), nil)
+	tmConsensus := tm.NewConsensusState(ctx.BlockTime().Add(-time.Minute), commitment.NewMerkleRoot(hash), hash)
+	states := map[string]*codectypes.Any{
+		"wasm": wasmState("data", hash), "no data": wasmState("", hash), "no checksum": wasmState("data", nil),
+		"a short checksum": wasmState("data", hash[1:]), "nothing": wasmState("", nil),
+		"Tendermint": asAny(tmState), "an empty Tendermint": asAny(&tm.ClientState{}),
+		"no type": {Value: []byte{10, 1, 'a'}}, "no": nil, "an empty": {},
+	}
+	consensuses := map[string]*codectypes.Any{
+		"wasm": some, "no data": asAny(&ibcwasm.ConsensusState{}), "Tendermint": asAny(tmConsensus),
+		"an empty Tendermint": asAny(&tm.ConsensusState{Timestamp: time.Unix(0, 0).UTC()}), "no type": {Value: []byte{10, 1, 'a'}}, "no": nil, "an empty": {},
+	}
+	for a, state := range states {
+		for b, consensus := range consensuses {
+			create(a+" state and "+b+" consensus", state, consensus, user, nothing)
+		}
+		for _, signer := range []string{"", "x", sdk.ValAddress(module("user")).String()} {
+			create(a+" state by "+signer, state, some, signer, nothing)
+		}
+	}
+
+	status := func(status string) string {
+		answer, err := json.Marshal(map[string][]byte{"ok": []byte(`{"status":"` + status + `"}`)})
+		require.NoError(t, err)
+		return string(answer)
+	}
+	// The contract finds its state there, as if it had written it.
+	with := func(name string, contract Contract, before proto.Message) {
+		code := contract.code()
+		store("for a client with "+name, code)
+		if before == nil {
+			before = &ibcwasm.ClientState{Data: []byte("own"), Checksum: sum(code), LatestHeight: clientv1.NewHeight(2, 7)}
+		}
+		create("with "+name, wasmState("data", sum(code)), some, user, func(ctx sdk.Context) {
+			allow(ctx, code)
+			clients.ClientStore(ctx, created).Set([]byte("clientState"), anyState(before))
+		})
+	}
+	for _, name := range []string{"Active", "Frozen", "Expired", "Unauthorized", "Unknown"} {
+		with("status "+name, Contract{response: fine, answer: status(name)}, nil)
+	}
+	active := status("Active")
+	with("more data", Contract{response: `{"ok":{"messages":[],"attributes":[],"events":[],"data":"AQ=="}}`, answer: active}, nil)
+	with("no status", Contract{response: fine, answer: `{"error":"no"}`}, nil)
+	with("no height", Contract{response: fine, answer: active, key: "clientState", value: short}, nil)
+	with("an error", Contract{response: `{"error":"no"}`, answer: active}, nil)
+	with("a message", Contract{response: `{"ok":{"messages":[{"id":1,"msg":{"custom":{}},"gas_limit":null,"reply_on":"never"}],"attributes":[],"events":[],"data":null}}`, answer: active}, nil)
+	with("an attribute", Contract{response: `{"ok":{"messages":[],"attributes":[{"key":"a","value":"b"}],"events":[],"data":null}}`, answer: active}, nil)
+	with("an event", Contract{response: `{"ok":{"messages":[],"attributes":[],"events":[{"type":"a","attributes":[]}],"data":null}}`, answer: active}, nil)
+	with("a crash", Contract{response: fine, answer: active, crashes: true}, nil)
+	with("another key", Contract{response: fine, answer: active, key: "key", value: []byte("value")}, nil)
+	with("no state", Contract{response: fine, answer: active, key: "clientState", deletes: true}, nil)
+	with("a state of Tendermint", Contract{response: fine, answer: active}, tmState)
+	with("another checksum", Contract{response: fine, answer: active}, &ibcwasm.ClientState{Checksum: hash})
+	with("no checksum", Contract{response: fine, answer: active}, &ibcwasm.ClientState{})
+	for name, code := range real {
+		create("from "+name, wasmState("data", sum(code)), some, user, func(ctx sdk.Context) { allow(ctx, code) })
+	}
+
+	for _, kind := range []string{"Store", "Remove", "Migrate", "Create"} {
 		ok := 0
 		for _, c := range cases {
 			if strings.Contains(c.Type, kind) && c.Error == nil {

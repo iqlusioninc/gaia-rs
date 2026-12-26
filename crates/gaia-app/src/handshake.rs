@@ -37,6 +37,8 @@ use x_ibc::{channel, client, connection, height, host};
 
 use crate::ibc::{self, counterparty_connection, verify_after, verify_channel};
 use crate::router::{Router, decode};
+use crate::wasm::Contracts;
+use crate::wasm::light_client::{self, WasmClient};
 use crate::{interchain, transfer, unsupported};
 
 const STORE: &str = x_ibc::STORE_KEY;
@@ -57,16 +59,7 @@ impl Name for MsgCreateClientResponse {
 
 /// Stops at what v10 decodes or validates in another way than the shared v8.
 pub(crate) fn check_supported(msg: &Any) -> Result<()> {
-    let has_upgrades = if msg.type_url == MsgCreateClient::type_url() {
-        let state = decode::<MsgCreateClient>(msg)?.client_state;
-        let kind = state.map(|state| state.type_url).unwrap_or_default();
-        if kind != "/ibc.lightclients.tendermint.v1.ClientState" {
-            return Err(unsupported(&format!(
-                "a new light client of the type {kind}"
-            )));
-        }
-        false
-    } else if msg.type_url == ibc::MsgUpgradeClient::type_url() {
+    let has_upgrades = if msg.type_url == ibc::MsgUpgradeClient::type_url() {
         let state = decode::<ibc::MsgUpgradeClient>(msg)?.client_state;
         if state.is_some_and(|state| state.type_url == "/ibc.lightclients.wasm.v1.ClientState") {
             return Err(unsupported("an upgrade to a client of the type 08-wasm"));
@@ -118,34 +111,96 @@ pub(crate) fn check_limits(msg: &Any) -> Result<()> {
     Ok(())
 }
 
+/// The type of a client that has this state, as `UnpackClientState` and
+/// `UnpackConsensusState` find it. `what` is Go's type.
+fn kind_of(state: Option<&Any>, what: &str) -> Result<&'static str> {
+    let Some(state) = state else {
+        let log = "protobuf Any message cannot be nil";
+        return Err(ibc_errors::unpack_any(log));
+    };
+    if state.type_url.is_empty() {
+        let log = format!("cannot unpack Any into {what} *types.Any");
+        return Err(ibc_errors::unpack_any(log));
+    }
+    for (kind, package) in [
+        (ibc::TENDERMINT, "tendermint"),
+        (light_client::CLIENT_TYPE, "wasm"),
+    ] {
+        if state.type_url == format!("/ibc.lightclients.{package}.v1.{what}") {
+            return Ok(kind);
+        }
+    }
+    let kind = &state.type_url;
+    Err(unsupported(&format!(
+        "a new light client with a state of the type {kind}"
+    )))
+}
+
+/// `MsgCreateClient.ValidateBasic`.
+pub(crate) fn validate_create(msg: &MsgCreateClient) -> Result<()> {
+    sdk::address::acc_from_bech32_go_v(&msg.signer).map_err(|e| {
+        ibc_errors::invalid_address(format!("string could not be parsed as address: {e}"))
+    })?;
+    let (state, consensus) = (msg.client_state.as_ref(), msg.consensus_state.as_ref());
+    let kind = kind_of(state, "ClientState")?;
+    let state = state.cloned().unwrap_or_default();
+    if kind == ibc::TENDERMINT {
+        let validated = ClientState::from_any(&state)?.validate();
+        validated.map_err(ibc::as_in_v10)?;
+    } else {
+        light_client::validate_state(&state)?;
+    }
+    if kind != kind_of(consensus, "ConsensusState")? {
+        return Err(client_errors::invalid_client_type(
+            "client type for client state and consensus state do not match",
+        ));
+    }
+    if kind == ibc::TENDERMINT {
+        return client::validate_create_client(Some(&state), consensus).map_err(ibc::as_in_v10);
+    }
+    light_client::validate_consensus(&consensus.cloned().unwrap_or_default())
+}
+
 /// The message server's `CreateClient`.
 pub(crate) fn create_client(
     ctx: &mut Context<'_>,
+    contracts: &Contracts,
     msg: &MsgCreateClient,
 ) -> Result<MsgCreateClientResponse> {
+    let kind = kind_of(msg.client_state.as_ref(), "ClientState")?;
+    let id = client::generate_client_identifier(ctx, kind)?;
+    ibc::route_to(ctx, &id, kind)?;
     let state = msg.client_state.clone().unwrap_or_default();
-    let ClientState::Tendermint(state) = ClientState::from_any(&state)? else {
-        return Err(unsupported("a new light client of another type"));
-    };
-    let id = client::generate_client_identifier(ctx, ibc::TENDERMINT)?;
-    ibc::route(ctx, &id)?;
     let consensus = msg.consensus_state.clone().unwrap_or_default();
-    tm::initialize(ctx, &id, &state, &consensus)?;
-    let status = ibc::status(ctx, &id)?;
+    let in_contract =
+        (kind == light_client::CLIENT_TYPE).then_some(WasmClient { contracts, id: &id });
+    let status = if let Some(client) = in_contract {
+        client.create(ctx, &state, &consensus)?;
+        client.status(ctx)?
+    } else {
+        let ClientState::Tendermint(state) = ClientState::from_any(&state)? else {
+            return Err(unsupported("a new light client of another type"));
+        };
+        tm::initialize(ctx, &id, &state, &consensus)?;
+        ibc::status(ctx, &id)?
+    };
     if status != Status::Active {
         return Err(client_errors::client_not_active(format!(
             "cannot create client ({id}) with status {}",
             status.as_str()
         )));
     }
-    let latest = ibc::client_state(ctx, &id)?.latest_height;
-    let latest = height::to_string(&latest.unwrap_or_default());
+    let latest = match in_contract {
+        Some(client) => client.stored_height(ctx)?,
+        None => (ibc::client_state(ctx, &id)?.latest_height).unwrap_or_default(),
+    };
+    let latest = height::to_string(&latest);
     ctx.events.emit_all([
         event(
             "create_client",
             [
                 ("client_id", id.clone()),
-                ("client_type", ibc::TENDERMINT.to_owned()),
+                ("client_type", kind.to_owned()),
                 ("consensus_height", latest),
             ],
         ),
