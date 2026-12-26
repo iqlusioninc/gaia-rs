@@ -246,7 +246,7 @@ fn with_mode(mut events: Vec<Event>, mode: &str) -> Vec<Event> {
 static MESSAGES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/messages.bin"));
 
 /// Those that Celestia has but does not register, each with one that it does.
-static LIGHT_CLIENT_TYPES: &[(&str, &str)] = &[
+static KNOWN_TYPES: &[(&str, &str)] = &[
     (
         "/ibc.lightclients.wasm.v1.ClientState",
         "/ibc.lightclients.tendermint.v1.ClientState",
@@ -259,13 +259,17 @@ static LIGHT_CLIENT_TYPES: &[(&str, &str)] = &[
         "/ibc.lightclients.wasm.v1.ClientMessage",
         "/ibc.lightclients.tendermint.v1.Header",
     ),
+    (
+        "/cosmos.mint.v1beta1.MsgUpdateParams",
+        "/cosmos.bank.v1beta1.MsgUpdateParams",
+    ),
 ];
 
 /// The shared crates use Celestia's messages and address prefixes unless told
 /// otherwise.
 fn configure_shared_crates() -> Result<()> {
     celestia_proto::extension::register(MESSAGES).map_err(errors::logic)?;
-    celestia_proto::extension::register_known(LIGHT_CLIENT_TYPES).map_err(errors::logic)?;
+    celestia_proto::extension::register_known(KNOWN_TYPES).map_err(errors::logic)?;
     sdk::address::set_prefixes(sdk::address::Prefixes {
         acc: "cosmos",
         valoper: "cosmosvaloper",

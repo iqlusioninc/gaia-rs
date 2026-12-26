@@ -11,8 +11,10 @@ use celestia_proto::ibc::core::channel::v1::{
 pub(crate) use celestia_proto::ibc::core::channel::v1::{
     MsgAcknowledgement, MsgRecvPacket, MsgTimeout,
 };
-pub(crate) use celestia_proto::ibc::core::client::v1::MsgUpdateClient;
-use celestia_proto::ibc::core::client::v1::{Height, MsgUpdateClientResponse};
+use celestia_proto::ibc::core::client::v1::{
+    Height, MsgRecoverClientResponse, MsgUpdateClientResponse,
+};
+pub(crate) use celestia_proto::ibc::core::client::v1::{MsgRecoverClient, MsgUpdateClient};
 use celestia_proto::ibc::core::connection::v1::{ConnectionEnd, State as ConnectionState};
 use celestia_proto::ibc::lightclients::tendermint::v1::ClientState as TendermintState;
 use prost::Message;
@@ -61,12 +63,56 @@ fn client_state(ctx: &mut Context<'_>, client_id: &str) -> Result<TendermintStat
 /// Finds a client and checks that its status is active.
 pub(crate) fn active_client(ctx: &mut Context<'_>, client_id: &str) -> Result<()> {
     route(ctx, client_id)?;
-    let status = match client::client_state(ctx, client_id)? {
-        Some(ClientState::Tendermint(state)) => tm::status(ctx, client_id, &state)?,
-        Some(_) => return Err(unsupported(&format!("the light client {client_id}"))),
-        None => Status::Unknown,
-    };
+    let status = status(ctx, client_id)?;
     check_active(client_id, status)
+}
+
+fn status(ctx: &mut Context<'_>, client_id: &str) -> Result<Status> {
+    match client::client_state(ctx, client_id)? {
+        Some(ClientState::Tendermint(state)) => tm::status(ctx, client_id, &state),
+        Some(_) => Err(unsupported(&format!("the light client {client_id}"))),
+        None => Ok(Status::Unknown),
+    }
+}
+
+/// `RecoverClient`: governance lets an expired or frozen client go on from the
+/// state of another one. A failed proposal keeps the error's text.
+pub(crate) fn recover_client(
+    ctx: &mut Context<'_>,
+    msg: &MsgRecoverClient,
+) -> Result<MsgRecoverClientResponse> {
+    let governance = x_staking::msgs::gov_authority()?;
+    if msg.signer != governance {
+        return Err(x_ibc::errors::ibc::unauthorized(format!(
+            "expected {governance}, got {}",
+            msg.signer
+        )));
+    }
+    recover(ctx, &msg.subject_client_id, &msg.substitute_client_id)
+        .map_err(|e| e.wrap("client recovery failed"))?;
+    Ok(MsgRecoverClientResponse {})
+}
+
+fn recover(ctx: &mut Context<'_>, subject: &str, substitute: &str) -> Result<()> {
+    route(ctx, subject)?;
+    route(ctx, substitute)?;
+    let found = status(ctx, subject)?;
+    if found == Status::Active {
+        return Err(client_errors::invalid_recovery_client(format!(
+            "cannot recover subject client ({subject}) with status {}",
+            found.as_str()
+        )));
+    }
+    let found = status(ctx, substitute)?;
+    if found != Status::Active {
+        return Err(client_errors::client_not_active(format!(
+            "cannot recover client using substitute client ({substitute}) with status {}",
+            found.as_str()
+        )));
+    }
+    // The shared one puts its other errors in other words than v10.
+    client::recover_client(ctx, subject, substitute)
+        .map_err(|e| unsupported(&format!("a failed client recovery ({e})")))
 }
 
 pub(crate) fn check_active(client_id: &str, status: Status) -> Result<()> {
@@ -720,5 +766,75 @@ mod tests {
         check_relayer(ctx, "08-wasm-8", &other).unwrap();
         let error = check_relayer(ctx, "08-wasm-7", &other).unwrap_err();
         assert_eq!((error.codespace, error.code), ("ibc", 2));
+    }
+
+    #[test]
+    fn governance_recovers_an_expired_client() {
+        use celestia_proto::ibc::core::client::v1::Params;
+        use celestia_proto::ibc::lightclients::tendermint::v1::ConsensusState;
+        use protobuf_wkt::{Duration, Timestamp};
+
+        crate::configure_shared_crates().unwrap();
+        let mut stores = MultiStore::new();
+        stores.mount(STORE, Kind::Iavl).unwrap();
+        let at = |seconds| Timestamp { seconds, nanos: 0 };
+        let header = Header {
+            height: 10,
+            time: at(1000),
+            ..Header::default()
+        };
+        let ctx = &mut Context::new(&mut stores, header, ExecMode::Finalize);
+        let params = Params {
+            allowed_clients: vec![TENDERMINT.into()],
+        };
+        client::set_params(ctx, &params).unwrap();
+        let [old, new] = ["07-tendermint-1", "07-tendermint-2"];
+        for (id, revision_height, seconds) in [(old, 5, 100), (new, 9, 990)] {
+            let height = Height {
+                revision_number: 0,
+                revision_height,
+            };
+            let state = TendermintState {
+                chain_id: "other".into(),
+                trusting_period: Some(Duration {
+                    seconds: 50,
+                    nanos: 0,
+                }),
+                latest_height: Some(height),
+                frozen_height: Some(Height::default()),
+                ..TendermintState::default()
+            };
+            let consensus = ConsensusState {
+                timestamp: Some(at(seconds)),
+                ..ConsensusState::default()
+            };
+            tm::set_client_state(ctx, id, &state).unwrap();
+            tm::set_consensus_state(ctx, id, &consensus, &height).unwrap();
+            tm::set_consensus_metadata(ctx, id, &height).unwrap();
+        }
+        let message = |subject: &str, substitute: &str| MsgRecoverClient {
+            subject_client_id: subject.into(),
+            substitute_client_id: substitute.into(),
+            signer: x_staking::msgs::gov_authority().unwrap(),
+        };
+        let error = recover_client(ctx, &message(new, old)).unwrap_err();
+        assert_eq!(
+            error.log,
+            "client recovery failed: cannot recover subject client (07-tendermint-2) with status \
+             Active: invalid recovery client"
+        );
+        let error = recover_client(ctx, &message(old, "07-tendermint-3")).unwrap_err();
+        assert_eq!(
+            error.log,
+            "client recovery failed: cannot recover client using substitute client \
+             (07-tendermint-3) with status Unknown: client state is not active"
+        );
+        assert_eq!(status(ctx, old).unwrap(), Status::Expired);
+        ctx.events.take();
+        recover_client(ctx, &message(old, new)).unwrap();
+        assert_eq!(status(ctx, old).unwrap(), Status::Active);
+        let events = ctx.events.take();
+        assert_eq!(events[0].r#type, "recover_client");
+        assert_eq!(events[0].attributes[0].value, old);
     }
 }
