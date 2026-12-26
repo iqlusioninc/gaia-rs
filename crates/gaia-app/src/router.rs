@@ -75,12 +75,9 @@ routes! {
     feegrant::v1beta1::MsgGrantAllowance => x_feegrant::handle_grant_allowance,
     feegrant::v1beta1::MsgRevokeAllowance => x_feegrant::handle_revoke_allowance,
     feegrant::v1beta1::MsgPruneAllowances => x_feegrant::handle_prune_allowances,
-    vesting::v1beta1::MsgCreateVestingAccount =>
-        x_bank::vesting_msgs::handle_create_vesting_account,
-    vesting::v1beta1::MsgCreatePermanentLockedAccount =>
-        x_bank::vesting_msgs::handle_create_permanent_locked_account,
-    vesting::v1beta1::MsgCreatePeriodicVestingAccount =>
-        x_bank::vesting_msgs::handle_create_periodic_vesting_account,
+    vesting::v1beta1::MsgCreateVestingAccount => crate::vesting::create,
+    vesting::v1beta1::MsgCreatePermanentLockedAccount => crate::vesting::create_locked,
+    vesting::v1beta1::MsgCreatePeriodicVestingAccount => crate::vesting::create_periodic,
     bank::v1beta1::MsgUpdateParams => x_bank::msgs::handle_update_params,
     staking::v1beta1::MsgUpdateParams => x_staking::msgs::handle_update_params,
     slashing::v1beta1::MsgUpdateParams => x_slashing::handle_update_params,
@@ -200,7 +197,8 @@ pub(crate) fn has_handler(type_url: &str) -> bool {
     }
 }
 
-/// `ValidateBasic` of messages that only governance may send.
+/// `ValidateBasic` of messages that only governance may send, and a check for a
+/// message that Go does not know in full.
 fn validate_governed(msg: &Any) -> Option<Result<()>> {
     macro_rules! checks {
         ($($message:ty => $check:expr,)*) => {
@@ -221,6 +219,7 @@ fn validate_governed(msg: &Any) -> Option<Result<()>> {
         ratelimit::MsgUpdateRateLimit => ratelimit::validate_update,
         ratelimit::MsgRemoveRateLimit => ratelimit::validate_remove,
         ratelimit::MsgResetRateLimit => ratelimit::validate_reset,
+        vesting::v1beta1::MsgCreateVestingAccount => crate::vesting::validate,
     }
     None
 }
