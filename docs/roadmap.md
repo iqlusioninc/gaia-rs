@@ -26,7 +26,7 @@ long range of blocks. This decides whether the later stages are worth doing.
    occurs in them.
 3. Execute transactions, one module at a time. **Started** (`gaia-app`): the
    ante and post handlers, and the messages listed in `router.rs`. Blocks
-   34394008 to 34452424 give mainnet's app hashes, gas, results and events.
+   34394008 to 34457483 give mainnet's app hashes, gas, results and events.
    Among their transactions are sends, delegations, reward withdrawals, authz,
    fee grants, IBC client updates (two of them of a client in CosmWasm),
    transfers received, sent, forwarded and acknowledged, contracts stored,
@@ -60,7 +60,7 @@ long range of blocks. This decides whether the later stages are worth doing.
      of these packets.
    - Interchain accounts beyond registering them.
    - Other IBC handshakes (also of contracts), `MsgTimeoutOnClose`, ordered channels,
-     and invalid memos to forward a packet.
+     and most invalid memos to forward a packet.
    - Callbacks for transfers over IBC v2 and from interchain accounts.
    - The messages of `ratelimit`, and `MsgUpdateParams` of `tokenfactory`.
 
