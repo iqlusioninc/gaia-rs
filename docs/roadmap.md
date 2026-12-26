@@ -84,6 +84,8 @@ long range of blocks. This decides whether the later stages are worth doing.
    that fail without a panic.
    And with 535 queries that a contract makes, of every kind that Gaia answers or
    refuses, and with 374 queries of a light client.
+   And with grants for storing code and with contract messages among others in a
+   `MsgExec`.
    The other listed messages are not checked against mainnet's app hashes yet.
    Nor are x/wasm's messages other than those above, the other messages that
    only governance can send, calls that a grant with a limit on funds allows,
@@ -96,7 +98,6 @@ long range of blocks. This decides whether the later stages are worth doing.
      several things at once.
    - Information to verify the code of a contract that is stored and instantiated
      at once.
-   - Grants for storing contracts' code.
    - An upgrade itself. Blocks between scheduling one and its height run.
    - Transactions while the fee market is off.
    - Storing packed code that is corrupt, for which Go's error has where, or that
@@ -146,5 +147,5 @@ these are upstream:
   registered messages be extension options of transactions and authorizations, and that encode
   messages inside others again, as cosmos-sdk v0.53 does. Nor is
   `x_auth::set_module_accounts`, which makes the module accounts a setting, nor
-  `grpc_query::set_sdk_v053` with the changes that let `grpc-query` answer for
-  other chains and fail like Go.
+  `x_authz::dispatch_action`, nor `grpc_query::set_sdk_v053` with the changes
+  that let `grpc-query` answer for other chains and fail like Go.

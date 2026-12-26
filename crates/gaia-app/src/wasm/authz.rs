@@ -1,32 +1,38 @@
 //! Grants for contracts and `MsgExec` of contract messages, which the shared
 //! x/authz does not know.
 
+use std::collections::BTreeSet;
+
 use celestia_proto::Any;
 use celestia_proto::cosmos::authz::v1beta1::{
     GenericAuthorization, MsgExec, MsgExecResponse, MsgGrant, MsgGrantResponse,
 };
 use celestia_proto::cosmos::base::v1beta1::Coin;
+use cosmwasm_std::Checksum;
 use prost::{Message, Name};
 use sdk::coins::{Coin as SdkCoin, Coins, new_coins_go, raw_coins_validate};
 use sdk::error::sdk as errors;
+use sdk::router::MsgRouter;
 use sdk::{Context, Result, SdkError};
 use x_authz::Authorization;
 use x_authz::errors as authz_errors;
 
 use super::json::check_json;
-use super::manage::MsgMigrateContract;
-use super::{MsgExecuteContract, is_wasm_message, name, parse_address, validate, wasm_error};
+use super::manage::{AccessConfig, MsgMigrateContract, MsgStoreCode};
+use super::{MsgExecuteContract, gzip, is_wasm_message, name, parse_address, wasm_error};
 use crate::router::{Router, decode};
 use crate::unsupported;
 
 const CALLS: &str = "/cosmwasm.wasm.v1.ContractExecutionAuthorization";
 const MIGRATIONS: &str = "/cosmwasm.wasm.v1.ContractMigrationAuthorization";
+const STORING: &str = "/cosmwasm.wasm.v1.StoreCodeAuthorization";
 
-/// The type of the messages that an authorization with contract grants is for.
+/// The type of the messages that one of wasmd's authorizations is for.
 fn authorized_message(type_url: &str) -> Option<String> {
     match type_url {
         CALLS => Some(MsgExecuteContract::type_url()),
         MIGRATIONS => Some(MsgMigrateContract::type_url()),
+        STORING => Some(MsgStoreCode::type_url()),
         _ => None,
     }
 }
@@ -52,7 +58,11 @@ pub(crate) fn grant(
     }
     let grantee = address(&msg.grantee, "grantee")?;
     let granter = address(&msg.granter, "granter")?;
-    decode::<ContractAuthorization>(authorization)?.validate()?;
+    if authorization.type_url == STORING {
+        decode::<StoreCodeAuthorization>(authorization)?.validate()?;
+    } else {
+        decode::<ContractAuthorization>(authorization)?.validate()?;
+    }
     if x_auth::get_account(ctx, &grantee)?.is_none() {
         if x_bank::is_blocked(&grantee) {
             return Err(errors::unauthorized(format!(
@@ -90,16 +100,21 @@ pub(crate) fn exec(
     if !msg.msgs.iter().any(|m| is_wasm_message(&m.type_url)) {
         return x_authz::handle_exec(ctx, router, msg);
     }
-    if !msg.msgs.iter().all(|m| is_wasm_message(&m.type_url)) {
-        return Err(unsupported("contract messages among others in a MsgExec"));
+    if msg.grantee.is_empty() {
+        return Err(sdk::error::internal("empty address string is not allowed"));
     }
     let grantee = address(&msg.grantee, "grantee")?;
-    msg.msgs
-        .iter()
-        .filter_map(validate)
-        .collect::<Result<()>>()?;
+    for (i, message) in msg.msgs.iter().enumerate() {
+        router
+            .validate_basic(message)
+            .map_err(|e| e.wrap(format!("msg {i}")))?;
+    }
     let mut results = vec![];
     for (i, message) in msg.msgs.iter().enumerate() {
+        if !is_wasm_message(&message.type_url) {
+            results.push(x_authz::dispatch_action(ctx, router, &grantee, i, message)?);
+            continue;
+        }
         let signers = x_ante::txview::msg_signers(message)?;
         let [granter] = signers.as_slice() else {
             return Err(authz_errors::authorization_num_of_signers());
@@ -123,8 +138,13 @@ pub(crate) fn exec(
 fn use_grant(ctx: &mut Context<'_>, granter: &[u8], grantee: &[u8], message: &Any) -> Result<()> {
     let url = &message.type_url;
     let key = x_authz::grant_key(grantee, granter, url);
-    let mut grant =
-        x_authz::get_grant(ctx, &key)?.ok_or_else(authz_errors::no_authorization_found)?;
+    let Some(mut grant) = x_authz::get_grant(ctx, &key)? else {
+        let [granter, grantee] = [granter, grantee].map(x_auth::bech32);
+        return Err(authz_errors::no_authorization_found().wrap(format!(
+            "failed to get grant with given granter: {}, grantee: {} & msgType: {url} ",
+            granter?, grantee?
+        )));
+    };
     if let Some(expiration) = &grant.expiration
         && sdk::time::before(expiration, &ctx.header.time)
     {
@@ -138,6 +158,14 @@ fn use_grant(ctx: &mut Context<'_>, granter: &[u8], grantee: &[u8], message: &An
     }
     if authorized_message(&authorization.type_url).as_ref() != Some(url) {
         return Err(unsupported(&authorization.type_url));
+    }
+    if authorization.type_url == STORING {
+        let authorization: StoreCodeAuthorization = decode(authorization)?;
+        return if authorization.accepts(&decode(message)?)? {
+            Ok(())
+        } else {
+            Err(errors::unauthorized(""))
+        };
     }
     // Go encodes what is inside again when it reads the grant.
     let Some(authorization) = txdecode::prost_compatible_repacked(authorization) else {
@@ -172,6 +200,106 @@ fn use_grant(ctx: &mut Context<'_>, granter: &[u8], grantee: &[u8], message: &An
             ctx.set(x_authz::STORE_KEY, key, grant.encode_to_vec())
         }
     }
+}
+
+#[derive(Clone, PartialEq, Message)]
+struct StoreCodeAuthorization {
+    #[prost(message, repeated, tag = "1")]
+    grants: Vec<CodeGrant>,
+}
+
+#[derive(Clone, PartialEq, Message)]
+struct CodeGrant {
+    /// Or `*` for any code.
+    #[prost(bytes = "vec", tag = "1")]
+    code_hash: Vec<u8>,
+    #[prost(message, optional, tag = "2")]
+    instantiate_permission: Option<AccessConfig>,
+}
+
+const ANY_CODE: &[u8] = b"*";
+
+impl StoreCodeAuthorization {
+    /// `ValidateBasic`.
+    fn validate(&self) -> Result<()> {
+        if self.grants.is_empty() {
+            return Err(empty("grants"));
+        }
+        let is_only_one = self.grants.len() == 1;
+        let mut hashes = BTreeSet::new();
+        for (i, grant) in self.grants.iter().enumerate() {
+            if !is_only_one && grant.code_hash == ANY_CODE {
+                return Err(errors::invalid_request(
+                    "cannot have multiple grants when wildcard grant is one of them",
+                ));
+            }
+            grant
+                .validate()
+                .map_err(|e| e.wrap(format!("position {i}")))?;
+            hashes.insert(lower_case(&grant.code_hash));
+        }
+        if hashes.len() != self.grants.len() {
+            return Err(errors::invalid_request(
+                "cannot have multiple grants with same code hash",
+            ));
+        }
+        Ok(())
+    }
+
+    /// `Accept`.
+    fn accepts(&self, msg: &MsgStoreCode) -> Result<bool> {
+        let code = &msg.wasm_byte_code;
+        if gzip::is_packed(code) {
+            // Only a decorator that Gaia does not have would tell what it costs.
+            return Err(errors::not_found("gas register"));
+        }
+        if !code.starts_with(b"\0asm") {
+            return Err(errors::invalid_request("checksum"));
+        }
+        let hash = Checksum::generate(code);
+        for grant in &self.grants {
+            if grant.accepts(hash.as_slice(), msg.instantiate_permission.as_ref())? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+}
+
+impl CodeGrant {
+    fn validate(&self) -> Result<()> {
+        if self.code_hash.is_empty() {
+            return Err(empty("code hash"));
+        }
+        (self.instantiate_permission.as_ref()).map_or(Ok(()), AccessConfig::validate)
+    }
+
+    fn accepts(&self, hash: &[u8], permission: Option<&AccessConfig>) -> Result<bool> {
+        // Go compares hashes as if they were texts.
+        let [ours, theirs] = [&self.code_hash, hash].map(gostr::from_go_bytes);
+        if self.code_hash != ANY_CODE && !gostr::equal_fold(&ours, &theirs) {
+            return Ok(false);
+        }
+        let Some(most) = &self.instantiate_permission else {
+            return Ok(true);
+        };
+        let permission = permission.ok_or_else(|| {
+            sdk::error::go_panic("runtime error: invalid memory address or nil pointer dereference")
+        })?;
+        Ok(permission.is_subset(most))
+    }
+}
+
+/// Go's `strings.ToLower`, which also replaces each byte that is not UTF-8.
+fn lower_case(text: &[u8]) -> Vec<char> {
+    let mut lower = vec![];
+    for chunk in text.utf8_chunks() {
+        // Where Rust has more characters than one, Go has the first.
+        let chars = chunk.valid().chars();
+        lower.extend(chars.filter_map(|c| c.to_lowercase().next()));
+        lower.extend(chunk.invalid().iter().map(|_| char::REPLACEMENT_CHARACTER));
+    }
+    lower
 }
 
 /// `AuthzableWasmMsg`: a message to a contract that a grant may allow.
@@ -677,5 +805,11 @@ mod tests {
         let mut with_funds = message(r#"{"run":{}}"#);
         with_funds.funds = Coins::from_proto(&coins(&[("uatom", 1)])).unwrap();
         assert_eq!(accept(grants(), &with_funds).unwrap(), Answer::Rejected);
+    }
+
+    #[test]
+    fn does_what_go_does_with_grants() {
+        let fixtures = include_str!("../../testdata/contract_grants.json");
+        crate::go_cases::repeat(fixtures, 1_700_000_000);
     }
 }
