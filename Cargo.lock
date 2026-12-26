@@ -325,7 +325,7 @@ dependencies = [
  "bitflags",
  "cexpr",
  "clang-sys",
- "itertools 0.13.0",
+ "itertools 0.10.5",
  "log",
  "prettyplease",
  "proc-macro2",
@@ -1586,6 +1586,7 @@ dependencies = [
  "x-feegrant",
  "x-gov",
  "x-ibc",
+ "x-icahost",
  "x-packetforward",
  "x-slashing",
  "x-staking",
@@ -1934,24 +1935,6 @@ name = "itertools"
 version = "0.10.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b0fd2260e829bddf4cb6ea802289de2f86d6a7a690192fbe91b3f46e0f2c8473"
-dependencies = [
- "either",
-]
-
-[[package]]
-name = "itertools"
-version = "0.13.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "413ee7dfc52ee1a4949ceeb7dbc8a33f2d6c088194d9f922fb8318faf1f01186"
-dependencies = [
- "either",
-]
-
-[[package]]
-name = "itertools"
-version = "0.14.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2b192c782037fadd9cfa75548310488aabdbf3d2da73885b31bd0abd03351285"
 dependencies = [
  "either",
 ]
@@ -2954,7 +2937,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8a56d757972c98b346a9b766e3f02746cde6dd1cd1d1d563472929fdd74bec4d"
 dependencies = [
  "anyhow",
- "itertools 0.14.0",
+ "itertools 0.10.5",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
@@ -4887,6 +4870,26 @@ dependencies = [
  "x-auth",
  "x-capability",
  "x-upgrade",
+]
+
+[[package]]
+name = "x-icahost"
+version = "0.0.1"
+source = "git+https://github.com/zmanian/celestia-rs?rev=91157fe67cacea7273286ce246f49b7f05010c38#91157fe67cacea7273286ce246f49b7f05010c38"
+dependencies = [
+ "celestia-proto",
+ "encoding",
+ "gojson",
+ "gostr",
+ "hash",
+ "prost 0.13.5",
+ "sdk",
+ "serde_json",
+ "txdecode",
+ "x-ante",
+ "x-auth",
+ "x-capability",
+ "x-ibc",
 ]
 
 [[package]]

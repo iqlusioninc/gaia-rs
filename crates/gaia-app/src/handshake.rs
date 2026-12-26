@@ -1,0 +1,741 @@
+//! ibc-go v10 core: new clients, connections and channels, and closing
+//! channels.
+//!
+//! The shared `x/ibc` ports v8, which has capabilities and reads other keys.
+
+use celestia_proto::Any;
+use celestia_proto::ibc::core::channel::v1::{
+    Channel, Counterparty, MsgChannelCloseConfirmResponse, MsgChannelCloseInitResponse,
+    MsgChannelOpenAckResponse, MsgChannelOpenConfirmResponse, MsgChannelOpenInitResponse,
+    MsgChannelOpenTryResponse, State,
+};
+pub(crate) use celestia_proto::ibc::core::channel::v1::{
+    MsgChannelCloseConfirm, MsgChannelCloseInit, MsgChannelOpenAck, MsgChannelOpenConfirm,
+    MsgChannelOpenInit, MsgChannelOpenTry,
+};
+use celestia_proto::ibc::core::client::v1::Height;
+pub(crate) use celestia_proto::ibc::core::client::v1::MsgCreateClient;
+use celestia_proto::ibc::core::connection::v1::{
+    ConnectionEnd, Counterparty as ConnectionCounterparty, MsgConnectionOpenAckResponse,
+    MsgConnectionOpenConfirmResponse, MsgConnectionOpenInitResponse, MsgConnectionOpenTryResponse,
+    State as ConnectionState, Version,
+};
+pub(crate) use celestia_proto::ibc::core::connection::v1::{
+    MsgConnectionOpenAck, MsgConnectionOpenConfirm, MsgConnectionOpenInit, MsgConnectionOpenTry,
+};
+use prost::{Message, Name};
+use sdk::error::go_panic;
+use sdk::event::event;
+use sdk::{Context, Result, SdkError};
+use x_ibc::client::{ClientState, Status};
+use x_ibc::errors::{
+    channel as channel_errors, client as client_errors, connection as connection_errors,
+    ibc as ibc_errors, port as port_errors,
+};
+use x_ibc::lightclients::tendermint as tm;
+use x_ibc::{channel, client, connection, height, host};
+
+use crate::ibc::{self, counterparty_connection, verify_after, verify_channel};
+use crate::router::{Router, decode};
+use crate::{interchain, transfer, unsupported};
+
+const STORE: &str = x_ibc::STORE_KEY;
+/// `MaxCounterpartyVersionsLength` and `MaxFeaturesLength`.
+const MAX_VERSIONS: usize = 100;
+
+/// v8's has no fields.
+#[derive(Clone, PartialEq, Message)]
+pub(crate) struct MsgCreateClientResponse {
+    #[prost(string, tag = "1")]
+    client_id: String,
+}
+
+impl Name for MsgCreateClientResponse {
+    const PACKAGE: &'static str = "ibc.core.client.v1";
+    const NAME: &'static str = "MsgCreateClientResponse";
+}
+
+/// Stops at what v10 decodes or validates in another way than the shared v8.
+pub(crate) fn check_supported(msg: &Any) -> Result<()> {
+    let has_upgrades = if msg.type_url == MsgCreateClient::type_url() {
+        let state = decode::<MsgCreateClient>(msg)?.client_state;
+        let kind = state.map(|state| state.type_url).unwrap_or_default();
+        if kind != "/ibc.lightclients.tendermint.v1.ClientState" {
+            return Err(unsupported(&format!(
+                "a new light client of the type {kind}"
+            )));
+        }
+        false
+    } else if msg.type_url == MsgChannelOpenInit::type_url() {
+        is_upgraded(decode::<MsgChannelOpenInit>(msg)?.channel)
+    } else if msg.type_url == MsgChannelOpenTry::type_url() {
+        is_upgraded(decode::<MsgChannelOpenTry>(msg)?.channel)
+    } else if msg.type_url == MsgChannelCloseConfirm::type_url() {
+        decode::<MsgChannelCloseConfirm>(msg)?.counterparty_upgrade_sequence != 0
+    } else if msg.type_url == ibc::MsgTimeoutOnClose::type_url() {
+        decode::<ibc::MsgTimeoutOnClose>(msg)?.counterparty_upgrade_sequence != 0
+    } else {
+        false
+    };
+    if has_upgrades {
+        // v10 does not have these fields.
+        return Err(unsupported("a message with a channel's upgrade sequence"));
+    }
+    Ok(())
+}
+
+fn is_upgraded(channel: Option<Channel>) -> bool {
+    channel.is_some_and(|channel| channel.upgrade_sequence != 0)
+}
+
+/// The part of `ValidateBasic` that v8 does not have.
+pub(crate) fn check_limits(msg: &Any) -> Result<()> {
+    let versions = if msg.type_url == MsgConnectionOpenInit::type_url() {
+        Vec::from_iter(decode::<MsgConnectionOpenInit>(msg)?.version)
+    } else if msg.type_url == MsgConnectionOpenAck::type_url() {
+        Vec::from_iter(decode::<MsgConnectionOpenAck>(msg)?.version)
+    } else if msg.type_url == MsgConnectionOpenTry::type_url() {
+        decode::<MsgConnectionOpenTry>(msg)?.counterparty_versions
+    } else {
+        return Ok(());
+    };
+    if versions.len() > MAX_VERSIONS {
+        return Err(ibc_errors::invalid_version(format!(
+            "counterparty versions must not exceed {MAX_VERSIONS} items"
+        )));
+    }
+    if versions.iter().any(|v| v.features.len() > MAX_VERSIONS) {
+        return Err(connection_errors::invalid_version(format!(
+            "features length must not exceed {MAX_VERSIONS} items"
+        )));
+    }
+    Ok(())
+}
+
+/// The message server's `CreateClient`.
+pub(crate) fn create_client(
+    ctx: &mut Context<'_>,
+    msg: &MsgCreateClient,
+) -> Result<MsgCreateClientResponse> {
+    let state = msg.client_state.clone().unwrap_or_default();
+    let ClientState::Tendermint(state) = ClientState::from_any(&state)? else {
+        return Err(unsupported("a new light client of another type"));
+    };
+    let id = client::generate_client_identifier(ctx, ibc::TENDERMINT)?;
+    ibc::route(ctx, &id)?;
+    let consensus = msg.consensus_state.clone().unwrap_or_default();
+    tm::initialize(ctx, &id, &state, &consensus)?;
+    let status = ibc::status(ctx, &id)?;
+    if status != Status::Active {
+        return Err(client_errors::client_not_active(format!(
+            "cannot create client ({id}) with status {}",
+            status.as_str()
+        )));
+    }
+    let latest = ibc::client_state(ctx, &id)?.latest_height;
+    let latest = height::to_string(&latest.unwrap_or_default());
+    ctx.events.emit_all([
+        event(
+            "create_client",
+            [
+                ("client_id", id.clone()),
+                ("client_type", ibc::TENDERMINT.to_owned()),
+                ("consensus_height", latest),
+            ],
+        ),
+        event("message", [("module", "ibc_client")]),
+    ]);
+    // Only this account can set the client's counterparty of IBC v2.
+    let creator = x_transfer::relay::acc_address(&msg.signer).map_err(|e| go_panic(e.log))?;
+    let key = [host::client_store_prefix(&id).as_bytes(), b"creator"].concat();
+    ctx.set(STORE, key, creator)?;
+    Ok(MsgCreateClientResponse { client_id: id })
+}
+
+fn connection_event(
+    ctx: &mut Context<'_>,
+    name: &str,
+    id: &str,
+    client: &str,
+    counterparty: &ConnectionCounterparty,
+) {
+    let mut attributes = vec![
+        ("connection_id", id),
+        ("client_id", client),
+        ("counterparty_client_id", &counterparty.client_id),
+    ];
+    if !counterparty.connection_id.is_empty() {
+        attributes.push(("counterparty_connection_id", &counterparty.connection_id));
+    }
+    ctx.events.emit_all([
+        event(name, attributes),
+        event("message", [("module", "ibc_connection")]),
+    ]);
+}
+
+/// `ConnOpenInit`: asks the other chain for a connection.
+pub(crate) fn connection_open_init(
+    ctx: &mut Context<'_>,
+    msg: &MsgConnectionOpenInit,
+) -> Result<MsgConnectionOpenInitResponse> {
+    let failed = |e: SdkError| e.wrap("connection handshake open init failed");
+    let mut versions = connection::get_compatible_versions();
+    if let Some(version) = &msg.version {
+        if !connection::is_supported_version(&versions, version) {
+            let error = connection_errors::invalid_version("version is not supported");
+            return Err(failed(error));
+        }
+        versions = vec![version.clone()];
+    }
+    let client = msg.client_id.as_str();
+    ibc::active_client(ctx, client).map_err(failed)?;
+    let id = connection::generate_connection_identifier(ctx)?;
+    connection::add_connection_to_client(ctx, client, &id).map_err(failed)?;
+    let counterparty = msg.counterparty.clone().unwrap_or_default();
+    let end = ConnectionEnd {
+        client_id: client.to_owned(),
+        versions,
+        state: ConnectionState::Init.into(),
+        counterparty: Some(counterparty.clone()),
+        delay_period: msg.delay_period,
+    };
+    connection::set_connection(ctx, &id, &end)?;
+    connection_event(ctx, "connection_open_init", &id, client, &counterparty);
+    Ok(MsgConnectionOpenInitResponse {})
+}
+
+/// The connection that the other chain should have.
+fn expected_connection(
+    connection: &ConnectionEnd,
+    id: &str,
+    state: ConnectionState,
+    versions: Vec<Version>,
+) -> ConnectionEnd {
+    let counterparty = connection.counterparty.clone().unwrap_or_default();
+    ConnectionEnd {
+        client_id: counterparty.client_id,
+        versions,
+        state: state.into(),
+        counterparty: Some(ConnectionCounterparty {
+            client_id: connection.client_id.clone(),
+            connection_id: id.to_owned(),
+            prefix: Some(connection::commitment_prefix()),
+        }),
+        delay_period: connection.delay_period,
+    }
+}
+
+/// `VerifyConnectionState`.
+fn verify_connection(
+    ctx: &mut Context<'_>,
+    connection: &ConnectionEnd,
+    counterparty_id: &str,
+    expected: ConnectionEnd,
+    proof: &[u8],
+    proof_height: Option<Height>,
+) -> Result<()> {
+    let value = connection::normalize_connection(expected).encode_to_vec();
+    let entry = (&*host::connection_key(counterparty_id), Some(&*value));
+    let proof_height = proof_height.unwrap_or_default();
+    verify_after(ctx, connection, (0, 0), entry, proof, &proof_height)
+        .map_err(|e| e.wrap("failed connection state verification"))
+}
+
+/// The message server's `ConnectionOpenTry`: answers the other chain's
+/// `ConnOpenInit`.
+pub(crate) fn connection_open_try(
+    ctx: &mut Context<'_>,
+    msg: &MsgConnectionOpenTry,
+) -> Result<MsgConnectionOpenTryResponse> {
+    try_connection(ctx, msg).map_err(|e| e.wrap("connection handshake open try failed"))?;
+    Ok(MsgConnectionOpenTryResponse {})
+}
+
+fn try_connection(ctx: &mut Context<'_>, msg: &MsgConnectionOpenTry) -> Result<()> {
+    let id = connection::generate_connection_identifier(ctx)?;
+    let client = msg.client_id.as_str();
+    let counterparty = msg.counterparty.clone().unwrap_or_default();
+    let supported = connection::get_compatible_versions();
+    let version = connection::pick_version(&supported, &msg.counterparty_versions)?;
+    let end = ConnectionEnd {
+        client_id: client.to_owned(),
+        versions: vec![version],
+        state: ConnectionState::Tryopen.into(),
+        counterparty: Some(counterparty.clone()),
+        delay_period: msg.delay_period,
+    };
+    let versions = msg.counterparty_versions.clone();
+    let expected = expected_connection(&end, "", ConnectionState::Init, versions);
+    let other = &counterparty.connection_id;
+    verify_connection(
+        ctx,
+        &end,
+        other,
+        expected,
+        &msg.proof_init,
+        msg.proof_height,
+    )?;
+    connection::add_connection_to_client(ctx, client, &id)?;
+    connection::set_connection(ctx, &id, &end)?;
+    connection_event(ctx, "connection_open_try", &id, client, &counterparty);
+    Ok(())
+}
+
+fn connection_in(ctx: &mut Context<'_>, id: &str, state: ConnectionState) -> Result<ConnectionEnd> {
+    let connection = get_connection(ctx, id)?;
+    if connection.state != i32::from(state) {
+        return Err(connection_errors::invalid_connection_state(format!(
+            "connection state is not {}",
+            state.as_str_name()
+        )));
+    }
+    Ok(connection)
+}
+
+fn get_connection(ctx: &mut Context<'_>, id: &str) -> Result<ConnectionEnd> {
+    connection::get_connection(ctx, id)?.ok_or_else(|| connection_errors::connection_not_found(id))
+}
+
+/// The message server's `ConnectionOpenAck`: the other chain has accepted.
+pub(crate) fn connection_open_ack(
+    ctx: &mut Context<'_>,
+    msg: &MsgConnectionOpenAck,
+) -> Result<MsgConnectionOpenAckResponse> {
+    acknowledge_connection(ctx, msg).map_err(|e| e.wrap("connection handshake open ack failed"))?;
+    Ok(MsgConnectionOpenAckResponse {})
+}
+
+fn acknowledge_connection(ctx: &mut Context<'_>, msg: &MsgConnectionOpenAck) -> Result<()> {
+    let id = msg.connection_id.as_str();
+    let mut end = connection_in(ctx, id, ConnectionState::Init)?;
+    let version = msg.version.clone().unwrap_or_default();
+    if !connection::is_supported_version(&end.versions, &version) {
+        return Err(connection_errors::invalid_connection_state(
+            "the counterparty selected version is not supported by versions selected on INIT",
+        ));
+    }
+    let versions = vec![version];
+    let expected = expected_connection(&end, id, ConnectionState::Tryopen, versions.clone());
+    let other = &msg.counterparty_connection_id;
+    verify_connection(ctx, &end, other, expected, &msg.proof_try, msg.proof_height)?;
+    end.set_state(ConnectionState::Open);
+    end.versions = versions;
+    let mut counterparty = end.counterparty.take().unwrap_or_default();
+    counterparty.connection_id.clone_from(other);
+    end.counterparty = Some(counterparty.clone());
+    connection::set_connection(ctx, id, &end)?;
+    let client = &end.client_id;
+    connection_event(ctx, "connection_open_ack", id, client, &counterparty);
+    Ok(())
+}
+
+/// The message server's `ConnectionOpenConfirm`: the other chain has opened
+/// the connection.
+pub(crate) fn connection_open_confirm(
+    ctx: &mut Context<'_>,
+    msg: &MsgConnectionOpenConfirm,
+) -> Result<MsgConnectionOpenConfirmResponse> {
+    confirm_connection(ctx, msg).map_err(|e| e.wrap("connection handshake open confirm failed"))?;
+    Ok(MsgConnectionOpenConfirmResponse {})
+}
+
+fn confirm_connection(ctx: &mut Context<'_>, msg: &MsgConnectionOpenConfirm) -> Result<()> {
+    let id = msg.connection_id.as_str();
+    let mut end = connection_in(ctx, id, ConnectionState::Tryopen)?;
+    let versions = end.versions.clone();
+    let expected = expected_connection(&end, id, ConnectionState::Open, versions);
+    let counterparty = end.counterparty.clone().unwrap_or_default();
+    let other = &counterparty.connection_id;
+    verify_connection(ctx, &end, other, expected, &msg.proof_ack, msg.proof_height)?;
+    end.set_state(ConnectionState::Open);
+    connection::set_connection(ctx, id, &end)?;
+    let client = &end.client_id;
+    connection_event(ctx, "connection_open_confirm", id, client, &counterparty);
+    Ok(())
+}
+
+/// The modules that have ports.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Module {
+    Controller,
+    Host,
+    Transfer,
+    Contracts,
+}
+
+/// `PortKeeper.Route`: any port that contains a module's name is its port.
+fn module_of(port: &str) -> Result<Module> {
+    let modules = [
+        ("icacontroller", Module::Controller),
+        ("icahost", Module::Host),
+        (transfer::PORT, Module::Transfer),
+        ("wasm", Module::Contracts),
+    ];
+    let named = |fits: &dyn Fn(&str) -> bool| modules.iter().find(|(name, _)| fits(name));
+    named(&|name| port == name)
+        .or_else(|| named(&|name| port.contains(name)))
+        .map(|(_, module)| *module)
+        .ok_or_else(|| port_errors::invalid_route(format!("route not found to portID: {port}")))
+}
+
+/// What a module is asked about a channel to open.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Proposal<'a> {
+    pub(crate) port: &'a str,
+    pub(crate) id: &'a str,
+    pub(crate) hop: &'a str,
+    pub(crate) ordering: i32,
+    pub(crate) counterparty: &'a Counterparty,
+    pub(crate) version: &'a str,
+}
+
+/// The message server's `ChannelOpenInit`: asks the other chain for a channel.
+pub(crate) fn channel_open_init(
+    ctx: &mut Context<'_>,
+    router: &Router<'_>,
+    msg: &MsgChannelOpenInit,
+) -> Result<MsgChannelOpenInitResponse> {
+    let module = module_of(&msg.port_id)?;
+    let channel = msg.channel.clone().unwrap_or_default();
+    open_init(ctx, &msg.port_id, &channel, |ctx, proposal| match module {
+        Module::Controller => interchain::open_init(ctx, proposal),
+        Module::Host => Err(interchain::wrong_flow()),
+        Module::Transfer => transfer::channels::open_init(ctx, proposal),
+        Module::Contracts => router.channel_open_init(ctx, proposal),
+    })
+}
+
+/// [`channel_open_init`] with the module's callback, which gives the version.
+pub(crate) fn open_init(
+    ctx: &mut Context<'_>,
+    port: &str,
+    proposed: &Channel,
+    callback: impl FnOnce(&mut Context<'_>, &Proposal<'_>) -> Result<String>,
+) -> Result<MsgChannelOpenInitResponse> {
+    let connection = ibc::connection_of(ctx, proposed)?;
+    channel::single_version_supports(&connection, proposed.ordering)
+        .and_then(|()| ibc::active_client(ctx, &connection.client_id))
+        .map_err(|e| e.wrap("channel handshake open init failed"))?;
+    let id = channel::generate_channel_identifier(ctx)?;
+    let counterparty = proposed.counterparty.clone().unwrap_or_default();
+    let proposal = Proposal {
+        port,
+        id: &id,
+        hop: first_hop(proposed),
+        ordering: proposed.ordering,
+        counterparty: &counterparty,
+        version: &proposed.version,
+    };
+    let version = callback(ctx, &proposal).map_err(|e| {
+        e.wrap(format!(
+            "channel open init callback failed for port ID: {port}, channel ID: {id}"
+        ))
+    })?;
+    let hops = &proposed.connection_hops;
+    let ordering = proposed.ordering;
+    channel::write_open_init_channel(ctx, port, &id, ordering, hops, &counterparty, &version)?;
+    Ok(MsgChannelOpenInitResponse {
+        channel_id: id,
+        version,
+    })
+}
+
+fn first_hop(channel: &Channel) -> &str {
+    channel.connection_hops.first().map_or("", String::as_str)
+}
+
+/// The channel that the other chain should have.
+fn expected_channel(
+    (port, id): (&str, &str),
+    connection: &ConnectionEnd,
+    state: State,
+    ordering: i32,
+    version: &str,
+) -> Channel {
+    Channel {
+        state: state.into(),
+        ordering,
+        counterparty: Some(Counterparty {
+            port_id: port.to_owned(),
+            channel_id: id.to_owned(),
+        }),
+        connection_hops: vec![counterparty_connection(connection)],
+        version: version.to_owned(),
+        upgrade_sequence: 0,
+    }
+}
+
+/// The message server's `ChannelOpenTry`: answers the other chain's
+/// `ChanOpenInit`.
+pub(crate) fn channel_open_try(
+    ctx: &mut Context<'_>,
+    router: &Router<'_>,
+    msg: &MsgChannelOpenTry,
+) -> Result<MsgChannelOpenTryResponse> {
+    let port = msg.port_id.as_str();
+    let module = module_of(port)?;
+    let proposed = msg.channel.clone().unwrap_or_default();
+    let ordering = proposed.ordering;
+    let counterparty = proposed.counterparty.clone().unwrap_or_default();
+    let version = msg.counterparty_version.as_str();
+
+    let id = channel::generate_channel_identifier(ctx)?;
+    let connection = ibc::open_connection(ctx, &proposed)?;
+    channel::single_version_supports(&connection, ordering)
+        .map_err(|e| e.wrap("channel handshake open try failed"))?;
+    let expected = expected_channel((port, ""), &connection, State::Init, ordering, version);
+    let other = (&*counterparty.port_id, &*counterparty.channel_id);
+    let proof_height = msg.proof_height.unwrap_or_default();
+    let proof = &msg.proof_init;
+    verify_channel(ctx, &connection, other, &expected, proof, &proof_height)
+        .map_err(|e| e.wrap("channel handshake open try failed"))?;
+
+    let proposal = Proposal {
+        port,
+        id: &id,
+        hop: first_hop(&proposed),
+        ordering,
+        counterparty: &counterparty,
+        version,
+    };
+    let version = match module {
+        Module::Controller => Err(interchain::wrong_flow()),
+        Module::Host => interchain::host::open_try(ctx, &proposal),
+        Module::Transfer => transfer::channels::open_try(ctx, &proposal),
+        Module::Contracts => router.channel_open_try(ctx, &proposal),
+    }
+    .map_err(|e| {
+        e.wrap(format!(
+            "channel open try callback failed for port ID: {port}, channel ID: {id}"
+        ))
+    })?;
+    let hops = &proposed.connection_hops;
+    channel::write_open_try_channel(ctx, port, &id, ordering, hops, &counterparty, &version)?;
+    Ok(MsgChannelOpenTryResponse {
+        channel_id: id,
+        version,
+    })
+}
+
+fn get_channel(ctx: &mut Context<'_>, port: &str, id: &str) -> Result<Channel> {
+    channel::get_channel(ctx, port, id)?.ok_or_else(|| {
+        channel_errors::channel_not_found(format!("port ID ({port}) channel ID ({id})"))
+    })
+}
+
+fn channel_in(ctx: &mut Context<'_>, port: &str, id: &str, state: State) -> Result<Channel> {
+    let channel = get_channel(ctx, port, id)?;
+    if channel.state != i32::from(state) {
+        return Err(channel_errors::invalid_channel_state(format!(
+            "channel state is not {} (got {})",
+            channel::state_name(state.into()),
+            channel::state_name(channel.state)
+        )));
+    }
+    Ok(channel)
+}
+
+/// Saves the channel, which Go reads again to do so.
+fn save_open(
+    ctx: &mut Context<'_>,
+    port: &str,
+    id: &str,
+    name: &str,
+    change: impl FnOnce(&mut Channel),
+) -> Result<()> {
+    let mut channel = get_channel(ctx, port, id)?;
+    channel.set_state(State::Open);
+    change(&mut channel);
+    save(ctx, port, id, name, channel)
+}
+
+fn save(
+    ctx: &mut Context<'_>,
+    port: &str,
+    id: &str,
+    name: &str,
+    mut channel: Channel,
+) -> Result<()> {
+    // v10 does not have this field.
+    channel.upgrade_sequence = 0;
+    channel::set_channel(ctx, port, id, &channel)?;
+    let counterparty = channel.counterparty.clone().unwrap_or_default();
+    ctx.events.emit_all([
+        event(
+            name,
+            [
+                ("port_id", port),
+                ("channel_id", id),
+                ("counterparty_port_id", &counterparty.port_id),
+                ("counterparty_channel_id", &counterparty.channel_id),
+                ("connection_id", first_hop(&channel)),
+            ],
+        ),
+        event("message", [("module", "ibc_channel")]),
+    ]);
+    Ok(())
+}
+
+/// The message server's `ChannelOpenAck`: the other chain has accepted.
+pub(crate) fn channel_open_ack(
+    ctx: &mut Context<'_>,
+    router: &Router<'_>,
+    msg: &MsgChannelOpenAck,
+) -> Result<MsgChannelOpenAckResponse> {
+    let (port, id) = (msg.port_id.as_str(), msg.channel_id.as_str());
+    let module = module_of(port)?;
+    let (version, other) = (&*msg.counterparty_version, &*msg.counterparty_channel_id);
+    let channel = channel_in(ctx, port, id, State::Init)?;
+    let connection = ibc::open_connection(ctx, &channel)?;
+    let state = State::Tryopen;
+    let expected = expected_channel((port, id), &connection, state, channel.ordering, version);
+    let counterparty = channel.counterparty.unwrap_or_default();
+    let key = (&*counterparty.port_id, other);
+    let proof_height = msg.proof_height.unwrap_or_default();
+    verify_channel(
+        ctx,
+        &connection,
+        key,
+        &expected,
+        &msg.proof_try,
+        &proof_height,
+    )
+    .map_err(|e| e.wrap("channel handshake open ack failed"))?;
+    save_open(ctx, port, id, "channel_open_ack", |channel| {
+        version.clone_into(&mut channel.version);
+        let counterparty = channel.counterparty.get_or_insert_default();
+        other.clone_into(&mut counterparty.channel_id);
+    })?;
+    match module {
+        Module::Controller => interchain::open_ack(ctx, port, id, version),
+        Module::Host => Err(interchain::wrong_flow()),
+        Module::Transfer => transfer::channels::open_ack(version),
+        Module::Contracts => router.channel_open_ack(ctx, port, id),
+    }
+    .map_err(|e| {
+        e.wrap(format!(
+            "channel open ack callback failed for port ID: {port}, channel ID: {id}"
+        ))
+    })?;
+    Ok(MsgChannelOpenAckResponse {})
+}
+
+/// The message server's `ChannelOpenConfirm`: the other chain has opened the
+/// channel.
+pub(crate) fn channel_open_confirm(
+    ctx: &mut Context<'_>,
+    router: &Router<'_>,
+    msg: &MsgChannelOpenConfirm,
+) -> Result<MsgChannelOpenConfirmResponse> {
+    let (port, id) = (msg.port_id.as_str(), msg.channel_id.as_str());
+    let module = module_of(port)?;
+    let channel = channel_in(ctx, port, id, State::Tryopen)?;
+    verify_counterpart(
+        ctx,
+        (port, id),
+        &channel,
+        State::Open,
+        &msg.proof_ack,
+        msg.proof_height,
+    )
+    .map_err(|e| e.wrap("channel handshake open confirm failed"))?;
+    save_open(ctx, port, id, "channel_open_confirm", |_| ())?;
+    match module {
+        Module::Controller => Err(interchain::wrong_flow()),
+        Module::Host => interchain::host::open_confirm(ctx, port, id),
+        Module::Transfer => Ok(()),
+        Module::Contracts => router.channel_open_confirm(ctx, port, id),
+    }
+    .map_err(|e| {
+        e.wrap(format!(
+            "channel open confirm callback failed for port ID: {port}, channel ID: {id}"
+        ))
+    })?;
+    Ok(MsgChannelOpenConfirmResponse {})
+}
+
+/// Verifies that the other chain's end of a channel is in this state.
+fn verify_counterpart(
+    ctx: &mut Context<'_>,
+    end: (&str, &str),
+    channel: &Channel,
+    state: State,
+    proof: &[u8],
+    proof_height: Option<Height>,
+) -> Result<()> {
+    let connection = ibc::open_connection(ctx, channel)?;
+    let expected = expected_channel(end, &connection, state, channel.ordering, &channel.version);
+    let other = channel.counterparty.clone().unwrap_or_default();
+    let other = (&*other.port_id, &*other.channel_id);
+    let proof_height = proof_height.unwrap_or_default();
+    verify_channel(ctx, &connection, other, &expected, proof, &proof_height)
+}
+
+fn unclosed(ctx: &mut Context<'_>, port: &str, id: &str) -> Result<Channel> {
+    let channel = get_channel(ctx, port, id)?;
+    if channel.state() == State::Closed {
+        return Err(channel_errors::invalid_channel_state(
+            "channel is already CLOSED",
+        ));
+    }
+    Ok(channel)
+}
+
+/// The message server's `ChannelCloseInit`, which only contracts allow.
+pub(crate) fn channel_close_init(
+    ctx: &mut Context<'_>,
+    router: &Router<'_>,
+    msg: &MsgChannelCloseInit,
+) -> Result<MsgChannelCloseInitResponse> {
+    let (port, id) = (msg.port_id.as_str(), msg.channel_id.as_str());
+    match module_of(port)? {
+        Module::Contracts => router.channel_close_init(ctx, port, id),
+        _ => Err(ibc_errors::invalid_request("user cannot close channel")),
+    }
+    .map_err(|e| {
+        e.wrap(format!(
+            "channel close init callback failed for port ID: {port}, channel ID: {id}"
+        ))
+    })?;
+    let mut channel = unclosed(ctx, port, id)?;
+    let client = ibc::connection_of(ctx, &channel)?;
+    ibc::active_client(ctx, &client.client_id)?;
+    if client.state != i32::from(ConnectionState::Open) {
+        return Err(connection_errors::invalid_connection_state(
+            "connection state is not OPEN",
+        ));
+    }
+    channel.set_state(State::Closed);
+    save(ctx, port, id, "channel_close_init", channel)?;
+    Ok(MsgChannelCloseInitResponse {})
+}
+
+/// The message server's `ChannelCloseConfirm`: the other chain has closed the
+/// channel.
+pub(crate) fn channel_close_confirm(
+    ctx: &mut Context<'_>,
+    router: &Router<'_>,
+    msg: &MsgChannelCloseConfirm,
+) -> Result<MsgChannelCloseConfirmResponse> {
+    let (port, id) = (msg.port_id.as_str(), msg.channel_id.as_str());
+    match module_of(port)? {
+        Module::Controller => interchain::close_confirm(ctx, port, id),
+        Module::Host | Module::Transfer => Ok(()),
+        Module::Contracts => router.channel_close_confirm(ctx, port, id),
+    }
+    .map_err(|e| {
+        e.wrap(format!(
+            "channel close confirm callback failed for port ID: {port}, channel ID: {id}"
+        ))
+    })?;
+    let mut channel = unclosed(ctx, port, id)?;
+    let (end, state) = ((port, id), State::Closed);
+    verify_counterpart(ctx, end, &channel, state, &msg.proof_init, msg.proof_height)
+        .map_err(|e| e.wrap("channel handshake close confirm failed"))?;
+    channel.set_state(state);
+    save(ctx, port, id, "channel_close_confirm", channel)?;
+    Ok(MsgChannelCloseConfirmResponse {})
+}
+
+#[cfg(test)]
+mod tests;

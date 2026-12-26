@@ -1,22 +1,25 @@
-//! Interchain accounts (ICS-27) that accounts of this chain control. Only
-//! registering one is implemented.
+//! Interchain accounts (ICS-27) that accounts of this chain control. They can
+//! be registered but not used yet.
+
+pub(crate) mod host;
 
 use celestia_proto::ibc::applications::interchain_accounts::controller::v1::Params;
 pub(crate) use celestia_proto::ibc::applications::interchain_accounts::controller::v1::{
     MsgRegisterInterchainAccount, MsgRegisterInterchainAccountResponse,
 };
-use celestia_proto::ibc::core::channel::v1::{Counterparty, Order, State};
+use celestia_proto::ibc::applications::interchain_accounts::v1::Metadata;
+use celestia_proto::ibc::core::channel::v1::{Channel, Counterparty, Order, State};
 use celestia_proto::ibc::core::connection::v1::ConnectionEnd;
 use prost::Message;
 use sdk::error::{go_panic, sdk as errors};
 use sdk::{Context, Result, SdkError};
-use serde::{Deserialize, Serialize};
 use x_ibc::errors::{
     channel as channel_errors, connection as connection_errors, ibc as ibc_errors,
 };
-use x_ibc::{channel, connection, host};
+use x_ibc::{channel, connection, host as identifiers};
+use x_icahost::host::{metadata_from_version, metadata_json};
 
-use crate::{ibc, unsupported};
+use crate::handshake::{self, Proposal};
 
 const STORE: &str = "icacontroller";
 const PARAMS: &[u8] = b"params";
@@ -34,34 +37,31 @@ const MAX_ADDRESS: usize = 128;
 const MIDDLEWARE_ENABLED: &[u8] = &[1];
 const MIDDLEWARE_DISABLED: &[u8] = &[2];
 
-/// What the two chains agree on, which is the channel's version.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-struct Metadata {
-    version: String,
-    controller_connection_id: String,
-    host_connection_id: String,
-    address: String,
-    encoding: String,
-    tx_type: String,
-}
-
 fn error(code: u32, log: &str) -> SdkError {
     let description = match code {
         2 => "unknown data type",
+        3 => "account already exist",
         5 => "invalid message sent to channel end",
         10 => "active channel already set for this owner",
         12 => "invalid interchain accounts version",
         13 => "invalid account address",
+        15 => "invalid controller port",
+        16 => "invalid host port",
         18 => "codec is not supported",
+        19 => "invalid account reopening",
         _ => "interchain accounts",
     };
     SdkError::new("interchainaccounts", code, format!("{log}: {description}"))
 }
 
+/// A step of the handshake that this side of an interchain account does not take.
+pub(crate) fn wrong_flow() -> SdkError {
+    error(5, "channel handshake must be initiated by controller chain")
+}
+
 /// `MsgRegisterInterchainAccount.ValidateBasic`.
 pub(crate) fn validate_register(msg: &MsgRegisterInterchainAccount) -> Result<()> {
-    host::connection_identifier_validator(&msg.connection_id)
+    identifiers::connection_identifier_validator(&msg.connection_id)
         .map_err(|e| e.wrap("invalid connection ID"))?;
     if ![Order::Ordered as i32, Order::Unordered as i32].contains(&msg.ordering) {
         return Err(channel_errors::invalid_channel_ordering(
@@ -102,10 +102,21 @@ pub(crate) fn register(
         return Err(already_active(&id, &port));
     }
     ctx.set(STORE, format!("port/{port}").into_bytes(), vec![1])?;
-    host::port_identifier_validator(&port).map_err(|e| e.wrap("invalid port ID"))?;
-    let channel_id = open_channel(ctx, &port, msg)?;
+    identifiers::port_identifier_validator(&port).map_err(|e| e.wrap("invalid port ID"))?;
+    let channel = Channel {
+        state: State::Init.into(),
+        ordering: msg.ordering,
+        counterparty: Some(Counterparty {
+            port_id: HOST_PORT.into(),
+            channel_id: String::new(),
+        }),
+        connection_hops: vec![hop.to_owned()],
+        version: msg.version.clone(),
+        upgrade_sequence: 0,
+    };
+    let opened = handshake::open_init(ctx, &port, &channel, open_init)?;
     Ok(MsgRegisterInterchainAccountResponse {
-        channel_id,
+        channel_id: opened.channel_id,
         port_id: port,
     })
 }
@@ -150,42 +161,11 @@ fn already_active(id: &str, port: &str) -> SdkError {
     )
 }
 
-/// Core's `ChannelOpenInit`.
-fn open_channel(
-    ctx: &mut Context<'_>,
-    port: &str,
-    msg: &MsgRegisterInterchainAccount,
-) -> Result<String> {
-    let hop = msg.connection_id.as_str();
-    let connection = get_connection(ctx, hop)?;
-    channel::single_version_supports(&connection, msg.ordering)
-        .and_then(|()| ibc::active_client(ctx, &connection.client_id))
-        .map_err(|e| e.wrap("channel handshake open init failed"))?;
-    let id = channel::generate_channel_identifier(ctx)?;
-    let version = negotiate(ctx, port, msg).map_err(|e| {
-        e.wrap(format!(
-            "channel open init callback failed for port ID: {port}, channel ID: {id}"
-        ))
-    })?;
-    let counterparty = Counterparty {
-        port_id: HOST_PORT.into(),
-        channel_id: String::new(),
-    };
-    let hops = [hop.to_owned()];
-    channel::write_open_init_channel(ctx, port, &id, msg.ordering, &hops, &counterparty, &version)?;
-    Ok(id)
-}
-
 fn get_connection(ctx: &mut Context<'_>, id: &str) -> Result<ConnectionEnd> {
     connection::get_connection(ctx, id)?.ok_or_else(|| connection_errors::connection_not_found(id))
 }
 
-/// The controller's `OnChanOpenInit`, which gives the channel's version.
-fn negotiate(
-    ctx: &mut Context<'_>,
-    port: &str,
-    msg: &MsgRegisterInterchainAccount,
-) -> Result<String> {
+fn check_enabled(ctx: &mut Context<'_>) -> Result<()> {
     let params = ctx
         .get(STORE, PARAMS)?
         .ok_or_else(|| go_panic("ica/controller params are not set in store"))?;
@@ -194,38 +174,111 @@ fn negotiate(
         let log = "controller submodule is disabled";
         return Err(SdkError::new(STORE, 2, log.to_owned()));
     }
+    Ok(())
+}
 
-    let hop = msg.connection_id.as_str();
-    let metadata = if msg.version.trim().is_empty() {
-        Metadata {
-            version: VERSION.into(),
-            controller_connection_id: hop.into(),
-            host_connection_id: host_connection(ctx, hop)?,
-            address: String::new(),
-            encoding: ENCODINGS[0].into(),
-            tx_type: TX_TYPE.into(),
-        }
+fn check_port(port: &str) -> Result<()> {
+    if !port.starts_with(PORT_PREFIX) {
+        let log = format!("expected {PORT_PREFIX}{{owner-account-address}}, got {port}");
+        return Err(error(15, &log));
+    }
+    Ok(())
+}
+
+fn default_metadata(controller_connection_id: String, host_connection_id: String) -> Metadata {
+    Metadata {
+        version: VERSION.into(),
+        controller_connection_id,
+        host_connection_id,
+        address: String::new(),
+        encoding: ENCODINGS[0].into(),
+        tx_type: TX_TYPE.into(),
+    }
+}
+
+/// The controller's `OnChanOpenInit`, which gives the channel's version.
+pub(crate) fn open_init(ctx: &mut Context<'_>, proposal: &Proposal<'_>) -> Result<String> {
+    check_enabled(ctx)?;
+    let (port, hop) = (proposal.port, proposal.hop);
+    check_port(port)?;
+    let counterparty = &proposal.counterparty.port_id;
+    if counterparty != HOST_PORT {
+        let log = format!("expected {HOST_PORT}, got {counterparty}");
+        return Err(error(16, &log));
+    }
+    let metadata = if proposal.version.trim().is_empty() {
+        default_metadata(hop.into(), other_connection(ctx, hop)?)
     } else {
-        // Go's decoder also accepts some other spellings.
-        serde_json::from_str(&msg.version)
-            .map_err(|_| unsupported("this version of an interchain account"))?
+        metadata_from_version(proposal.version)?
     };
-    validate(ctx, hop, &metadata)?;
+    validate_controller(ctx, hop, &metadata)?;
 
     if let Some(id) = active_channel_id(ctx, port, hop)? {
-        reopen(ctx, port, &id, msg.ordering, &metadata)?;
+        reopen(ctx, port, &id, proposal.ordering, &metadata)?;
     }
-    serde_json::to_string(&metadata).map_err(|e| errors::logic(e.to_string()))
+    Ok(metadata_json(&metadata))
+}
+
+/// The controller's `OnChanOpenAck`: the other chain created the account.
+pub(crate) fn open_ack(ctx: &mut Context<'_>, port: &str, id: &str, version: &str) -> Result<()> {
+    check_enabled(ctx)?;
+    check_port(port)?;
+    let metadata = metadata_from_version(version)?;
+    let controller = metadata.controller_connection_id.as_str();
+    if let Some((id, Some(State::Open))) = active_channel(ctx, port, controller)? {
+        return Err(already_active(&id, port));
+    }
+    let hop = hop_of(ctx, port, id)?;
+    validate_controller(ctx, &hop, &metadata)?;
+    if metadata.address.trim().is_empty() {
+        return Err(error(13, "interchain account address cannot be empty"));
+    }
+    let address = metadata.address.clone().into_bytes();
+    let active = key("activeChannel", port, controller);
+    ctx.set(STORE, active, id.as_bytes().to_vec())?;
+    ctx.set(STORE, key("owner", port, controller), address)?;
+    // For the older kind of controller module.
+    hop_of(ctx, port, id)?;
+    Ok(())
+}
+
+/// The controller's `OnChanCloseConfirm`, which only looks for an older kind of
+/// controller module.
+pub(crate) fn close_confirm(ctx: &mut Context<'_>, port: &str, id: &str) -> Result<()> {
+    hop_of(ctx, port, id).map(|_| ())
+}
+
+/// The connection of a channel.
+fn hop_of(ctx: &mut Context<'_>, port: &str, id: &str) -> Result<String> {
+    let channel = channel::get_channel(ctx, port, id)?.ok_or_else(|| {
+        channel_errors::channel_not_found(format!("port ID ({port}) channel ID ({id})"))
+    })?;
+    Ok(channel
+        .connection_hops
+        .into_iter()
+        .next()
+        .unwrap_or_default())
 }
 
 /// The connection's identifier on the other chain.
-fn host_connection(ctx: &mut Context<'_>, id: &str) -> Result<String> {
+fn other_connection(ctx: &mut Context<'_>, id: &str) -> Result<String> {
     let connection = get_connection(ctx, id)?;
     Ok(connection.counterparty.unwrap_or_default().connection_id)
 }
 
 /// `ValidateControllerMetadata`.
-fn validate(ctx: &mut Context<'_>, hop: &str, metadata: &Metadata) -> Result<()> {
+fn validate_controller(ctx: &mut Context<'_>, hop: &str, metadata: &Metadata) -> Result<()> {
+    validate(ctx, hop, metadata, |other| (hop.to_owned(), other))
+}
+
+/// Validates what the two chains agree on. `connections` orders this chain's
+/// connection and the other one, which it is given: the controller's is first.
+fn validate(
+    ctx: &mut Context<'_>,
+    hop: &str,
+    metadata: &Metadata,
+    connections: impl FnOnce(String) -> (String, String),
+) -> Result<()> {
     let Metadata {
         version,
         controller_connection_id: controller,
@@ -242,9 +295,9 @@ fn validate(ctx: &mut Context<'_>, hop: &str, metadata: &Metadata) -> Result<()>
         let log = format!("unsupported transaction type {tx_type}");
         return Err(error(2, &log));
     }
-    let expected_host = host_connection(ctx, hop)?;
-    for (expected, got) in [(hop, controller), (&expected_host, host)] {
-        if got != expected {
+    let expected = connections(other_connection(ctx, hop)?);
+    for (expected, got) in [(expected.0, controller), (expected.1, host)] {
+        if *got != expected {
             return Err(connection_errors::invalid_connection(format!(
                 "expected {expected}, got {got}"
             )));
@@ -282,10 +335,11 @@ fn reopen(
     let version = channel::get_channel(ctx, port, id)?
         .ok_or_else(missing)?
         .version;
-    let mut before: Metadata = serde_json::from_str(&version)
-        .map_err(|_| unsupported("the version of a closed interchain account"))?;
-    before.address.clone_from(&metadata.address);
-    if before != *metadata {
+    let before = metadata_from_version(&version).map(|before| Metadata {
+        address: metadata.address.clone(),
+        ..before
+    });
+    if before.as_ref() != Ok(metadata) {
         return Err(error(
             12,
             "previous active channel metadata does not match provided version",

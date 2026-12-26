@@ -26,7 +26,7 @@ long range of blocks. This decides whether the later stages are worth doing.
    occurs in them.
 3. Execute transactions, one module at a time. **Started** (`gaia-app`): the
    ante and post handlers, and the messages listed in `router.rs`. Blocks
-   34394008 to 34471590 give mainnet's app hashes, gas, results and events.
+   34394008 to 34489390 give mainnet's app hashes, gas, results and events.
    Among their transactions are sends, delegations, reward withdrawals, authz,
    fee grants, IBC client updates (two of them of a client in CosmWasm),
    transfers received, sent, forwarded and acknowledged, contracts stored,
@@ -38,8 +38,14 @@ long range of blocks. This decides whether the later stages are worth doing.
    a transfer that is refunded after a timeout, an interchain account that is
    registered, an inscription, governance votes, a delegation that becomes
    tokenized shares and shares that become one again, and a withdrawal and
-   transfers of such shares' rewards. A validator is slashed in one, and in
-   another a proposal passes that changes x/wasm's parameters.
+   transfers of such shares' rewards. Validators are slashed in two, one is
+   unjailed, contracts are created at predictable addresses, and a proposal
+   passes that changes x/wasm's parameters.
+   No IBC handshake is in these blocks. The tests repeat nine messages of
+   earlier handshakes, with mainnet's proofs, and compare their events. Those
+   are of light clients, connections, and the channels of transfers and
+   interchain accounts. Asking for a connection, closing a channel first,
+   channels of contracts and `MsgTimeoutOnClose` have only unit tests.
    The other listed messages are not checked against mainnet's app hashes yet.
    Nor are x/wasm's messages other than those above, the other messages that
    only governance can send, calls that a grant with a limit on funds allows,
@@ -60,9 +66,10 @@ long range of blocks. This decides whether the later stages are worth doing.
      verifying other packets.
    - IBC v2 other than sending tokens through such a light client, and timeouts
      of these packets.
-   - Interchain accounts beyond registering them.
-   - Other IBC handshakes (also of contracts), `MsgTimeoutOnClose`, ordered channels,
-     and most invalid memos to forward a packet.
+   - The packets of interchain accounts, on both sides.
+   - Creating light clients other than Tendermint's, upgrading clients, and
+     `MsgSubmitMisbehaviour`.
+   - Packets on ordered channels, and most invalid memos to forward a packet.
    - Callbacks for transfers over IBC v2 and from interchain accounts.
    - The messages of `ratelimit`, and `MsgUpdateParams` of `tokenfactory`.
 

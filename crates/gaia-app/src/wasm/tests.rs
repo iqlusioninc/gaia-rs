@@ -3,7 +3,7 @@
 #![allow(clippy::unwrap_used, reason = "tests fail by panicking")]
 
 use celestia_proto::cosmos::bank::v1beta1::Params;
-use celestia_proto::ibc::core::channel::v1::{Channel, Packet, State};
+use celestia_proto::ibc::core::channel::v1::{Channel, Counterparty, Packet, State};
 use cosmwasm_std::{IbcAcknowledgement, IbcMsg};
 use kvstore::unwind::{self, Unwind};
 use sdk::coins::Coin as SdkCoin;
@@ -23,6 +23,7 @@ use super::manage::{
     MsgMigrateContract, MsgStoreCode, MsgStoreCodeResponse, MsgUpdateAdmin,
 };
 use super::*;
+use crate::handshake::Proposal;
 use crate::transfer::callbacks;
 
 const CONTRACT: [u8; 32] = [7; 32];
@@ -65,6 +66,9 @@ pub(crate) fn code_with_queries(response: &str, answer: &str) -> Vec<u8> {
             (func (export "ibc_source_callback") (param i32 i32) (result i32) (i32.const 16))
             (func (export "ibc_destination_callback") (param i32 i32) (result i32)
                 (i32.const 16))
+            (func (export "ibc_channel_open") (param i32 i32) (result i32) (i32.const 16))
+            (func (export "ibc_channel_connect") (param i32 i32) (result i32) (i32.const 16))
+            (func (export "ibc_channel_close") (param i32 i32) (result i32) (i32.const 16))
             (func (export "ibc_packet_receive") (param i32 i32) (result i32) (i32.const 16))
             (func (export "ibc_packet_ack") (param i32 i32) (result i32) (i32.const 16))
             (func (export "ibc_packet_timeout") (param i32 i32) (result i32) (i32.const 16)))"#
@@ -842,6 +846,60 @@ fn contracts_can_acknowledge_a_packet_later() {
         write(ctx, 3).unwrap();
         assert!(x_ibc::channel::has_packet_acknowledgement(ctx, port, "channel-2", 3).unwrap());
         assert_eq!(write(ctx, 3).unwrap_err(), ("wasm", 14));
+    });
+}
+
+#[test]
+fn contracts_choose_the_version_of_a_channel() {
+    let port = format!("wasm.{}", bech32(&CONTRACT));
+    let counterparty = Counterparty::default();
+    let ask = |response: &str, version: &str| {
+        let proposal = Proposal {
+            port: &port,
+            id: "channel-2",
+            hop: "connection-1",
+            ordering: 1,
+            counterparty: &counterparty,
+            version,
+        };
+        with_contract(response, |ctx, router| {
+            [
+                router.channel_open_init(ctx, &proposal),
+                router.channel_open_try(ctx, &proposal),
+            ]
+            .map(|answer| answer.map_err(|e| e.code))
+        })
+    };
+    let [version, other] = ["mine", "theirs"].map(|v| Ok(v.to_owned()));
+    let answers = ask(r#"{"ok":{"version":"mine"}}"#, "theirs");
+    assert_eq!(answers, [version.clone(), version]);
+    assert_eq!(ask(r#"{"ok":null}"#, "theirs"), [other.clone(), other]);
+    assert_eq!(ask(r#"{"ok":null}"#, ""), [Err(12), Ok(String::new())]);
+    assert_eq!(ask(r#"{"error":"no"}"#, "theirs"), [Err(5), Err(5)]);
+}
+
+#[test]
+fn tells_contracts_about_their_channels() {
+    let port = &format!("wasm.{}", bech32(&CONTRACT));
+    let response = r#"{"ok":{"messages":[],"attributes":[{"key":"a","value":"b"}],"events":[]}}"#;
+    with_contract(response, |ctx, router| {
+        let error = router.channel_open_ack(ctx, port, "channel-2").unwrap_err();
+        assert_eq!((error.codespace, error.code), ("channel", 3));
+        let channel = Channel::default();
+        x_ibc::channel::set_channel(ctx, port, "channel-2", &channel).unwrap();
+        router.channel_open_ack(ctx, port, "channel-2").unwrap();
+        router.channel_open_confirm(ctx, port, "channel-2").unwrap();
+        router.channel_close_init(ctx, port, "channel-2").unwrap();
+        router
+            .channel_close_confirm(ctx, port, "channel-2")
+            .unwrap();
+        assert_eq!(ctx.events.take().len(), 4);
+    });
+    with_contract(r#"{"error":"no"}"#, |ctx, router| {
+        let channel = Channel::default();
+        x_ibc::channel::set_channel(ctx, port, "channel-2", &channel).unwrap();
+        let error = router.channel_close_init(ctx, port, "channel-2");
+        assert_eq!(error.unwrap_err().code, 5);
     });
 }
 

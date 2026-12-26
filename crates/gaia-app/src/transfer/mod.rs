@@ -1,6 +1,7 @@
 //! ibc-go v10 `transfer`: tokens sent to and received from other chains.
 
 pub(crate) mod callbacks;
+pub(crate) mod channels;
 pub(crate) mod forward;
 pub(crate) mod send;
 

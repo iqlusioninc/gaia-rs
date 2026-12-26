@@ -1,7 +1,5 @@
 //! wasmd's `IBCHandler`: the IBC packets of contracts, each of which has a
 //! port of its own.
-//!
-//! Channels cannot be opened or closed yet.
 
 use celestia_proto::ibc::core::channel::v1::Packet;
 use cosmwasm_std::{
@@ -25,7 +23,7 @@ pub(crate) fn has_port(port: &str) -> bool {
 }
 
 /// `ContractFromPortID`.
-fn contract_of(port: &str) -> Result<Vec<u8>> {
+pub(super) fn contract_of(port: &str) -> Result<Vec<u8>> {
     let address = port
         .strip_prefix(PORT_PREFIX)
         .ok_or_else(|| wasm_error(14, "without prefix"))?;
@@ -34,9 +32,9 @@ fn contract_of(port: &str) -> Result<Vec<u8>> {
 
 /// `IBCEndpoint`, in Go's order like the types below.
 #[derive(Serialize)]
-struct Endpoint<'a> {
-    port_id: &'a str,
-    channel_id: &'a str,
+pub(super) struct Endpoint<'a> {
+    pub(super) port_id: &'a str,
+    pub(super) channel_id: &'a str,
 }
 
 #[derive(Serialize)]
@@ -348,8 +346,8 @@ impl Router<'_> {
         .map_err(|e| e.error.wrap("on destination chain callback"))
     }
 
-    /// Tells a contract what became of a packet.
-    fn tell(
+    /// Tells a contract what became of a packet or a channel.
+    pub(super) fn tell(
         self,
         ctx: &mut Context<'_>,
         contract: &[u8],

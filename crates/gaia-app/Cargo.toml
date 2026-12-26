@@ -42,6 +42,7 @@ x-distribution.workspace = true
 x-feegrant.workspace = true
 x-gov.workspace = true
 x-ibc.workspace = true
+x-icahost.workspace = true
 x-packetforward.workspace = true
 x-slashing.workspace = true
 x-staking.workspace = true

@@ -5,11 +5,11 @@
 
 use celestia_core_proto::abci::Event;
 use celestia_proto::ibc::core::channel::v1::{
-    Channel, MsgAcknowledgementResponse, MsgRecvPacketResponse, MsgTimeoutResponse, Order, Packet,
-    ResponseResultType, State,
+    Channel, Counterparty, MsgAcknowledgementResponse, MsgRecvPacketResponse,
+    MsgTimeoutOnCloseResponse, MsgTimeoutResponse, Order, Packet, ResponseResultType, State,
 };
 pub(crate) use celestia_proto::ibc::core::channel::v1::{
-    MsgAcknowledgement, MsgRecvPacket, MsgTimeout,
+    MsgAcknowledgement, MsgRecvPacket, MsgTimeout, MsgTimeoutOnClose,
 };
 use celestia_proto::ibc::core::client::v1::{
     Height, MsgRecoverClientResponse, MsgUpdateClientResponse,
@@ -35,7 +35,7 @@ use crate::wasm::packets;
 use crate::{ratelimit, transfer, unsupported};
 
 const STORE: &str = x_ibc::STORE_KEY;
-const TENDERMINT: &str = "07-tendermint";
+pub(crate) const TENDERMINT: &str = "07-tendermint";
 const ACKNOWLEDGED: &str = "acknowledge_packet";
 
 /// `ClientKeeper.Route`, for a client of the type `expected`.
@@ -48,11 +48,11 @@ pub(crate) fn route_to(ctx: &mut Context<'_>, client_id: &str, expected: &str) -
     Ok(())
 }
 
-fn route(ctx: &mut Context<'_>, client_id: &str) -> Result<()> {
+pub(crate) fn route(ctx: &mut Context<'_>, client_id: &str) -> Result<()> {
     route_to(ctx, client_id, TENDERMINT)
 }
 
-fn client_state(ctx: &mut Context<'_>, client_id: &str) -> Result<TendermintState> {
+pub(crate) fn client_state(ctx: &mut Context<'_>, client_id: &str) -> Result<TendermintState> {
     match client::client_state(ctx, client_id)? {
         Some(ClientState::Tendermint(state)) => Ok(*state),
         Some(_) => Err(unsupported(&format!("the light client {client_id}"))),
@@ -67,7 +67,7 @@ pub(crate) fn active_client(ctx: &mut Context<'_>, client_id: &str) -> Result<()
     check_active(client_id, status)
 }
 
-fn status(ctx: &mut Context<'_>, client_id: &str) -> Result<Status> {
+pub(crate) fn status(ctx: &mut Context<'_>, client_id: &str) -> Result<Status> {
     match client::client_state(ctx, client_id)? {
         Some(ClientState::Tendermint(state)) => tm::status(ctx, client_id, &state),
         Some(_) => Err(unsupported(&format!("the light client {client_id}"))),
@@ -227,11 +227,12 @@ fn update_tendermint(
     tm::update_state(ctx, id, &state, &message).map(Some)
 }
 
-/// Verifies that the other chain has a value at a key, or that it has none.
+/// Verifies that the other chain has a value at a key, or that it has none,
+/// for a packet.
 fn verify(
     ctx: &mut Context<'_>,
     connection: &ConnectionEnd,
-    (key, value): (&[u8], Option<&[u8]>),
+    entry: (&[u8], Option<&[u8]>),
     proof: &[u8],
     proof_height: &Height,
 ) -> Result<()> {
@@ -242,6 +243,41 @@ fn verify(
     } else {
         delay.div_ceil(block_time)
     };
+    verify_after(
+        ctx,
+        connection,
+        (delay, block_delay),
+        entry,
+        proof,
+        proof_height,
+    )
+}
+
+/// `VerifyChannelState`: that the other chain has this channel.
+pub(crate) fn verify_channel(
+    ctx: &mut Context<'_>,
+    connection: &ConnectionEnd,
+    (port, id): (&str, &str),
+    expected: &Channel,
+    proof: &[u8],
+    proof_height: &Height,
+) -> Result<()> {
+    let value = expected.encode_to_vec();
+    let entry = (&*host::channel_key(port, id), Some(&*value));
+    verify_after(ctx, connection, (0, 0), entry, proof, proof_height)
+        .map_err(|e| e.wrap("failed channel state verification"))
+}
+
+/// [`verify`] once a time and a number of blocks have passed since the client
+/// got the proof's height.
+pub(crate) fn verify_after(
+    ctx: &mut Context<'_>,
+    connection: &ConnectionEnd,
+    (delay, block_delay): (u64, u64),
+    (key, value): (&[u8], Option<&[u8]>),
+    proof: &[u8],
+    proof_height: &Height,
+) -> Result<()> {
     let counterparty = connection.counterparty.clone().unwrap_or_default();
     let path = [String::from_utf8_lossy(key).into_owned()];
     let path = commitment::apply_prefix(counterparty.prefix.as_ref(), &path)?;
@@ -307,13 +343,13 @@ fn open_channel(ctx: &mut Context<'_>, port: &str, id: &str) -> Result<Channel> 
     Ok(channel)
 }
 
-fn connection_of(ctx: &mut Context<'_>, channel: &Channel) -> Result<ConnectionEnd> {
+pub(crate) fn connection_of(ctx: &mut Context<'_>, channel: &Channel) -> Result<ConnectionEnd> {
     let hop = channel.connection_hops.first().cloned().unwrap_or_default();
     connection::get_connection(ctx, &hop)?
         .ok_or_else(|| connection_errors::connection_not_found(&hop))
 }
 
-fn open_connection(ctx: &mut Context<'_>, channel: &Channel) -> Result<ConnectionEnd> {
+pub(crate) fn open_connection(ctx: &mut Context<'_>, channel: &Channel) -> Result<ConnectionEnd> {
     let connection = connection_of(ctx, channel)?;
     if connection.state != ConnectionState::Open as i32 {
         return Err(connection_errors::invalid_connection_state(
@@ -498,8 +534,8 @@ fn timeout_event(packet: &Packet, channel: &Channel) -> [Event; 2] {
     ]
 }
 
-/// `ChannelKeeper.TimeoutPacket`: whether the packet was still pending.
-fn expire(ctx: &mut Context<'_>, packet: &Packet, msg: &MsgTimeout) -> Result<bool> {
+/// The channel that a packet was sent through, and its connection.
+fn source_of(ctx: &mut Context<'_>, packet: &Packet) -> Result<(Channel, ConnectionEnd)> {
     let (port, id) = (&packet.source_port, &packet.source_channel);
     let channel = channel::get_channel(ctx, port, id)?
         .ok_or_else(|| channel_errors::channel_not_found(id))?;
@@ -512,6 +548,54 @@ fn expire(ctx: &mut Context<'_>, packet: &Packet, msg: &MsgTimeout) -> Result<bo
         ));
     }
     let connection = connection_of(ctx, &channel)?;
+    Ok((channel, connection))
+}
+
+/// Whether a packet that was sent is still pending.
+fn is_pending(ctx: &mut Context<'_>, packet: &Packet) -> Result<bool> {
+    let (port, id) = (&packet.source_port, &packet.source_channel);
+    let commitment = channel::get_packet_commitment(ctx, port, id, packet.sequence)?;
+    if commitment.is_empty() {
+        return Ok(false);
+    }
+    if commitment != channel::commit_packet(packet) {
+        return Err(channel_errors::invalid_packet(
+            "packet commitment bytes are not equal",
+        ));
+    }
+    Ok(true)
+}
+
+/// Verifies that a packet was not received, and forgets it.
+fn give_up(
+    ctx: &mut Context<'_>,
+    packet: &Packet,
+    (channel, connection): (&Channel, &ConnectionEnd),
+    proof: &[u8],
+    proof_height: &Height,
+) -> Result<()> {
+    if channel.ordering != Order::Unordered as i32 {
+        return Err(unsupported("an ordered channel"));
+    }
+    let key = host::packet_receipt_key(
+        &packet.destination_port,
+        &packet.destination_channel,
+        packet.sequence,
+    );
+    verify(ctx, connection, (&key, None), proof, proof_height)
+        .map_err(|e| e.wrap("failed packet receipt absence verification"))?;
+    let (port, id) = (&packet.source_port, &packet.source_channel);
+    ctx.delete(
+        STORE,
+        &host::packet_commitment_key(port, id, packet.sequence),
+    )?;
+    ctx.events.emit_all(timeout_event(packet, channel));
+    Ok(())
+}
+
+/// `ChannelKeeper.TimeoutPacket`: whether the packet was still pending.
+fn expire(ctx: &mut Context<'_>, packet: &Packet, msg: &MsgTimeout) -> Result<bool> {
+    let (channel, connection) = source_of(ctx, packet)?;
     let client = connection.client_id.as_str();
     let proof_height = msg.proof_height.unwrap_or_default();
     route(ctx, client)?;
@@ -528,37 +612,51 @@ fn expire(ctx: &mut Context<'_>, packet: &Packet, msg: &MsgTimeout) -> Result<bo
         ))
         .wrap("packet timeout not reached"));
     }
-    let commitment = channel::get_packet_commitment(ctx, port, id, packet.sequence)?;
-    if commitment.is_empty() {
+    if !is_pending(ctx, packet)? {
         return Ok(false);
     }
-    if commitment != channel::commit_packet(packet) {
-        return Err(channel_errors::invalid_packet(
-            "packet commitment bytes are not equal",
-        ));
+    let source = (&channel, &connection);
+    give_up(ctx, packet, source, &msg.proof_unreceived, &proof_height)?;
+    Ok(true)
+}
+
+/// `ChannelKeeper.TimeoutOnClose`: whether the packet was still pending.
+fn expire_closed(ctx: &mut Context<'_>, packet: &Packet, msg: &MsgTimeoutOnClose) -> Result<bool> {
+    let (channel, connection) = source_of(ctx, packet)?;
+    if !is_pending(ctx, packet)? {
+        return Ok(false);
     }
-    if channel.ordering != Order::Unordered as i32 {
-        return Err(unsupported("an ordered channel"));
-    }
-    let key = host::packet_receipt_key(
-        &packet.destination_port,
-        &packet.destination_channel,
-        packet.sequence,
-    );
-    verify(
+    let proof_height = msg.proof_height.unwrap_or_default();
+    let expected = Channel {
+        state: State::Closed.into(),
+        ordering: channel.ordering,
+        counterparty: Some(Counterparty {
+            port_id: packet.source_port.clone(),
+            channel_id: packet.source_channel.clone(),
+        }),
+        connection_hops: vec![counterparty_connection(&connection)],
+        version: channel.version.clone(),
+        upgrade_sequence: 0,
+    };
+    let destination = (&*packet.destination_port, &*packet.destination_channel);
+    let proof = &msg.proof_close;
+    verify_channel(
         ctx,
         &connection,
-        (&key, None),
-        &msg.proof_unreceived,
+        destination,
+        &expected,
+        proof,
         &proof_height,
-    )
-    .map_err(|e| e.wrap("failed packet receipt absence verification"))?;
-    ctx.delete(
-        STORE,
-        &host::packet_commitment_key(port, id, packet.sequence),
     )?;
-    ctx.events.emit_all(timeout_event(packet, &channel));
+    let source = (&channel, &connection);
+    give_up(ctx, packet, source, &msg.proof_unreceived, &proof_height)?;
     Ok(true)
+}
+
+/// The identifier that the other chain has for a connection.
+pub(crate) fn counterparty_connection(connection: &ConnectionEnd) -> String {
+    let counterparty = connection.counterparty.as_ref();
+    counterparty.map_or_else(String::new, |other| other.connection_id.clone())
 }
 
 /// The message server's `Timeout`: a packet that can no longer be received.
@@ -567,34 +665,58 @@ pub(crate) fn time_out(
     router: &Router<'_>,
     msg: &MsgTimeout,
 ) -> Result<MsgTimeoutResponse> {
-    let relayer = x_transfer::relay::acc_address(&msg.signer)
-        .map_err(|e| e.wrap("Invalid address for msg Signer"))?;
     let packet = msg.packet.clone().unwrap_or_default();
+    let result = return_packet(ctx, router, &packet, &msg.signer, |ctx| {
+        expire(ctx, &packet, msg)
+    })?;
+    Ok(MsgTimeoutResponse { result })
+}
+
+/// The message server's `TimeoutOnClose`: a packet that cannot be received
+/// because the other chain closed its channel.
+pub(crate) fn time_out_on_close(
+    ctx: &mut Context<'_>,
+    router: &Router<'_>,
+    msg: &MsgTimeoutOnClose,
+) -> Result<MsgTimeoutOnCloseResponse> {
+    let packet = msg.packet.clone().unwrap_or_default();
+    let result = return_packet(ctx, router, &packet, &msg.signer, |ctx| {
+        expire_closed(ctx, &packet, msg)
+    })?;
+    Ok(MsgTimeoutOnCloseResponse { result })
+}
+
+/// Tells the sender of a packet that it was not received. `expire` verifies it
+/// and tells whether the packet was still pending.
+fn return_packet(
+    ctx: &mut Context<'_>,
+    router: &Router<'_>,
+    packet: &Packet,
+    signer: &str,
+    expire: impl FnOnce(&mut Context<'_>) -> Result<bool>,
+) -> Result<i32> {
+    let relayer = x_transfer::relay::acc_address(signer)
+        .map_err(|e| e.wrap("Invalid address for msg Signer"))?;
     let is_contract_s = packets::has_port(&packet.source_port);
     if packet.source_port != transfer::PORT && !is_contract_s {
         let port = &packet.source_port;
         return Err(unsupported(&format!("a packet from the port {port}")));
     }
     let branch = ctx.branch();
-    let was_pending =
-        expire(ctx, &packet, msg).map_err(|e| e.wrap("timeout packet verification failed"))?;
+    let was_pending = expire(ctx).map_err(|e| e.wrap("timeout packet verification failed"))?;
     if !was_pending {
         ctx.discard(branch);
-        return Ok(MsgTimeoutResponse {
-            result: ResponseResultType::Noop.into(),
-        });
+        return Ok(ResponseResultType::Noop.into());
     }
     ctx.write(branch);
     let relayer = x_auth::bech32(&relayer)?;
     if is_contract_s {
-        router.time_out_packet(ctx, &packet, &relayer)
+        router.time_out_packet(ctx, packet, &relayer)
     } else {
-        transfer::send::time_out_packet(ctx, *router, &packet, &relayer)
+        transfer::send::time_out_packet(ctx, *router, packet, &relayer)
     }
     .map_err(|e| e.wrap("timeout packet callback failed"))?;
-    Ok(MsgTimeoutResponse {
-        result: ResponseResultType::Success.into(),
-    })
+    Ok(ResponseResultType::Success.into())
 }
 
 /// Fails for a packet from before an upgrade of the channel.

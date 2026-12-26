@@ -11,6 +11,7 @@
 mod distribution;
 mod feemarket;
 mod gov;
+mod handshake;
 mod ibc;
 mod ibc_v2;
 mod interchain;

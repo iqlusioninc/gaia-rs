@@ -11,6 +11,7 @@ use celestia_proto::cosmos::distribution::v1beta1::{
 use celestia_proto::cosmos::gov::v1::{MsgVote, MsgVoteWeighted, VoteOption, WeightedVoteOption};
 use celestia_proto::cosmos::staking::v1beta1::{MsgBeginRedelegate, MsgDelegate, MsgUndelegate};
 use celestia_proto::ibc::applications::transfer::v1::MsgTransfer;
+use celestia_proto::ibc::core::channel::v1::MsgChannelCloseInit;
 use cosmwasm_std::{
     Attribute, BankMsg, Binary, CosmosMsg, DistributionMsg, GovMsg, IbcMsg, ReplyOn, StakingMsg,
     SubMsg, WasmMsg,
@@ -292,6 +293,11 @@ impl Router<'_> {
                 timeout_height: Some(packets::height(&timeout)),
                 timeout_timestamp: timeout.timestamp().map_or(0, |time| time.nanos()),
                 memo: memo.unwrap_or_default(),
+            }),
+            CosmosMsg::Ibc(IbcMsg::CloseChannel { channel_id }) => pack(&MsgChannelCloseInit {
+                port_id: port.to_owned(),
+                channel_id,
+                signer: sender,
             }),
             CosmosMsg::Ibc(message) => return packets::dispatch(ctx, port, message),
             message => {

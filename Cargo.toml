@@ -51,6 +51,7 @@ x-distribution = { git = "https://github.com/zmanian/celestia-rs", rev = "91157f
 x-feegrant = { git = "https://github.com/zmanian/celestia-rs", rev = "91157fe67cacea7273286ce246f49b7f05010c38" }
 x-gov = { git = "https://github.com/zmanian/celestia-rs", rev = "91157fe67cacea7273286ce246f49b7f05010c38" }
 x-ibc = { git = "https://github.com/zmanian/celestia-rs", rev = "91157fe67cacea7273286ce246f49b7f05010c38" }
+x-icahost = { git = "https://github.com/zmanian/celestia-rs", rev = "91157fe67cacea7273286ce246f49b7f05010c38" }
 x-packetforward = { git = "https://github.com/zmanian/celestia-rs", rev = "91157fe67cacea7273286ce246f49b7f05010c38" }
 x-slashing = { git = "https://github.com/zmanian/celestia-rs", rev = "91157fe67cacea7273286ce246f49b7f05010c38" }
 x-staking = { git = "https://github.com/zmanian/celestia-rs", rev = "91157fe67cacea7273286ce246f49b7f05010c38" }
