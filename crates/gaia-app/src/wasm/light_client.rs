@@ -247,6 +247,13 @@ impl WasmClient<'_> {
         })
     }
 
+    /// `GetClientLatestHeight`.
+    pub(crate) fn latest_height(self, ctx: &mut Context<'_>) -> Result<Height> {
+        ibc::route_to(ctx, self.id, CLIENT_TYPE)?;
+        let state = client_state(ctx, self.id)?;
+        Ok(state.and_then(|s| s.latest_height).unwrap_or_default())
+    }
+
     /// `GetClientTimestampAtHeight`, in nanoseconds.
     pub(crate) fn timestamp_at_height(self, ctx: &mut Context<'_>, height: &Height) -> Result<u64> {
         ibc::route_to(ctx, self.id, CLIENT_TYPE)?;

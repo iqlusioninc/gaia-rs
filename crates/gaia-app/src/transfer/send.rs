@@ -12,6 +12,21 @@ const CALLBACK: &str = "src_callback";
 const ENTIRE_BALANCE: &str =
     "115792089237316195423570985008687907853269984665640564039457584007913129639935";
 
+/// The field that ibc-go v10 added to `MsgTransfer`.
+#[derive(Clone, PartialEq, Message)]
+struct Encoding {
+    #[prost(string, tag = "9")]
+    encoding: String,
+}
+
+/// Stops at a message that has it. Transactions cannot get here with one.
+pub(crate) fn check_encoding(msg: &[u8]) -> Result<()> {
+    match Encoding::decode(msg) {
+        Ok(Encoding { encoding }) if encoding.is_empty() => Ok(()),
+        _ => Err(unsupported("a transfer with another encoding")),
+    }
+}
+
 /// `MsgTransfer.ValidateBasic`.
 pub(crate) fn validate_message(msg: &MsgTransfer) -> Result<()> {
     x_ibc::host::port_identifier_validator(&msg.source_port)
@@ -46,8 +61,15 @@ pub(crate) fn validate_message(msg: &MsgTransfer) -> Result<()> {
 }
 
 /// The message server's `Transfer`.
-pub(crate) fn transfer(ctx: &mut Context<'_>, msg: &MsgTransfer) -> Result<MsgTransferResponse> {
-    transfer_with(ctx, msg, send_packet)
+pub(crate) fn transfer(
+    ctx: &mut Context<'_>,
+    router: Router<'_>,
+    msg: &MsgTransfer,
+) -> Result<MsgTransferResponse> {
+    transfer_with(ctx, msg, send_packet, |ctx, data| {
+        let (client, timeout) = (&msg.source_channel, msg.timeout_timestamp);
+        crate::ibc_v2::send_transfer(ctx, router.contracts, client, timeout, data)
+    })
 }
 
 /// `Transfer` of the packet-forward middleware's keeper. Gaia copies the
@@ -57,8 +79,10 @@ pub(super) fn transfer_forwarded(
     ctx: &mut Context<'_>,
     msg: &MsgTransfer,
 ) -> Result<MsgTransferResponse> {
-    transfer_with(ctx, msg, |ctx, packet, _| {
-        Ok(ibc::send_packet(ctx, packet)?.sequence)
+    let send =
+        |ctx: &mut Context<'_>, packet, _: &PacketData| Ok(ibc::send_packet(ctx, packet)?.sequence);
+    transfer_with(ctx, msg, send, |_, _| {
+        Err(unsupported("a packet that is forwarded with IBC v2"))
     })
 }
 
@@ -66,6 +90,7 @@ fn transfer_with(
     ctx: &mut Context<'_>,
     msg: &MsgTransfer,
     send: fn(&mut Context<'_>, Packet, &PacketData) -> Result<u64>,
+    send_v2: impl FnOnce(&mut Context<'_>, Vec<u8>) -> Result<u64>,
 ) -> Result<MsgTransferResponse> {
     if !x_transfer::get_params(ctx)?.send_enabled {
         return Err(transfer_errors::send_disabled(""));
@@ -92,7 +117,8 @@ fn transfer_with(
     validate(&data).map_err(|e| e.wrap("failed to validate ics20-1 packet data"))?;
     let channel = &msg.source_channel;
     if x_ibc::channel::get_channel(ctx, &msg.source_port, channel)?.is_none() {
-        return Err(unsupported("a transfer with IBC v2"));
+        let sequence = send_v2(ctx, data_json(&data))?;
+        return Ok(MsgTransferResponse { sequence });
     }
 
     take_tokens(ctx, channel, &denom, &coin, &sender)?;
@@ -105,6 +131,35 @@ fn transfer_with(
         ..Packet::default()
     };
     let sequence = send(ctx, packet, &data)?;
+    report_transfer(ctx, data);
+    Ok(MsgTransferResponse { sequence })
+}
+
+/// `OnSendPacket` of IBC v2's middlewares and transfer module.
+pub(crate) fn send_tokens_v2(ctx: &mut Context<'_>, packet: &Packet) -> Result<()> {
+    let data = packet_data(packet, &[CALLBACK])?;
+    let amount = validate(&data)?;
+    crate::ratelimit::send_packet(ctx, packet, &data)?;
+    if !is_client_id(&packet.source_channel) || !is_client_id(&packet.destination_channel) {
+        let log = "client IDs must be in valid format: {string}-{number}: invalid packet";
+        return Err(SdkError::new("channelv2", 2, log));
+    }
+    let sender = sdk::address::acc_codec_to_bytes(&data.sender)?;
+    let denom = Denom::parse(&data.denom)?;
+    if denom.base.contains('/') {
+        return Err(transfer_errors::invalid_denom_for_transfer(&format!(
+            "base denomination {} cannot contain slashes for IBC v2 packet",
+            denom.base
+        )));
+    }
+    let coin = relay::new_coin(&denom.local_name(), amount)?;
+    take_tokens(ctx, &packet.source_channel, &denom, &coin, &sender)?;
+    report_transfer(ctx, data);
+    Ok(())
+}
+
+/// `EmitTransferEvent`.
+fn report_transfer(ctx: &mut Context<'_>, data: PacketData) {
     ctx.events.emit_all([
         event(
             "ibc_transfer",
@@ -118,7 +173,6 @@ fn transfer_with(
         ),
         event("message", [("module", "transfer")]),
     ]);
-    Ok(MsgTransferResponse { sequence })
 }
 
 /// `SpendableCoin`.

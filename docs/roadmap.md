@@ -26,20 +26,19 @@ long range of blocks. This decides whether the later stages are worth doing.
    occurs in them.
 3. Execute transactions, one module at a time. **Started** (`gaia-app`): the
    ante and post handlers, and the messages listed in `router.rs`. Blocks
-   34394008 to 34449819 give mainnet's app hashes, gas, results and events.
+   34394008 to 34452424 give mainnet's app hashes, gas, results and events.
    Among their transactions are sends, delegations, reward withdrawals, authz,
    fee grants, IBC client updates (two of them of a client in CosmWasm),
    transfers received, sent, forwarded and acknowledged, contracts stored,
    instantiated and called, a packet that a contract receives, tokenfactory
    mints and burns by contracts, a denom that a contract creates, describes and
    gives to another admin, a contract that is migrated, a grant for calls of contracts,
-   a validator that is edited, a contract that is called back about its transfer, a transfer that is
+   a validator that is edited, a contract that is called back about its transfer, a transfer over IBC v2 and its refund after a timeout, a transfer that is
    refunded after a timeout, an inscription, governance votes, a delegation that becomes tokenized
    shares and shares that become one again, and a withdrawal and transfers of
    such shares' rewards. A validator is slashed in one, and in another a
    proposal passes that changes x/wasm's parameters.
-   The other listed messages, such as timeouts of IBC v2 and
-   registering interchain accounts, are not checked against mainnet's app hashes
+   The other listed messages, such as registering interchain accounts, are not checked against mainnet's app hashes
    yet, nor are the other messages that only governance can send, calls
    that a grant with a limit on funds allows, transfers that return a token to its chain, packets that
    contracts send or acknowledge later, coins that they burn, and tokenfactory's
@@ -57,7 +56,8 @@ long range of blocks. This decides whether the later stages are worth doing.
    - Light clients in CosmWasm beyond updating them and proving with them that a
      packet was not received: storing their code, creating clients, and
      verifying other packets.
-   - IBC v2 other than timeouts of transfers sent through such a light client.
+   - IBC v2 other than sending tokens through such a light client, and timeouts
+     of these packets.
    - Interchain accounts beyond registering them.
    - Other IBC handshakes (also of contracts), `MsgTimeoutOnClose`, ordered channels,
      and invalid memos to forward a packet.
