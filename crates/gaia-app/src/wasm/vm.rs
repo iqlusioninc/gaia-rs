@@ -205,19 +205,105 @@ pub(super) struct Host<'a, 'c> {
     owner: Owner<'a>,
     /// Where its storage is.
     store: &'static str,
-    prefix: Vec<u8>,
+    keys: Keys,
     iterators: Vec<Cursor>,
 }
+
+/// Where the keys of a contract are in the store of its module.
+pub(super) enum Keys {
+    /// They all have this prefix.
+    Prefixed(Vec<u8>),
+    /// `ClientRecoveryStore`: the prefix of a light client, which the contract
+    /// has as `subject/`, and that of the one it can read, as `substitute/`.
+    /// The contract has no other keys.
+    Recovery {
+        subject: Vec<u8>,
+        substitute: Vec<u8>,
+    },
+}
+
+/// The first key of a scan, and the one after the last.
+type Bounds<'k> = (&'k [u8], Option<&'k [u8]>);
+
+impl Keys {
+    fn prefix_of(id: &str) -> Vec<u8> {
+        x_ibc::host::client_store_prefix(id).as_bytes().to_vec()
+    }
+
+    pub(super) fn of_client(id: &str) -> Self {
+        Self::Prefixed(Self::prefix_of(id))
+    }
+
+    pub(super) fn for_recovery(subject: &str, substitute: &str) -> Self {
+        Self::Recovery {
+            subject: Self::prefix_of(subject),
+            substitute: Self::prefix_of(substitute),
+        }
+    }
+
+    /// The prefix in the module's store for a key, and the rest of the key.
+    /// `None` if the contract cannot have the key.
+    fn split<'k>(&self, key: &'k [u8]) -> Option<(&[u8], &'k [u8])> {
+        match self {
+            Self::Prefixed(prefix) => Some((prefix, key)),
+            Self::Recovery {
+                subject,
+                substitute,
+            } => [(SUBJECT, subject), (SUBSTITUTE, substitute)]
+                .into_iter()
+                .find_map(|(name, prefix)| Some((prefix.as_slice(), key.strip_prefix(name)?))),
+        }
+    }
+
+    /// The key in the module's store, if the contract can have it.
+    fn to_read(&self, key: &[u8]) -> Option<Vec<u8>> {
+        self.split(key).map(|(prefix, key)| [prefix, key].concat())
+    }
+
+    /// Whether nothing is left of a key to write without the prefix.
+    fn is_whole_prefix(&self, key: &[u8]) -> bool {
+        match self {
+            Self::Prefixed(_) => key.is_empty(),
+            Self::Recovery { .. } => key == SUBJECT,
+        }
+    }
+
+    /// The same for a key to change.
+    fn to_write(&self, key: &[u8]) -> Option<Vec<u8>> {
+        let is_allowed = matches!(self, Self::Prefixed(_)) || key.starts_with(SUBJECT);
+        is_allowed.then(|| self.to_read(key)).flatten()
+    }
+
+    /// The prefix and the bounds, without it, of a scan. `None` if Go gives an
+    /// iterator that is closed.
+    fn bounds<'k>(
+        &self,
+        start: Option<&'k [u8]>,
+        end: Option<&'k [u8]>,
+    ) -> Option<(&[u8], Bounds<'k>)> {
+        if let Self::Prefixed(prefix) = self {
+            return Some((prefix, (start.unwrap_or_default(), end)));
+        }
+        let (prefix, start) = self.split(start?)?;
+        let (other, end) = self.split(end?)?;
+        (prefix == other).then_some((prefix, (start, Some(end))))
+    }
+}
+
+const SUBJECT: &[u8] = b"subject/";
+const SUBSTITUTE: &[u8] = b"substitute/";
 
 /// An iterator that has moved to its next entry already, as Go's have.
 struct Cursor {
     entries: Iter,
+    /// The length of the prefix that its keys have in the store.
+    prefix: usize,
     next: Option<Record>,
 }
 
 impl<'a, 'c> Host<'a, 'c> {
-    /// `prefix` is what the keys of its storage start with.
-    pub(super) fn new(ctx: &'a mut Context<'c>, owner: Owner<'a>, prefix: Vec<u8>) -> Self {
+    /// `keys` says where its storage is.
+    pub(super) fn new(ctx: &'a mut Context<'c>, owner: Owner<'a>, keys: Keys) -> Self {
         let store = match owner {
             Owner::Wasmd(_) => STORE,
             Owner::LightClient(_) => x_ibc::STORE_KEY,
@@ -226,7 +312,7 @@ impl<'a, 'c> Host<'a, 'c> {
             ctx,
             owner,
             store,
-            prefix,
+            keys,
             iterators: vec![],
         }
     }
@@ -313,11 +399,6 @@ impl<'a, 'c> Host<'a, 'c> {
         (self.ctx, outcome)
     }
 
-    /// The key in the store of a contract's `key`.
-    fn key(&self, key: &[u8]) -> Vec<u8> {
-        [&self.prefix, key].concat()
-    }
-
     /// Runs `f` and reports the gas that it consumed. The panics that Go
     /// recovers from in its callbacks end here.
     fn metered<T>(
@@ -356,11 +437,15 @@ impl<'a, 'c> Host<'a, 'c> {
         if self.iterators.len() >= MAX_ITERATORS {
             return Err(user_error(unsupported("a contract with many iterators")));
         }
-        let start = self.key(start.unwrap_or_default());
+        let Some((prefix, (start, end))) = self.keys.bounds(start, end) else {
+            return self.closed_scan();
+        };
+        let start = [prefix, start].concat();
         let end = end.map_or_else(
-            || sdk::context::prefix_end(&self.key(&[])),
-            |end| Some(self.key(end)),
+            || sdk::context::prefix_end(prefix),
+            |end| Some([prefix, end].concat()),
         );
+        let prefix = prefix.len();
         // The shared store panics if they are the wrong way around.
         let end = end.map(|end| end.max(start.clone()));
         let (start, end) = (Some(start.as_slice()), end.as_deref());
@@ -370,12 +455,34 @@ impl<'a, 'c> Host<'a, 'c> {
         }
         .map_err(user_error)?;
         let next = entries.next(self.ctx).map_err(user_error)?;
-        self.iterators.push(Cursor { entries, next });
+        self.keep(Cursor {
+            entries,
+            prefix,
+            next,
+        })
+    }
+
+    fn keep(&mut self, cursor: Cursor) -> core::result::Result<u32, BackendError> {
+        self.iterators.push(cursor);
         u32::try_from(self.iterators.len() - 1).map_err(|e| BackendError::user_err(e.to_string()))
     }
 
+    /// `closedIterator`: Go opens one over a few of the subject's keys, which
+    /// costs gas, and closes it at once.
+    fn closed_scan(&mut self) -> core::result::Result<u32, BackendError> {
+        let [start, end] = [[0], [1]].map(|key| self.keys.to_read(&[SUBJECT, &key].concat()));
+        let entries = self
+            .ctx
+            .iterator(self.store, start.as_deref(), end.as_deref())
+            .map_err(user_error)?;
+        self.keep(Cursor {
+            entries,
+            prefix: 0,
+            next: None,
+        })
+    }
+
     fn next(&mut self, id: u32) -> BackendResult<Option<Record>> {
-        let prefix = self.key(&[]).len();
         if self.iterators.len() <= id as usize {
             return (
                 Err(BackendError::iterator_does_not_exist(id)),
@@ -389,7 +496,7 @@ impl<'a, 'c> Host<'a, 'c> {
             };
             // Leaving an entry costs its size, so that is due now.
             cursor.next = cursor.entries.next(host.ctx).map_err(user_error)?;
-            Ok(Some((key[prefix..].to_vec(), value)))
+            Ok(Some((key[cursor.prefix..].to_vec(), value)))
         })
     }
 }
@@ -440,7 +547,9 @@ impl Storage for Bridge {
         let key = key.to_vec();
         self.ask(move |host| {
             host.metered(|host| {
-                let key = host.key(&key);
+                let Some(key) = host.keys.to_read(&key) else {
+                    return Ok(None);
+                };
                 host.ctx.get(host.store, &key).map_err(user_error)
             })
         })
@@ -466,7 +575,13 @@ impl Storage for Bridge {
         let (key, value) = (key.to_vec(), value.to_vec());
         self.ask(move |host| {
             host.metered(|host| {
-                let key = host.key(&key);
+                if host.keys.is_whole_prefix(&key) {
+                    // `AssertValidKey` in Go's store with a prefix
+                    return Err(BackendError::foreign_panic());
+                }
+                let Some(key) = host.keys.to_write(&key) else {
+                    return Ok(());
+                };
                 host.ctx.set(host.store, key, value).map_err(user_error)
             })
         })
@@ -476,7 +591,9 @@ impl Storage for Bridge {
         let key = key.to_vec();
         self.ask(move |host| {
             host.metered(|host| {
-                let key = host.key(&key);
+                let Some(key) = host.keys.to_write(&key) else {
+                    return Ok(());
+                };
                 host.ctx.delete(host.store, &key).map_err(user_error)
             })
         })

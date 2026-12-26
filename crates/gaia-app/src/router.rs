@@ -125,8 +125,12 @@ routes! {
     ibc::MsgSubmitMisbehaviour => |ctx: &mut _, msg: &_| {
         ibc::submit_misbehaviour(ctx, router.contracts, msg)
     },
-    ibc::MsgUpgradeClient => ibc::upgrade_client,
-    ibc::MsgRecoverClient => ibc::recover_client,
+    ibc::MsgUpgradeClient => |ctx: &mut _, msg: &_| {
+        ibc::upgrade_client(ctx, router.contracts, msg)
+    },
+    ibc::MsgRecoverClient => |ctx: &mut _, msg: &_| {
+        ibc::recover_client(ctx, router.contracts, msg)
+    },
     clients::MsgRegisterCounterparty => clients::register_counterparty,
     clients::MsgUpdateClientConfig => clients::update_config,
     clients::MsgDeleteClientCreator => clients::delete_creator,
@@ -249,6 +253,7 @@ fn validate_others(msg: &Any) -> Option<Result<()>> {
         clients::MsgUpdateClientConfig => clients::validate_config,
         clients::MsgDeleteClientCreator => clients::validate_delete_creator,
         clients::MsgIbcSoftwareUpgrade => clients::validate_software_upgrade,
+        ibc::MsgUpgradeClient => handshake::validate_upgrade,
         code::MsgStoreCode => code::validate_store,
         code::MsgRemoveChecksum => code::validate_remove,
         code::MsgMigrateContract => code::validate_migrate,

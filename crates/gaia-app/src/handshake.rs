@@ -59,13 +59,7 @@ impl Name for MsgCreateClientResponse {
 
 /// Stops at what v10 decodes or validates in another way than the shared v8.
 pub(crate) fn check_supported(msg: &Any) -> Result<()> {
-    let has_upgrades = if msg.type_url == ibc::MsgUpgradeClient::type_url() {
-        let state = decode::<ibc::MsgUpgradeClient>(msg)?.client_state;
-        if state.is_some_and(|state| state.type_url == "/ibc.lightclients.wasm.v1.ClientState") {
-            return Err(unsupported("an upgrade to a client of the type 08-wasm"));
-        }
-        false
-    } else if msg.type_url == MsgChannelOpenInit::type_url() {
+    let has_upgrades = if msg.type_url == MsgChannelOpenInit::type_url() {
         is_upgraded(decode::<MsgChannelOpenInit>(msg)?.channel)
     } else if msg.type_url == MsgChannelOpenTry::type_url() {
         is_upgraded(decode::<MsgChannelOpenTry>(msg)?.channel)
@@ -132,7 +126,7 @@ fn kind_of(state: Option<&Any>, what: &str) -> Result<&'static str> {
     }
     let kind = &state.type_url;
     Err(unsupported(&format!(
-        "a new light client with a state of the type {kind}"
+        "a light client with a state of the type {kind}"
     )))
 }
 
@@ -159,6 +153,29 @@ pub(crate) fn validate_create(msg: &MsgCreateClient) -> Result<()> {
         return client::validate_create_client(Some(&state), consensus).map_err(ibc::as_in_v10);
     }
     light_client::validate_consensus(&consensus.cloned().unwrap_or_default())
+}
+
+/// `MsgUpgradeClient.ValidateBasic`.
+pub(crate) fn validate_upgrade(msg: &ibc::MsgUpgradeClient) -> Result<()> {
+    let state = kind_of(msg.client_state.as_ref(), "ClientState")?;
+    let consensus = kind_of(msg.consensus_state.as_ref(), "ConsensusState")?;
+    let invalid = |log: &str| Err(client_errors::invalid_upgrade_client(log));
+    if state != consensus {
+        return invalid(&format!(
+            "consensus state's client-type does not match client. expected: {state}, \
+             got: {consensus}"
+        ));
+    }
+    if msg.proof_upgrade_client.is_empty() {
+        return invalid("proof of upgrade client cannot be empty");
+    }
+    if msg.proof_upgrade_consensus_state.is_empty() {
+        return invalid("proof of upgrade consensus state cannot be empty");
+    }
+    sdk::address::acc_from_bech32_go_v(&msg.signer).map_err(|e| {
+        ibc_errors::invalid_address(format!("string could not be parsed as address: {e}"))
+    })?;
+    ibc::client_identifier(&msg.client_id)
 }
 
 /// The message server's `CreateClient`.

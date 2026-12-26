@@ -2,13 +2,14 @@
 //! revision or other parameters. The old chain stores what the new one's
 //! clients start from.
 
+use celestia_proto::Any;
 use celestia_proto::ibc::core::client::v1::Height;
 pub(crate) use celestia_proto::ibc::core::client::v1::MsgUpgradeClient;
 use celestia_proto::ibc::core::client::v1::MsgUpgradeClientResponse;
 use celestia_proto::ibc::core::commitment::v1::{MerklePath, MerkleRoot};
 use celestia_proto::ibc::lightclients::tendermint::v1::{ClientState, ConsensusState};
 use math::{Int, LegacyDec};
-use prost::Message;
+use prost::{Message, Name};
 use protobuf_wkt::Duration;
 use sdk::coins::math_err;
 use sdk::event::event;
@@ -19,11 +20,13 @@ use x_ibc::errors::{client as client_errors, ibc as ibc_errors};
 use x_ibc::lightclients::tendermint as tm;
 use x_ibc::{commitment, height};
 
-use super::{TENDERMINT, active_client, client_state, route_to};
-use crate::unsupported;
+use super::{TENDERMINT, active_client, check_active, client_state, client_type, route_to};
+use crate::wasm::Contracts;
+use crate::wasm::light_client::{CLIENT_TYPE, WasmClient};
 
 pub(crate) fn upgrade_client(
     ctx: &mut Context<'_>,
+    contracts: &Contracts,
     msg: &MsgUpgradeClient,
 ) -> Result<MsgUpgradeClientResponse> {
     let id = &msg.client_id;
@@ -32,16 +35,27 @@ pub(crate) fn upgrade_client(
         let error = client_errors::invalid_upgrade_client("cannot upgrade localhost client");
         return Err(error.wrap(format!("cannot upgrade client with ID {id}")));
     }
-    active_client(ctx, "upgrade", id)?;
-    verify_and_update(ctx, msg)
-        .map_err(|e| e.wrap(format!("cannot upgrade client with ID {id}")))?;
-    let latest = client_state(ctx, id)?.latest_height.unwrap_or_default();
+    let failed = |e: SdkError| e.wrap(format!("cannot upgrade client with ID {id}"));
+    let in_contract = client_type(id) == Some(CLIENT_TYPE);
+    let (kind, latest) = if in_contract {
+        route_to(ctx, id, CLIENT_TYPE)?;
+        let client = WasmClient { contracts, id };
+        let status = client.status(ctx)?;
+        check_active("upgrade", id, status)?;
+        client.upgrade(ctx, msg).map_err(failed)?;
+        (CLIENT_TYPE, client.stored_height(ctx)?)
+    } else {
+        active_client(ctx, "upgrade", id)?;
+        verify_and_update(ctx, msg).map_err(failed)?;
+        let state = client_state(ctx, id)?;
+        (TENDERMINT, state.latest_height.unwrap_or_default())
+    };
     ctx.events.emit_all([
         event(
             "upgrade_client",
             [
                 ("client_id", id.clone()),
-                ("client_type", TENDERMINT.to_owned()),
+                ("client_type", kind.to_owned()),
                 ("consensus_height", height::to_string(&latest)),
             ],
         ),
@@ -53,29 +67,15 @@ pub(crate) fn upgrade_client(
 /// The light client's `VerifyUpgradeAndUpdateState`.
 fn verify_and_update(ctx: &mut Context<'_>, msg: &MsgUpgradeClient) -> Result<()> {
     let id = &msg.client_id;
-    let state = msg.client_state.clone().unwrap_or_default();
-    let consensus = msg.consensus_state.clone().unwrap_or_default();
-    let (Some(new), Some(new_consensus)) = (
-        state.unpack::<ClientState>(),
-        consensus.unpack::<ConsensusState>(),
-    ) else {
-        // Go would read them as if they were Tendermint's.
-        return Err(unsupported("an upgrade to a client of another type"));
-    };
-    let new = new.map_err(|e| client_errors::invalid_client(e.to_string()))?;
-    let new_consensus =
-        new_consensus.map_err(|e| client_errors::invalid_consensus(e.to_string()))?;
+    let new: ClientState =
+        read_as(msg.client_state.as_ref()).map_err(client_errors::invalid_client)?;
+    let new_consensus: ConsensusState =
+        read_as(msg.consensus_state.as_ref()).map_err(client_errors::invalid_consensus)?;
 
     let old = client_state(ctx, id)?;
     let last = old.latest_height.unwrap_or_default();
     let latest = new.latest_height.unwrap_or_default();
-    if !height::gt(&latest, &last) {
-        return Err(ibc_errors::invalid_height(format!(
-            "upgraded client height {} must be at greater than current client height {}",
-            height::to_string(&latest),
-            height::to_string(&last)
-        )));
-    }
+    check_later(&latest, &last)?;
     if old.upgrade_path.is_empty() {
         return Err(client_errors::invalid_upgrade_client(
             "cannot upgrade client, no upgrade path set",
@@ -139,6 +139,27 @@ fn verify_and_update(ctx: &mut Context<'_>, msg: &MsgUpgradeClient) -> Result<()
     tm::set_client_state(ctx, id, &upgraded)?;
     tm::set_consensus_state(ctx, id, &consensus, &latest)?;
     tm::set_consensus_metadata(ctx, id, &latest)
+}
+
+/// The state in a message as `T`. Go does not look at the type that the message
+/// says it has, but reads it as that of the client's module.
+pub(crate) fn read_as<T: Message + Name + Default>(
+    any: Option<&Any>,
+) -> core::result::Result<T, String> {
+    let value = any.map(|any| any.value.as_slice()).unwrap_or_default();
+    let value = txdecode::gogo_unmarshal(&T::full_name(), value)?;
+    T::decode(value.as_slice()).map_err(|e| e.to_string())
+}
+
+/// Fails unless the height of an upgraded client is above that of the client.
+pub(crate) fn check_later(new: &Height, old: &Height) -> Result<()> {
+    if height::gt(new, old) {
+        return Ok(());
+    }
+    let [new, old] = [new, old].map(height::to_string);
+    Err(ibc_errors::invalid_height(format!(
+        "upgraded client height {new} must be at greater than current client height {old}"
+    )))
 }
 
 fn proof_failed(error: &SdkError, what: &str, path: &MerklePath) -> SdkError {

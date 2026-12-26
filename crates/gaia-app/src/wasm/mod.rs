@@ -37,7 +37,7 @@ use self::manage::{AccessConfig, Position};
 pub(crate) use self::manage::{is_wasm_message, validate};
 use self::messages::check_json;
 pub(crate) use self::vm::Contracts;
-use self::vm::{ContractInstance, Host, Owner};
+use self::vm::{ContractInstance, Host, Keys, Owner};
 use crate::router::Router;
 use crate::unsupported;
 
@@ -545,7 +545,11 @@ impl Router<'_> {
         entry: impl FnOnce(&mut ContractInstance) -> cosmwasm_vm::VmResult<Vec<u8>> + Send,
     ) -> Result<core::result::Result<Vec<u8>, String>> {
         let gas_limit = vm_gas_left(ctx);
-        let host = Host::new(ctx, Owner::Wasmd(self), storage_prefix(contract));
+        let host = Host::new(
+            ctx,
+            Owner::Wasmd(self),
+            Keys::Prefixed(storage_prefix(contract)),
+        );
         Ok(host.run(&code.code_hash, gas_limit, entry)?)
     }
 

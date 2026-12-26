@@ -1,7 +1,7 @@
 // Writes connections.json, which a test in src/ibc/light_clients.rs repeats:
 // what Gaia does with connections and channels of IBC v1 through light clients
 // in CosmWasm, and through the localhost client. In a checkout of Gaia v29.2.1,
-// put this file and client_code_test.go into a directory of their own below app/
+// put this file, recorder_test.go and client_code_test.go into a directory of their own below app/
 // and run
 //
 //	OUT=<path of connections.json> go test -run Connections ./app/<directory>/
@@ -9,26 +9,15 @@ package clientcode
 
 import (
 	"bytes"
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/json"
 	"fmt"
-	"os"
 	"sort"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/cosmos/gogoproto/proto"
 	"github.com/stretchr/testify/require"
 
-	"cosmossdk.io/core/header"
-	errorsmod "cosmossdk.io/errors"
-	storetypes "cosmossdk.io/store/types"
-
-	cmtproto "github.com/cometbft/cometbft/proto/tendermint/types"
-
-	codectypes "github.com/cosmos/cosmos-sdk/codec/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
 	ibcwasm "github.com/cosmos/ibc-go/modules/light-clients/08-wasm/v10/types"
@@ -41,57 +30,13 @@ import (
 	commitment "github.com/cosmos/ibc-go/v10/modules/core/23-commitment/types"
 	host "github.com/cosmos/ibc-go/v10/modules/core/24-host"
 	tm "github.com/cosmos/ibc-go/v10/modules/light-clients/07-tendermint"
-
-	"github.com/cosmos/gaia/v29/app/helpers"
 )
 
-func checksumOf(code []byte) []byte {
-	sum := sha256.Sum256(code)
-	return sum[:]
-}
-
 func TestConnections(t *testing.T) {
-	const now = 1700000000
-	stores := append([]string{"icahost", "icacontroller", "ratelimit"}, stores...)
-	app := helpers.Setup(t)
-	start := app.BaseApp.NewUncachedContext(false, cmtproto.Header{Height: 100, Time: time.Unix(now, 0).UTC(), ChainID: "gaia-app", NextValidatorsHash: bytes.Repeat([]byte{7}, 32)})
-	start = start.WithHeaderInfo(header.Info{Height: 100, Time: start.BlockTime(), ChainID: "gaia-app"})
+	app, start := setup(t)
 	module := func(name string) sdk.AccAddress { return authtypes.NewModuleAddress(name) }
 	user, relayer, gov := module("user").String(), module("relayer").String(), module("gov").String()
 	clients, connections, channels := app.IBCKeeper.ClientKeeper, app.IBCKeeper.ConnectionKeeper, app.IBCKeeper.ChannelKeeper
-
-	dump := func(ctx sdk.Context) map[string][]byte {
-		all := map[string][]byte{}
-		for _, name := range stores {
-			it := ctx.KVStore(app.GetKey(name)).Iterator(nil, nil)
-			for ; it.Valid(); it.Next() {
-				all[name+"|"+string(it.Key())] = append([]byte{}, it.Value()...)
-			}
-			it.Close()
-		}
-		return all
-	}
-	kvs := func(from, to map[string][]byte) []KV {
-		out := []KV{}
-		add := func(k string, v []byte) {
-			n, key, _ := strings.Cut(k, "|")
-			out = append(out, KV{n, []byte(key), v})
-		}
-		for k, v := range to {
-			if old, ok := from[k]; !ok || string(old) != string(v) {
-				add(k, v)
-			}
-		}
-		for k := range from {
-			if _, ok := to[k]; !ok {
-				add(k, nil)
-			}
-		}
-		sort.Slice(out, func(i, j int) bool {
-			return out[i].Store+string(out[i].Key) < out[j].Store+string(out[j].Key)
-		})
-		return out
-	}
 
 	// Clients with contracts that agree with everything, or not
 	coins := sdk.NewCoins(sdk.NewInt64Coin("stake", 1_000_000))
@@ -130,51 +75,8 @@ func TestConnections(t *testing.T) {
 	tm.SetIterationKey(store, height)
 	ids := []string{"08-wasm-0", "08-wasm-1", "08-wasm-2", "08-wasm-3", "08-wasm-4", "08-wasm-5", "08-wasm-9", "07-tendermint-0", "09-localhost"}
 
-	base := dump(start)
-	ctx, _ := start.CacheContext()
-	cases := []Case{}
-	// Runs a message after a change. The state stays unless it is reset.
-	after := func(name string, msg proto.Message, change func(sdk.Context)) {
-		value, err := proto.Marshal(msg)
-		require.NoError(t, err)
-		kind := "/" + proto.MessageName(msg)
-		previous := dump(ctx)
-		change(ctx)
-		before := dump(ctx)
-		c := Case{Name: name, Type: kind, Value: value, Events: [][]any{}, Before: kvs(previous, before)}
-		cached, write := ctx.CacheContext()
-		cached = cached.WithGasMeter(storetypes.NewInfiniteGasMeter()).WithEventManager(sdk.NewEventManager())
-		func() {
-			defer func() {
-				if r := recover(); r != nil {
-					c.Error = []any{"undefined", 111222, fmt.Sprint(r)}
-				}
-			}()
-			var decoded sdk.Msg
-			require.NoError(t, app.InterfaceRegistry().UnpackAny(&codectypes.Any{TypeUrl: kind, Value: value}, &decoded), name)
-			res, err := app.MsgServiceRouter().Handler(decoded)(cached, decoded)
-			c.Gas = cached.GasMeter().GasConsumed()
-			if err != nil {
-				space, code, _ := errorsmod.ABCIInfo(err, true)
-				c.Error = []any{space, code, err.Error()}
-				return
-			}
-			for _, e := range res.Events {
-				attributes := [][]string{}
-				for _, a := range e.Attributes {
-					attributes = append(attributes, []string{a.Key, a.Value})
-				}
-				c.Events = append(c.Events, []any{e.Type, attributes})
-			}
-			write()
-		}()
-		c.Changes = kvs(before, dump(ctx))
-		cases = append(cases, c)
-	}
-	reset := func() {
-		cases[len(cases)-1].Reset = true
-		ctx, _ = start.CacheContext()
-	}
+	r := newRecorder(t, app, start)
+	after, reset := r.after, r.reset
 	nothing := func(sdk.Context) {}
 	run := func(name string, msg proto.Message) { after(name, msg, nothing) }
 	once := func(name string, msg proto.Message, change func(sdk.Context)) { after(name, msg, change); reset() }
@@ -486,32 +388,5 @@ func TestConnections(t *testing.T) {
 	local(channel.UNORDERED)
 	local(channel.ORDERED)
 
-	ok := map[string]int{}
-	for _, c := range cases {
-		if c.Error == nil {
-			ok[c.Type]++
-		}
-	}
-	fmt.Println(len(cases), "cases, that succeed:", ok)
-	var out bytes.Buffer
-	lines := func(name string, n int, line func(int) any) {
-		fmt.Fprintf(&out, "%q:[", name)
-		for i := 0; i < n; i++ {
-			if i > 0 {
-				out.WriteString(",")
-			}
-			out.WriteString("\n")
-			bz, err := json.Marshal(line(i))
-			require.NoError(t, err)
-			out.Write(bz)
-		}
-		out.WriteString("\n]")
-	}
-	state := kvs(nil, base)
-	out.WriteString("{")
-	lines("state", len(state), func(i int) any { return state[i] })
-	out.WriteString(",")
-	lines("cases", len(cases), func(i int) any { return cases[i] })
-	out.WriteString("}\n")
-	require.NoError(t, os.WriteFile(os.Getenv("OUT"), out.Bytes(), 0o644))
+	r.save()
 }

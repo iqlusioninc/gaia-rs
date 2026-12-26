@@ -1,7 +1,8 @@
 //! 08-wasm v10: light clients that are `CosmWasm` contracts.
 //!
 //! A contract keeps its client's state in the store of x/ibc. Clients can be
-//! created, updated and moved to other code, and prove what the other chain has.
+//! created, updated, upgraded, recovered and moved to other code, and prove what
+//! the other chain has.
 
 use blst::BLST_ERROR;
 use blst::min_pk::{AggregatePublicKey, PublicKey, Signature};
@@ -20,9 +21,10 @@ use x_ibc::{height, host};
 
 pub(crate) mod code;
 
-use super::vm::{Contracts, Host, Owner};
+use super::vm::{Contracts, Host, Keys, Owner};
 use super::{Env, PINNED_INSTANCE_COST, charge, go_json, query, vm_gas_left};
-use crate::{ibc, unsupported};
+use crate::ibc::{self, MsgUpgradeClient, check_later, read_as};
+use crate::unsupported;
 
 pub(crate) const CLIENT_TYPE: &str = "08-wasm";
 /// Has the hashes of the codes that clients may use.
@@ -30,6 +32,9 @@ pub(super) const STORE: &str = CLIENT_TYPE;
 
 const BLS_DOMAIN: &[u8] = b"BLS_SIG_BLS12381G2_XMD:SHA-256_SSWU_RO_POP_";
 const BLS_MESSAGE_LEN: usize = 32;
+
+/// What the gas of such a call is for.
+const SUDO: &str = "Loading CosmWasm module: sudo";
 
 #[derive(Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -47,6 +52,17 @@ enum SudoMsg<'a> {
     UpdateStateOnMisbehaviour(Update<'a>),
     VerifyMembership(Proof),
     VerifyNonMembership(Proof),
+    VerifyUpgradeAndUpdateState(Upgrade),
+    MigrateClientStore {},
+}
+
+/// `VerifyUpgradeAndUpdateStateMsg`. Go writes states without data as null.
+#[derive(Serialize)]
+struct Upgrade {
+    upgrade_client_state: Option<Binary>,
+    upgrade_consensus_state: Option<Binary>,
+    proof_upgrade_client: Binary,
+    proof_upgrade_consensus_state: Binary,
 }
 
 /// `InstantiateMessage`.
@@ -155,12 +171,19 @@ fn check_response(result: &[u8], state: &ClientState) -> Result<Binary> {
     Ok(response.data.unwrap_or_default())
 }
 
+pub(crate) fn is_state(any: &Any) -> bool {
+    any.type_url == ClientState::type_url()
+}
+
+/// The module's `GetClientState`.
 fn client_state(ctx: &mut Context<'_>, id: &str) -> Result<Option<ClientState>> {
     let Some(any) = client::get_client_state(ctx, id)? else {
         return Ok(None);
     };
-    if any.type_url != ClientState::type_url() {
-        return Err(go_panic(format!("the client {id} has a {}", any.type_url)));
+    if !is_state(&any) {
+        // The Tendermint module's client, as a substitute for one of this module.
+        let log = "cannot convert *tendermint.ClientState into *types.ClientState";
+        return Err(go_panic(log));
     }
     ClientState::decode(any.value.as_slice())
         .map(Some)
@@ -200,15 +223,27 @@ impl WasmClient<'_> {
         ctx: &mut Context<'_>,
         state: &ClientState,
         message: &[u8],
+        entry: (&'static str, Entry),
+    ) -> Called<Vec<u8>> {
+        let keys = Keys::of_client(self.id);
+        self.call_with(ctx, state, message, entry, keys)
+    }
+
+    /// Calls the contract with other storage.
+    fn call_with(
+        self,
+        ctx: &mut Context<'_>,
+        state: &ClientState,
+        message: &[u8],
         (reason, entry): (&'static str, Entry),
+        keys: Keys,
     ) -> Called<Vec<u8>> {
         // Unlike in wasmd, this is before the cost of loading the contract.
         let gas_limit = vm_gas_left(ctx);
         let env = Env::new(ctx, None, self.id.to_owned());
         let env = go_json(&env).map_err(|failure| failure.error)?;
         charge(ctx, PINNED_INSTANCE_COST, reason)?;
-        let prefix = host::client_store_prefix(self.id).as_bytes().to_vec();
-        let result = Host::new(ctx, Owner::LightClient(self.contracts), prefix).run(
+        let result = Host::new(ctx, Owner::LightClient(self.contracts), keys).run(
             &state.checksum,
             gas_limit,
             |vm| match entry {
@@ -247,9 +282,49 @@ impl WasmClient<'_> {
         state: &ClientState,
         message: &SudoMsg<'_>,
     ) -> Result<Binary> {
-        const REASON: &str = "Loading CosmWasm module: sudo";
-        let result = self.call(ctx, state, message, (REASON, Entry::Sudo))??;
+        let result = self.call(ctx, state, message, (SUDO, Entry::Sudo))??;
         self.finish(ctx, state, &result)
+    }
+
+    /// `VerifyUpgradeAndUpdateState`: the contract checks that the old chain has
+    /// the new states, and takes them over.
+    pub(crate) fn upgrade(self, ctx: &mut Context<'_>, msg: &MsgUpgradeClient) -> Result<()> {
+        let new: ClientState =
+            read_as(msg.client_state.as_ref()).map_err(client_errors::invalid_client)?;
+        let consensus: ConsensusState =
+            read_as(msg.consensus_state.as_ref()).map_err(client_errors::invalid_consensus)?;
+        let state = self.state(ctx)?;
+        let [latest, last] = [&new, &state].map(|state| state.latest_height.unwrap_or_default());
+        check_later(&latest, &last)?;
+        let optional = |data: Vec<u8>| (!data.is_empty()).then(|| Binary::new(data));
+        let message = SudoMsg::VerifyUpgradeAndUpdateState(Upgrade {
+            upgrade_client_state: optional(new.data),
+            upgrade_consensus_state: optional(consensus.data),
+            proof_upgrade_client: Binary::from(msg.proof_upgrade_client.as_slice()),
+            proof_upgrade_consensus_state: Binary::from(
+                msg.proof_upgrade_consensus_state.as_slice(),
+            ),
+        });
+        self.sudo(ctx, &state, &message).map(drop)
+    }
+
+    /// The light client module's `RecoverClient`: the contract goes on from the
+    /// state of another client, which it can read.
+    pub(crate) fn recover(self, ctx: &mut Context<'_>, substitute: &str) -> Result<()> {
+        let state = self.state(ctx)?;
+        let other = client_state(ctx, substitute)?
+            .ok_or_else(|| client_errors::client_not_found(substitute))?;
+        if state.checksum != other.checksum {
+            let [ours, theirs] = [&state, &other].map(|state| hex::encode(&state.checksum));
+            return Err(client_errors::invalid_client(format!(
+                "expected checksums to be equal: expected {ours}, got {theirs}"
+            )));
+        }
+        let message = go_json(&SudoMsg::MigrateClientStore {}).map_err(|failure| failure.error)?;
+        let keys = Keys::for_recovery(self.id, substitute);
+        let entry = (SUDO, Entry::Sudo);
+        let result = self.call_with(ctx, &state, &message, entry, keys)??;
+        self.finish(ctx, &state, &result).map(drop)
     }
 
     /// The light client module's `Initialize`, after its checks that the router
