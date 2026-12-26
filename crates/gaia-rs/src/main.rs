@@ -223,7 +223,7 @@ fn to_execute(verified: &Verified) -> Result<gaia_app::Block> {
         },
         last_commit,
         txs: block.data.txs.iter().map(|tx| tx.0.clone()).collect(),
-        evidence: block.evidence.evidence.len(),
+        misbehavior: ctypes::evidence::evidence_list_to_abci(&block.evidence.evidence),
     })
 }
 

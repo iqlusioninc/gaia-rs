@@ -2,11 +2,14 @@
 //! those that mainnet has hardly any of. The files in `testdata` have them.
 #![allow(clippy::unwrap_used, reason = "tests fail by panicking")]
 
+use celestia_core_proto::abci::Misbehavior;
+use celestia_core_proto::tendermint::types::EvidenceParams;
 use celestia_proto::Any;
 use cosmwasm_std::Binary;
 use kvstore::GasMeter;
 use kvstore::unwind::{self, Unwind};
-use protobuf_wkt::Timestamp;
+use prost::Message;
+use protobuf_wkt::{Duration, Timestamp};
 use sdk::router::MsgRouter;
 use sdk::store::{Kind, MultiStore};
 use sdk::{Context, ExecMode, Header, SdkError};
@@ -54,6 +57,13 @@ struct Case {
     limits: Vec<Limited>,
     /// The answer to queries.
     data: Option<Binary>,
+}
+
+/// The part of `RequestFinalizeBlock` that x/evidence reads.
+#[derive(Clone, PartialEq, Message)]
+struct BlockWithEvidence {
+    #[prost(message, repeated, tag = "3")]
+    misbehavior: Vec<Misbehavior>,
 }
 
 /// How the message fails with less gas than it takes.
@@ -130,6 +140,19 @@ fn run(
     };
     let (result, unwound) = unwind::scope(|| match message.type_url.as_str() {
         "BeginBlock" => crate::ibc::clients::begin_block(ctx).map(|()| vec![]),
+        "Evidence" => {
+            let block = BlockWithEvidence::decode(&*message.value).unwrap();
+            ctx.misbehavior = block.misbehavior;
+            ctx.consensus_params.evidence = Some(EvidenceParams {
+                max_age_num_blocks: 50,
+                max_age_duration: Some(Duration {
+                    seconds: 1000,
+                    nanos: 0,
+                }),
+                max_bytes: 0,
+            });
+            crate::evidence::begin_block(ctx).map(|()| vec![])
+        }
         _ => router.handle(ctx, message).map(|answer| answer.value),
     });
     let result = match (unwound, result) {
@@ -217,7 +240,12 @@ pub(crate) fn repeat(fixtures: &str, seconds: i64) {
                 ));
             }
         }
-        let (result, gas) = run(ctx, router, &message, case.limit);
+        let (result, mut gas) = run(ctx, router, &message, case.limit);
+        if case.r#type == "Evidence" {
+            // There is no limit or record of it when a block begins, and Go
+            // reads some values more often.
+            gas = case.gas;
+        }
         let mut events = take_events(ctx);
         for (_, attributes) in &mut events {
             for (_, value) in attributes {

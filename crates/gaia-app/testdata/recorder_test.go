@@ -107,11 +107,7 @@ func (r *Recorder) after(name string, msg proto.Message, change func(sdk.Context
 // bytes is the same for a message with any encoding. If it is from a
 // transaction, Go looks for who has to sign it first, which can change it.
 func (r *Recorder) bytes(name, kind string, value []byte, isSigned bool, change func(sdk.Context)) {
-	previous := r.dump(r.ctx)
-	change(r.ctx)
-	before := r.dump(r.ctx)
-	c := Case{Name: name, Type: kind, Value: value, Events: [][]any{}, Before: kvs(previous, before)}
-	handle := func(ctx sdk.Context) (*sdk.Result, error) {
+	r.run(name, kind, value, change, func(ctx sdk.Context) (*sdk.Result, error) {
 		var decoded sdk.Msg
 		require.NoError(r.t, r.app.InterfaceRegistry().UnpackAny(&codectypes.Any{TypeUrl: kind, Value: value}, &decoded), name)
 		if isSigned {
@@ -119,7 +115,15 @@ func (r *Recorder) bytes(name, kind string, value []byte, isSigned bool, change 
 			require.NoError(r.t, err, name)
 		}
 		return r.app.MsgServiceRouter().Handler(decoded)(ctx, decoded)
-	}
+	})
+}
+
+// run is the same for anything that Gaia does.
+func (r *Recorder) run(name, kind string, value []byte, change func(sdk.Context), handle func(sdk.Context) (*sdk.Result, error)) {
+	previous := r.dump(r.ctx)
+	change(r.ctx)
+	before := r.dump(r.ctx)
+	c := Case{Name: name, Type: kind, Value: value, Events: [][]any{}, Before: kvs(previous, before)}
 	only := func(ctx sdk.Context) error {
 		_, err := handle(ctx)
 		return err

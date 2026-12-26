@@ -1,7 +1,7 @@
 //! The Cosmos Hub state machine (Gaia v29).
 //!
 //! Executes blocks, except those that need something that is not implemented
-//! yet: evidence, upgrades themselves and many messages are errors. Always
+//! yet: upgrades themselves and many messages are errors. Always
 //! compare the app hash with the next header's before [`App::commit`].
 //!
 //! The cosmos-sdk modules come from celestia-rs, which ports Celestia's SDK
@@ -10,6 +10,7 @@
 
 mod accounts;
 mod distribution;
+mod evidence;
 mod feemarket;
 #[cfg(test)]
 mod go_cases;
@@ -37,7 +38,9 @@ use std::cell::RefCell;
 use std::path::Path;
 use std::sync::{Arc, Once};
 
-use celestia_core_proto::abci::{Event, EventAttribute, ExecTxResult, ValidatorUpdate, VoteInfo};
+use celestia_core_proto::abci::{
+    Event, EventAttribute, ExecTxResult, Misbehavior, ValidatorUpdate, VoteInfo,
+};
 use multistore::CommitId;
 use protobuf_wkt::Timestamp;
 use sdk::error::sdk as errors;
@@ -48,10 +51,11 @@ use sdk::{Context, ExecMode, Header, Result};
 const SHARED_MODULE_RULES: u64 = 12;
 
 /// `orderBeginBlockers`, without the modules that have no begin blocker.
-const BEGIN_BLOCKERS: [(&str, BeginBlocker); 8] = [
+const BEGIN_BLOCKERS: [(&str, BeginBlocker); 9] = [
     ("mint", mint::begin_block),
     ("distribution", x_distribution::begin_block),
     ("slashing", slashing::begin_block),
+    ("evidence", evidence::begin_block),
     ("staking", x_staking::begin_block),
     ("ibc", ibc::clients::begin_block),
     ("ratelimit", ratelimit::begin_block),
@@ -70,8 +74,8 @@ pub struct Block {
     pub last_commit: Vec<VoteInfo>,
     /// Its transactions.
     pub txs: Vec<Vec<u8>>,
-    /// Number of pieces of evidence.
-    pub evidence: usize,
+    /// Validators that signed two blocks or attacked light clients.
+    pub misbehavior: Vec<Misbehavior>,
 }
 
 /// The result of executing a block.
@@ -148,9 +152,6 @@ impl App {
                 self.height()
             )));
         }
-        if block.evidence > 0 {
-            return Err(unsupported("evidence"));
-        }
 
         UNSUPPORTED.take();
         sdk::version::set_app_version(SHARED_MODULE_RULES);
@@ -158,6 +159,7 @@ impl App {
         ctx.consensus_params = x_consensus::get_params(ctx)?
             .ok_or_else(|| errors::logic("no consensus params in the state"))?;
         ctx.vote_infos.clone_from(&block.last_commit);
+        ctx.misbehavior.clone_from(&block.misbehavior);
 
         upgrade::begin_block(ctx)?;
         for (module, begin_block) in BEGIN_BLOCKERS {
