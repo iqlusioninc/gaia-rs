@@ -1,7 +1,7 @@
 //! The Cosmos Hub state machine (Gaia v29).
 //!
 //! Executes blocks, except those that need something that is not implemented
-//! yet: evidence, scheduled upgrades and many messages are errors. Always
+//! yet: evidence, upgrades themselves and many messages are errors. Always
 //! compare the app hash with the next header's before [`App::commit`].
 //!
 //! The cosmos-sdk modules come from celestia-rs, which ports Celestia's SDK
@@ -23,6 +23,7 @@ mod slashing;
 mod tokenfactory;
 mod transfer;
 mod tx;
+mod upgrade;
 mod validators;
 mod wasm;
 
@@ -151,11 +152,7 @@ impl App {
             .ok_or_else(|| errors::logic("no consensus params in the state"))?;
         ctx.vote_infos.clone_from(&block.last_commit);
 
-        // x/upgrade's pre-blocker and x/ibc's begin blocker only act on a
-        // scheduled upgrade.
-        if x_upgrade::get_upgrade_plan(ctx)?.is_some() {
-            return Err(unsupported("a scheduled upgrade"));
-        }
+        upgrade::begin_block(ctx)?;
         for (module, begin_block) in BEGIN_BLOCKERS {
             begin_block(ctx).map_err(|e| in_module(module, e))?;
         }
