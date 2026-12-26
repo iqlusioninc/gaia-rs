@@ -26,28 +26,30 @@ long range of blocks. This decides whether the later stages are worth doing.
    occurs in them.
 3. Execute transactions, one module at a time. **Started** (`gaia-app`): the
    ante and post handlers, and the messages listed in `router.rs`. Blocks
-   34394008 to 34457483 give mainnet's app hashes, gas, results and events.
+   34394008 to 34471590 give mainnet's app hashes, gas, results and events.
    Among their transactions are sends, delegations, reward withdrawals, authz,
    fee grants, IBC client updates (two of them of a client in CosmWasm),
    transfers received, sent, forwarded and acknowledged, contracts stored,
    instantiated and called, a packet that a contract receives, tokenfactory
-   mints and burns by contracts, a denom that a contract creates, describes and
-   gives to another admin, a contract that is migrated, a grant for calls of contracts,
-   a validator that is edited, a contract that is called back about its transfer, a transfer over IBC v2 and its refund after a timeout, a transfer that is
-   refunded after a timeout, an inscription, governance votes, a delegation that becomes tokenized
-   shares and shares that become one again, and a withdrawal and transfers of
-   such shares' rewards. A validator is slashed in one, and in another a
-   proposal passes that changes x/wasm's parameters.
-   The other listed messages, such as registering interchain accounts, are not checked against mainnet's app hashes
-   yet, nor are the other messages that only governance can send, calls
-   that a grant with a limit on funds allows, transfers that return a token to its chain, packets that
-   contracts send or acknowledge later, coins that they burn, and tokenfactory's
-   JSON messages other than minting and burning.
+   mints and burns by contracts, a denom that a contract creates, describes
+   and gives to another admin, a contract that is migrated, a grant for calls
+   of contracts, a validator that is edited, a contract that is called back
+   about its transfer, a transfer over IBC v2 and its refund after a timeout,
+   a transfer that is refunded after a timeout, an interchain account that is
+   registered, an inscription, governance votes, a delegation that becomes
+   tokenized shares and shares that become one again, and a withdrawal and
+   transfers of such shares' rewards. A validator is slashed in one, and in
+   another a proposal passes that changes x/wasm's parameters.
+   The other listed messages are not checked against mainnet's app hashes yet.
+   Nor are x/wasm's messages other than those above, the other messages that
+   only governance can send, calls that a grant with a limit on funds allows,
+   transfers that return a token to its chain, packets that contracts send or
+   acknowledge later, coins that they burn, and tokenfactory's JSON messages
+   other than minting and burning.
    Anything else stops the block:
-   - CosmWasm beyond storing, instantiating, executing and migrating contracts
-     and changing their admins: x/wasm's other messages, and the messages and
-     queries of contracts that `wasm/messages.rs` and `wasm/query.rs` do not
-     have.
+   - The messages and queries of contracts that `wasm/messages.rs` and
+     `wasm/query.rs` do not have, and information to verify the code of a
+     contract that is stored and instantiated at once.
    - Grants for storing contracts' code.
    - An upgrade itself, and the block before one that also upgrades this chain's
      IBC clients. Blocks between scheduling an upgrade and its height run.

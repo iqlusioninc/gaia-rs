@@ -12,6 +12,12 @@ use sdk::{ExecMode, Header};
 use x_ibc::router::Acknowledgement;
 use x_transfer::relay::PacketData;
 
+use super::administer::{
+    MsgAddCodeUploadParamsAddresses, MsgPinCodes, MsgRemoveCodeUploadParamsAddresses,
+    MsgStoreAndInstantiateContract, MsgStoreAndInstantiateContractResponse,
+    MsgStoreAndMigrateContract, MsgStoreAndMigrateContractResponse, MsgSudoContract,
+    MsgSudoContractResponse, MsgUnpinCodes, MsgUpdateContractLabel, MsgUpdateInstantiateConfig,
+};
 use super::manage::{
     MsgClearAdmin, MsgInstantiateContract, MsgInstantiateContract2, MsgInstantiateContractResponse,
     MsgMigrateContract, MsgStoreCode, MsgStoreCodeResponse, MsgUpdateAdmin,
@@ -463,6 +469,277 @@ fn does_not_take_a_used_account() {
         x_auth::set_account(ctx, &account).unwrap();
         let error = send(ctx, contracts, &new_contract(id)).unwrap_err().error;
         assert_eq!((error.codespace, error.code), ("wasm", 3));
+    });
+}
+
+fn governance() -> String {
+    bech32(&x_auth::module_address("gov"))
+}
+
+/// The error's codespace, code and text.
+fn refused(result: Result<Any>) -> (&'static str, u32, String) {
+    let error = result.unwrap_err().error;
+    (error.codespace, error.code, error.log)
+}
+
+/// The only event's kind and attributes.
+fn only_event(ctx: &mut Context<'_>) -> (String, Vec<(String, String)>) {
+    let events = ctx.events.take();
+    assert_eq!(events.len(), 1, "{events:?}");
+    let attributes = events[0].attributes.iter();
+    let attributes = attributes.map(|a| (a.key.clone(), a.value.clone()));
+    (events[0].r#type.clone(), attributes.collect())
+}
+
+fn pairs(attributes: &[(&str, &str)]) -> Vec<(String, String)> {
+    let owned = |&(key, value): &(&str, &str)| (key.to_owned(), value.to_owned());
+    attributes.iter().map(owned).collect()
+}
+
+#[test]
+fn changes_who_may_instantiate_a_code() {
+    with_chain(|ctx, contracts| {
+        let id = store(ctx, contracts, code(OK));
+        let allow = |sender: &[u8], permission, addresses: Vec<String>| {
+            let access = manage::AccessConfig {
+                permission,
+                addresses,
+            };
+            MsgUpdateInstantiateConfig {
+                sender: bech32(sender),
+                code_id: id,
+                new_instantiate_permission: Some(access),
+            }
+        };
+        ctx.events.take();
+        let addresses = [&SENDER, &RECIPIENT].map(|a| bech32(a));
+        let message = allow(&SENDER, manage::ANY_OF_ADDRESSES, addresses.to_vec());
+        send(ctx, contracts, &message).unwrap();
+        let both = addresses.join(",");
+        let expected = pairs(&[
+            ("code_permission", "AnyOfAddresses"),
+            ("code_id", "1"),
+            ("authorized_addresses", &both),
+        ]);
+        let kind = "update_code_access_config".to_owned();
+        assert_eq!(only_event(ctx), (kind, expected));
+
+        let message = allow(&RECIPIENT, manage::NOBODY, vec![]);
+        let refusal = refused(send(ctx, contracts, &message));
+        assert_eq!((refusal.0, refusal.1), ("sdk", 4));
+        send(ctx, contracts, &allow(&SENDER, manage::NOBODY, vec![])).unwrap();
+        assert!(send(ctx, contracts, &new_contract(id)).is_err());
+
+        // The chain's default limits what a code's owner may allow.
+        let mut params = manage::Params::load(ctx).unwrap();
+        for (default, permission, addresses, allowed) in [
+            (manage::NOBODY, manage::NOBODY, vec![], true),
+            (manage::NOBODY, manage::EVERYBODY, vec![], false),
+            (manage::ANY_OF_ADDRESSES, manage::EVERYBODY, vec![], false),
+            (
+                manage::ANY_OF_ADDRESSES,
+                manage::ANY_OF_ADDRESSES,
+                vec![bech32(&RECIPIENT)],
+                true,
+            ),
+            (manage::EVERYBODY, manage::EVERYBODY, vec![], true),
+        ] {
+            params.instantiate_default_permission = default;
+            params.save(ctx).unwrap();
+            let mut message = allow(&SENDER, permission, addresses);
+            let result = send(ctx, contracts, &message);
+            assert_eq!(result.is_ok(), allowed, "{default} {permission}");
+            message.sender = governance();
+            send(ctx, contracts, &message).unwrap();
+        }
+    });
+}
+
+#[test]
+fn changes_a_contract_s_label() {
+    with_chain(|ctx, contracts| {
+        let id = store(ctx, contracts, code(OK));
+        let contract = instantiate(ctx, contracts, id);
+        let address = parse_address(&contract, "contract").unwrap();
+        ctx.events.take();
+        let mut message = MsgUpdateContractLabel {
+            sender: bech32(&RECIPIENT),
+            new_label: "new".into(),
+            contract: contract.clone(),
+        };
+        let refusal = refused(send(ctx, contracts, &message));
+        let log = "can not modify contract: unauthorized";
+        assert_eq!(refusal, ("sdk", 4, log.into()));
+        message.sender = bech32(&SENDER);
+        send(ctx, contracts, &message).unwrap();
+        assert_eq!(get_contract(ctx, &address).unwrap().label, "new");
+        let attributes = pairs(&[("_contract_address", &contract), ("new_label", "new")]);
+        assert_eq!(
+            only_event(ctx),
+            ("update_contract_label".into(), attributes)
+        );
+    });
+}
+
+#[test]
+fn governance_pins_codes() {
+    with_chain(|ctx, contracts| {
+        let [one, two] = [(); 2].map(|()| store(ctx, contracts, code(OK)));
+        ctx.events.take();
+        let mut pin = MsgPinCodes {
+            authority: bech32(&SENDER),
+            code_ids: vec![two],
+        };
+        assert_eq!(refused(send(ctx, contracts, &pin)).1, 14);
+        pin.authority = governance();
+        let before = ctx.gas.consumed();
+        send(ctx, contracts, &pin).unwrap();
+        assert!(ctx.gas.consumed() - before > 500_000);
+        let attributes = pairs(&[("code_id", "2")]);
+        assert_eq!(only_event(ctx), ("pin_code".into(), attributes.clone()));
+        assert_eq!(stored(ctx, 7), [(code_key(7, two), vec![1])]);
+        let [plain, pinned] = [one, two].map(|id| setup_cost(ctx, id).unwrap());
+        assert_eq!((plain, pinned), (60_000, 2_000));
+
+        pin.code_ids = vec![one, 9];
+        let missing = refused(send(ctx, contracts, &pin));
+        assert_eq!(missing, ("wasm", 28, "code id 9: no such code".into()));
+        ctx.events.take();
+        let unpin = MsgUnpinCodes {
+            authority: governance(),
+            code_ids: vec![two],
+        };
+        send(ctx, contracts, &unpin).unwrap();
+        assert_eq!(only_event(ctx), ("unpin_code".into(), attributes));
+        assert!(!is_pinned(ctx, two).unwrap());
+
+        for (ids, log) in [
+            (vec![], "empty code ids"),
+            (vec![1, 2, 1], "duplicate code ids"),
+            (
+                (1..=51).collect(),
+                "total number of code ids is greater than 50",
+            ),
+        ] {
+            pin.code_ids = ids;
+            let log = format!("{log}: invalid request");
+            assert_eq!(pin.validate().unwrap_err().log, log);
+        }
+    });
+}
+
+#[test]
+fn governance_calls_a_contract() {
+    with_chain(|ctx, contracts| {
+        let id = store(ctx, contracts, code(OK));
+        let contract = instantiate(ctx, contracts, id);
+        ctx.events.take();
+        let mut message = MsgSudoContract {
+            authority: bech32(&SENDER),
+            contract: contract.clone(),
+            msg: b"{}".to_vec(),
+        };
+        let log = format!(
+            "invalid authority; expected {}, got {}: invalid",
+            governance(),
+            message.authority
+        );
+        let refusal = refused(send(ctx, contracts, &message));
+        assert_eq!(refusal, ("wasm", 14, log));
+        message.authority = governance();
+        let response = send(ctx, contracts, &message).unwrap();
+        let response = MsgSudoContractResponse::decode(response.value.as_slice()).unwrap();
+        assert_eq!(response.data, [1, 2]);
+        let attributes = pairs(&[("_contract_address", &contract)]);
+        assert_eq!(only_event(ctx), ("sudo".into(), attributes));
+
+        let fails = store(ctx, contracts, code(r#"{"error":"no"}"#));
+        let mut info = get_contract(ctx, &parse_address(&contract, "").unwrap()).unwrap();
+        info.code_id = fails;
+        let key = [&[2][..], &parse_address(&contract, "").unwrap()].concat();
+        ctx.set(STORE, key, info.encode_to_vec()).unwrap();
+        let refusal = refused(send(ctx, contracts, &message));
+        let log = "no: execute wasm contract failed";
+        assert_eq!(refusal, ("wasm", 5, log.into()));
+    });
+}
+
+#[test]
+fn stores_code_and_uses_it() {
+    with_chain(|ctx, contracts| {
+        let nobody = manage::AccessConfig {
+            permission: manage::NOBODY,
+            ..manage::AccessConfig::default()
+        };
+        let mut create = MsgStoreAndInstantiateContract {
+            authority: bech32(&SENDER),
+            wasm_byte_code: code(OK),
+            instantiate_permission: Some(nobody.clone()),
+            label: "test".into(),
+            msg: b"{}".to_vec(),
+            ..MsgStoreAndInstantiateContract::default()
+        };
+        // Not even its owner may use the code, unless it is governance.
+        assert_eq!(refused(send(ctx, contracts, &create)).1, 4);
+        create.authority = governance();
+        let response = send(ctx, contracts, &create).unwrap();
+        let response = response.value.as_slice();
+        let created = MsgStoreAndInstantiateContractResponse::decode(response).unwrap();
+        assert_eq!(created.data, [1, 2]);
+        let address = parse_address(&created.address, "contract").unwrap();
+        assert_eq!(get_contract(ctx, &address).unwrap().admin, "");
+
+        let mut migrate = MsgStoreAndMigrateContract {
+            authority: bech32(&SENDER),
+            wasm_byte_code: code(&OK.replace("AQI=", "Aw==")),
+            instantiate_permission: None,
+            contract: created.address,
+            msg: b"{}".to_vec(),
+        };
+        assert_eq!(refused(send(ctx, contracts, &migrate)).1, 4);
+        migrate.authority = governance();
+        let response = send(ctx, contracts, &migrate).unwrap();
+        let response = response.value.as_slice();
+        let migrated = MsgStoreAndMigrateContractResponse::decode(response).unwrap();
+        assert_eq!(migrated.data, [3]);
+        let info = get_contract(ctx, &address).unwrap();
+        assert_eq!(info.code_id, migrated.code_id);
+        let code = get_code(ctx, migrated.code_id).unwrap();
+        assert_eq!(code.code_hash, migrated.checksum);
+    });
+}
+
+#[test]
+fn governance_changes_who_may_upload() {
+    with_chain(|ctx, contracts| {
+        let [one, two, three] = [1, 2, 3].map(|n| bech32(&[n; 20]));
+        let mut add = MsgAddCodeUploadParamsAddresses {
+            authority: governance(),
+            addresses: vec![three.clone(), one.clone()],
+        };
+        let refusal = refused(send(ctx, contracts, &add));
+        assert_eq!(refusal, ("wasm", 14, "permission: invalid".into()));
+
+        let uploaders = |ctx: &mut Context<'_>| {
+            let params = manage::Params::load(ctx).unwrap();
+            params.code_upload_access.unwrap().addresses
+        };
+        let mut params = manage::Params::load(ctx).unwrap();
+        params.code_upload_access = Some(manage::AccessConfig {
+            permission: manage::ANY_OF_ADDRESSES,
+            addresses: vec![two.clone(), one.clone()],
+        });
+        params.save(ctx).unwrap();
+        send(ctx, contracts, &add).unwrap();
+        assert_eq!(uploaders(ctx), [two.clone(), one.clone(), three.clone()]);
+        let remove = MsgRemoveCodeUploadParamsAddresses {
+            authority: governance(),
+            addresses: vec![one, bech32(&[4; 20])],
+        };
+        send(ctx, contracts, &remove).unwrap();
+        assert_eq!(uploaders(ctx), [two, three]);
+        add.authority = bech32(&SENDER);
+        assert_eq!(refused(send(ctx, contracts, &add)).1, 14);
     });
 }
 

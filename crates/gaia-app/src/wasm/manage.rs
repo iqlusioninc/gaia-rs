@@ -13,6 +13,11 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use x_auth::Account;
 
+use super::administer::{
+    MsgAddCodeUploadParamsAddresses, MsgPinCodes, MsgRemoveCodeUploadParamsAddresses,
+    MsgStoreAndInstantiateContract, MsgStoreAndMigrateContract, MsgSudoContract, MsgUnpinCodes,
+    MsgUpdateContractLabel, MsgUpdateInstantiateConfig,
+};
 use super::messages::check_json;
 use super::{
     CodeInfo, ContractInfo, Failure, GAS_MULTIPLIER, MsgExecuteContract, Result, STORE, charge,
@@ -58,9 +63,9 @@ fn unknown_access() -> SdkError {
 }
 
 const UNSPECIFIED: i32 = 0;
-const NOBODY: i32 = 1;
+pub(super) const NOBODY: i32 = 1;
 pub(super) const EVERYBODY: i32 = 3;
-const ANY_OF_ADDRESSES: i32 = 4;
+pub(super) const ANY_OF_ADDRESSES: i32 = 4;
 
 impl AccessConfig {
     /// `AccessType.With`.
@@ -77,31 +82,15 @@ impl AccessConfig {
     }
 
     /// `ValidateBasic`.
-    fn validate(&self) -> sdk::Result<()> {
+    pub(super) fn validate(&self) -> sdk::Result<()> {
         match self.permission {
             UNSPECIFIED => Err(wasm_error(12, "type")),
             NOBODY | EVERYBODY => Ok(()),
-            ANY_OF_ADDRESSES => self.validate_addresses().map_err(|e| e.wrap("addresses")),
+            ANY_OF_ADDRESSES => {
+                validate_addresses(&self.addresses).map_err(|e| e.wrap("addresses"))
+            }
             _ => Err(unknown_access()),
         }
-    }
-
-    fn validate_addresses(&self) -> sdk::Result<()> {
-        if self.addresses.is_empty() {
-            return Err(wasm_error(12, "addresses"));
-        }
-        if self.addresses.len() > MAX_ADDRESSES {
-            return Err(errors::invalid_request(format!(
-                "total number of addresses is greater than {MAX_ADDRESSES}"
-            )));
-        }
-        for (i, address) in self.addresses.iter().enumerate() {
-            parse_address(address, &format!("address: {address}"))?;
-            if (self.addresses[..i].iter()).any(|other| other.eq_ignore_ascii_case(address)) {
-                return Err(wasm_error(15, "duplicate addresses"));
-            }
-        }
-        Ok(())
     }
 
     fn allows(&self, actor: &str) -> sdk::Result<bool> {
@@ -127,6 +116,25 @@ impl AccessConfig {
     }
 }
 
+/// `validateBech32Addresses`.
+pub(super) fn validate_addresses(addresses: &[String]) -> sdk::Result<()> {
+    if addresses.is_empty() {
+        return Err(wasm_error(12, "addresses"));
+    }
+    if addresses.len() > MAX_ADDRESSES {
+        return Err(errors::invalid_request(format!(
+            "total number of addresses is greater than {MAX_ADDRESSES}"
+        )));
+    }
+    for (i, address) in addresses.iter().enumerate() {
+        parse_address(address, &format!("address: {address}"))?;
+        if (addresses[..i].iter()).any(|other| other.eq_ignore_ascii_case(address)) {
+            return Err(wasm_error(15, "duplicate addresses"));
+        }
+    }
+    Ok(())
+}
+
 #[derive(Clone, PartialEq, Message)]
 pub(super) struct Params {
     #[prost(message, optional, tag = "1")]
@@ -136,6 +144,17 @@ pub(super) struct Params {
 }
 
 impl Params {
+    /// `GetParams`.
+    pub(super) fn load(ctx: &mut Context<'_>) -> Result<Self> {
+        let params = ctx.get(STORE, PARAMS)?;
+        decode_stored(&params.ok_or_else(|| sdk::error::go_panic("no x/wasm params"))?)
+    }
+
+    /// `SetParams`.
+    pub(super) fn save(&self, ctx: &mut Context<'_>) -> Result<()> {
+        Ok(ctx.set(STORE, PARAMS.to_vec(), self.encode_to_vec())?)
+    }
+
     /// `ValidateBasic`.
     fn validate(&self) -> sdk::Result<()> {
         match self.instantiate_default_permission {
@@ -333,19 +352,31 @@ super::name!(
 impl MsgStoreCode {
     fn validate(&self) -> sdk::Result<()> {
         parse_address(&self.sender, "sender")?;
-        let problem = match self.wasm_byte_code.len() {
-            0 => Some("is required"),
-            len if len > MAX_CODE_SIZE => Some("is too long"),
-            _ => None,
-        };
-        if let Some(problem) = problem {
-            return Err(errors::invalid_request(format!("code bytes {problem}")));
-        }
-        match &self.instantiate_permission {
-            Some(access) => (access.validate()).map_err(|e| e.wrap("instantiate permission")),
-            None => Ok(()),
-        }
+        validate_code(&self.wasm_byte_code, self.instantiate_permission.as_ref())
     }
+}
+
+/// Checks new code's size, and who may instantiate it.
+pub(super) fn validate_code(code: &[u8], permission: Option<&AccessConfig>) -> sdk::Result<()> {
+    let problem = match code.len() {
+        0 => Some(wasm_error(12, "is required")),
+        len if len > MAX_CODE_SIZE => Some(wasm_error(
+            13,
+            &format!("cannot be longer than {MAX_CODE_SIZE} bytes"),
+        )),
+        _ => None,
+    };
+    if let Some(problem) = problem {
+        return Err(errors::invalid_request(format!(
+            "code bytes {}",
+            problem.log
+        )));
+    }
+    permission.map_or(Ok(()), |access| {
+        access
+            .validate()
+            .map_err(|e| e.wrap("instantiate permission"))
+    })
 }
 
 impl MsgInstantiateContract {
@@ -381,7 +412,11 @@ impl MsgInstantiateContract2 {
         self.common().validate()?;
         match self.salt.len() {
             0 => Err(wasm_error(12, "is required").wrap("salt")),
-            len if len > MAX_SALT_SIZE => Err(wasm_error(13, "too long").wrap("salt")),
+            len if len > MAX_SALT_SIZE => Err(wasm_error(
+                13,
+                &format!("cannot be longer than {MAX_SALT_SIZE} characters"),
+            )
+            .wrap("salt")),
             _ => Ok(()),
         }
     }
@@ -418,12 +453,15 @@ impl MsgClearAdmin {
     }
 }
 
-fn validate_label(label: &str) -> sdk::Result<()> {
+pub(super) fn validate_label(label: &str) -> sdk::Result<()> {
     if label.is_empty() {
         return Err(wasm_error(12, "is required"));
     }
     if label.len() > MAX_LABEL_SIZE {
-        return Err(wasm_error(13, "label is too long"));
+        return Err(wasm_error(
+            13,
+            &format!("cannot be longer than {MAX_LABEL_SIZE} characters"),
+        ));
     }
     if label != label.trim() {
         let log = "label must not start/end with whitespaces";
@@ -483,6 +521,15 @@ routes! {
     MsgUpdateAdmin => update_admin,
     MsgClearAdmin => clear_admin,
     MsgUpdateParams => update_params,
+    MsgUpdateInstantiateConfig => update_instantiate_config,
+    MsgUpdateContractLabel => update_contract_label,
+    MsgPinCodes => pin_codes,
+    MsgUnpinCodes => unpin_codes,
+    MsgSudoContract => sudo_contract,
+    MsgStoreAndInstantiateContract => store_and_instantiate,
+    MsgStoreAndMigrateContract => store_and_migrate,
+    MsgAddCodeUploadParamsAddresses => add_upload_addresses,
+    MsgRemoveCodeUploadParamsAddresses => remove_upload_addresses,
 }
 
 /// `MigrateInfo`, in Go's order.
@@ -535,7 +582,11 @@ fn next_id(ctx: &mut Context<'_>, key: &[u8]) -> Result<u64> {
     Ok(id)
 }
 
-fn set_contract(ctx: &mut Context<'_>, contract: &[u8], info: &ContractInfo) -> sdk::Result<()> {
+pub(super) fn set_contract(
+    ctx: &mut Context<'_>,
+    contract: &[u8],
+    info: &ContractInfo,
+) -> sdk::Result<()> {
     ctx.set(
         STORE,
         [&[CONTRACT], contract].concat(),
@@ -598,11 +649,21 @@ fn uncompress(code: &[u8]) -> Result<Vec<u8>> {
 }
 
 /// Whether the sender is governance, which may do anything.
-fn is_governance(sender: &str) -> sdk::Result<bool> {
+pub(super) fn is_governance(sender: &str) -> sdk::Result<bool> {
     Ok(sender == x_auth::bech32(&x_auth::module_address("gov"))?)
 }
 
-fn dispatch_error(ctx: &Context<'_>, failure: Failure) -> Failure {
+/// Refuses a message that only governance may send.
+pub(super) fn check_authority(authority: &str) -> sdk::Result<()> {
+    if is_governance(authority)? {
+        return Ok(());
+    }
+    let expected = x_staking::msgs::gov_authority()?;
+    let log = format!("invalid authority; expected {expected}, got {authority}");
+    Err(wasm_error(14, &log))
+}
+
+pub(super) fn dispatch_error(ctx: &Context<'_>, failure: Failure) -> Failure {
     if is_unwinding(ctx, &failure) {
         failure
     } else {
@@ -650,27 +711,34 @@ impl Router<'_> {
         access.allows(sender)
     }
 
-    /// `create`.
     fn store_code(self, ctx: &mut Context<'_>, msg: &MsgStoreCode) -> Result<Any> {
         msg.validate()?;
-        let sender = x_auth::bech32(&parse_address(&msg.sender, "sender")?)?;
-        let params = |ctx: &mut Context<'_>| -> Result<Params> {
-            let params = ctx.get(STORE, PARAMS)?;
-            let params = params.ok_or_else(|| sdk::error::go_panic("no x/wasm params"))?;
-            decode_stored(&params)
-        };
-        let default = params(ctx)?.instantiate_default_permission;
+        let permission = msg.instantiate_permission.as_ref();
+        let (code_id, checksum) = self.create(ctx, &msg.sender, &msg.wasm_byte_code, permission)?;
+        Ok(Any::pack(&MsgStoreCodeResponse { code_id, checksum }))
+    }
+
+    /// `create`. Returns the code's number and hash.
+    pub(super) fn create(
+        self,
+        ctx: &mut Context<'_>,
+        creator: &str,
+        code: &[u8],
+        permission: Option<&AccessConfig>,
+    ) -> Result<(u64, Vec<u8>)> {
+        let sender = x_auth::bech32(&parse_address(creator, "sender")?)?;
+        let default = Params::load(ctx)?.instantiate_default_permission;
         let default = AccessConfig::with(default, &sender)?;
-        let access = (msg.instantiate_permission.clone()).unwrap_or_else(|| default.clone());
-        let upload = params(ctx)?.code_upload_access.unwrap_or_default();
+        let access = permission.unwrap_or(&default).clone();
+        let upload = Params::load(ctx)?.code_upload_access.unwrap_or_default();
         let allowed =
-            is_governance(&msg.sender)? || (upload.allows(&sender)? && access.is_subset(&default));
+            is_governance(creator)? || (upload.allows(&sender)? && access.is_subset(&default));
         if !allowed {
             return Err(errors::unauthorized("can not create code").into());
         }
 
         let uncompressed;
-        let mut code = msg.wasm_byte_code.as_slice();
+        let mut code = code;
         if code.starts_with(GZIP_MAGIC) {
             let cost = code.len() as u64 * 15 / 100;
             charge(ctx, cost, "Uncompress gzip bytecode")?;
@@ -695,10 +763,7 @@ impl Router<'_> {
                 ("code_id", &code_id.to_string()),
             ],
         ));
-        Ok(Any::pack(&MsgStoreCodeResponse {
-            code_id,
-            checksum: info.code_hash,
-        }))
+        Ok((code_id, info.code_hash))
     }
 
     fn instantiate_contract(
@@ -707,7 +772,7 @@ impl Router<'_> {
         msg: &MsgInstantiateContract,
     ) -> Result<Any> {
         msg.validate()?;
-        let (address, data) = self.instantiate(ctx, msg, &AddressFrom::Sequence)?;
+        let (address, data) = self.instantiate_next(ctx, msg)?;
         Ok(Any::pack(&MsgInstantiateContractResponse { address, data }))
     }
 
@@ -726,6 +791,15 @@ impl Router<'_> {
             address,
             data,
         }))
+    }
+
+    /// `instantiate`, for a new code's first contract too.
+    pub(super) fn instantiate_next(
+        self,
+        ctx: &mut Context<'_>,
+        msg: &MsgInstantiateContract,
+    ) -> Result<(String, Vec<u8>)> {
+        self.instantiate(ctx, msg, &AddressFrom::Sequence)
     }
 
     /// Returns the contract's address and the response's data.
@@ -823,22 +897,24 @@ impl Router<'_> {
     /// `UpdateParams`.
     fn update_params(self, ctx: &mut Context<'_>, msg: &MsgUpdateParams) -> Result<Any> {
         msg.validate()?;
-        if !is_governance(&msg.authority)? {
-            let log = format!(
-                "invalid authority; expected {}, got {}",
-                x_staking::msgs::gov_authority()?,
-                msg.authority
-            );
-            return Err(wasm_error(14, &log).into());
-        }
+        check_authority(&msg.authority)?;
         let params = msg.params.clone().unwrap_or_default();
-        ctx.set(STORE, PARAMS.to_vec(), params.encode_to_vec())?;
+        params.save(ctx)?;
         Ok(Any::pack(&MsgUpdateParamsResponse {}))
     }
 
-    /// `migrate`.
     fn migrate_contract(self, ctx: &mut Context<'_>, msg: &MsgMigrateContract) -> Result<Any> {
         msg.validate()?;
+        let data = self.migrate(ctx, msg)?;
+        Ok(Any::pack(&MsgMigrateContractResponse { data }))
+    }
+
+    /// `migrate`. Returns the response's data.
+    pub(super) fn migrate(
+        self,
+        ctx: &mut Context<'_>,
+        msg: &MsgMigrateContract,
+    ) -> Result<Vec<u8>> {
         let sender = parse_address(&msg.sender, "sender")?;
         let contract = parse_address(&msg.contract, "contract")?;
         let governance = is_governance(&msg.sender)?;
@@ -914,9 +990,7 @@ impl Router<'_> {
                 .handle_response(ctx, &contract, &info.ibc_port_id, response)
                 .map_err(|e| dispatch_error(ctx, e))?;
         }
-        Ok(Any::pack(&MsgMigrateContractResponse {
-            data: data.unwrap_or_default().to_vec(),
-        }))
+        Ok(data.unwrap_or_default().to_vec())
     }
 
     fn update_admin(self, ctx: &mut Context<'_>, msg: &MsgUpdateAdmin) -> Result<Any> {
@@ -934,7 +1008,7 @@ impl Router<'_> {
 }
 
 /// A contract that `sender` administers, or anyone's for governance.
-fn modifiable_contract(
+pub(super) fn modifiable_contract(
     ctx: &mut Context<'_>,
     contract: &[u8],
     sender: &[u8],
