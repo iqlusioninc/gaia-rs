@@ -9,12 +9,13 @@ use sdk::error::sdk as errors;
 use sdk::router::MsgRouter;
 use sdk::{Context, Result};
 
+use crate::ibc::clients;
 use crate::liquid::messages as liquid;
 use crate::transfer::send as transfer;
 use crate::wasm::{self, Contracts};
 use crate::{
-    distribution as rewards, gov as votes, handshake, ibc, ibc_v2, interchain, mint, multisend,
-    params, ratelimit, sdk_messages, tokenfactory, unsupported,
+    distribution as rewards, feemarket, gov as votes, handshake, ibc, ibc_v2, interchain, mint,
+    multisend, params, ratelimit, sdk_messages, tokenfactory, unsupported,
 };
 
 pub(crate) fn decode<M: Message + Default>(msg: &Any) -> Result<M> {
@@ -100,6 +101,7 @@ routes! {
     params::Host => params::host,
     interchain::MsgUpdateParams => interchain::update_params,
     tokenfactory::MsgUpdateParams => tokenfactory::update_params,
+    feemarket::MsgParams => feemarket::update_params,
     liquid::MsgUpdateParams => liquid::update_params,
     ratelimit::MsgAddRateLimit => |ctx: &mut _, msg: &_| {
         ratelimit::add(ctx, router.contracts, msg)
@@ -124,6 +126,10 @@ routes! {
     },
     ibc::MsgUpgradeClient => ibc::upgrade_client,
     ibc::MsgRecoverClient => ibc::recover_client,
+    clients::MsgRegisterCounterparty => clients::register_counterparty,
+    clients::MsgUpdateClientConfig => clients::update_config,
+    clients::MsgDeleteClientCreator => clients::delete_creator,
+    clients::MsgIbcSoftwareUpgrade => clients::software_upgrade,
     ibc::MsgRecvPacket => |ctx: &mut _, msg: &_| ibc::recv_packet(ctx, router, msg),
     ibc::MsgAcknowledgement => |ctx: &mut _, msg: &_| ibc::acknowledge(ctx, router, msg),
     ibc::MsgTimeout => |ctx: &mut _, msg: &_| ibc::time_out(ctx, router, msg),
@@ -198,16 +204,11 @@ impl<'a> Router<'a> {
 }
 
 /// Messages that Gaia has handlers for, but this program does not.
-const NOT_ROUTED: [&str; 12] = [
-    "/feemarket.feemarket.v1.MsgParams",
+const NOT_ROUTED: [&str; 7] = [
     "/ibc.applications.interchain_accounts.host.v1.MsgModuleQuerySafe",
     "/ibc.core.channel.v2.MsgAcknowledgement",
     "/ibc.core.channel.v2.MsgRecvPacket",
     "/ibc.core.channel.v2.MsgSendPacket",
-    "/ibc.core.client.v1.MsgDeleteClientCreator",
-    "/ibc.core.client.v1.MsgIBCSoftwareUpgrade",
-    "/ibc.core.client.v2.MsgRegisterCounterparty",
-    "/ibc.core.client.v2.MsgUpdateClientConfig",
     "/ibc.lightclients.wasm.v1.MsgMigrateContract",
     "/ibc.lightclients.wasm.v1.MsgRemoveChecksum",
     "/ibc.lightclients.wasm.v1.MsgStoreCode",
@@ -231,6 +232,13 @@ fn validate_governed(msg: &Any) -> Option<Result<()>> {
         };
     }
     checks! {
+        clients::MsgRegisterCounterparty => clients::validate_register,
+        clients::MsgUpdateClientConfig => clients::validate_config,
+        clients::MsgDeleteClientCreator => clients::validate_delete_creator,
+        clients::MsgIbcSoftwareUpgrade => clients::validate_software_upgrade,
+        feemarket::MsgParams => |msg: &feemarket::MsgParams| {
+            sdk::address::acc_from_bech32(&msg.authority).map(|_| ())
+        },
         params::Clients => params::validate_clients,
         params::Transfer => params::validate_transfer,
         params::Host => params::validate_host,
