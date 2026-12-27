@@ -1,8 +1,7 @@
 //! The gRPC queries that Gaia lets contracts make.
 
-use celestia_proto::cosmos::gov::v1::{
-    MsgExecLegacyContent, Proposal, QueryProposalRequest, QueryProposalResponse,
-};
+use celestia_proto::Any;
+use celestia_proto::cosmos::gov::v1::{Proposal, QueryProposalRequest, QueryProposalResponse};
 use celestia_proto::cosmos::staking::v1beta1::{QueryValidatorRequest, QueryValidatorResponse};
 use cosmwasm_std::GrpcQuery;
 use prost::{Message, Name};
@@ -24,9 +23,10 @@ pub(super) fn answer(ctx: &mut Context<'_>, request: &GrpcQuery) -> Result<Vec<u
     }
 }
 
-/// Go may accept what this refuses.
-fn parse<M: Message + Default>(request: &GrpcQuery) -> Result<M> {
-    M::decode(request.data.as_slice())
+/// Go does not check all that Protobuf demands.
+fn parse<M: Message + Name + Default>(request: &GrpcQuery) -> Result<M> {
+    let data = txdecode::gogo_unmarshal(&M::full_name(), &request.data).map_err(internal)?;
+    M::decode(data.as_slice())
         .map_err(|e| unsupported(&format!("a query of {} ({e})", request.path)).into())
 }
 
@@ -52,47 +52,25 @@ fn proposal(ctx: &mut Context<'_>, request: &QueryProposalRequest) -> Result<Vec
     }
     let proposal = x_gov::keeper::get_proposal(ctx, id)?
         .ok_or_else(|| internal(format!("proposal {id} doesn't exist")))?;
-    check_messages(&proposal)?;
     let response = QueryProposalResponse {
-        proposal: Some(proposal),
+        proposal: Some(reread(&proposal)?),
     };
     Ok(response.encode_to_vec())
 }
 
-/// Go cannot read a proposal with a message that is not registered. Gaia does
-/// register those of modules that it removed. Only the packages of messages
-/// that it is known to have pass.
-fn check_messages(proposal: &Proposal) -> sdk::Result<()> {
-    let check = |type_url: &str| {
-        let known = [
-            "/cosmos.",
-            "/cosmwasm.",
-            "/gaia.",
-            "/ibc.",
-            "/interchain_security.",
-        ];
-        if known.iter().any(|package| type_url.starts_with(package)) {
-            Ok(())
-        } else {
-            Err(unsupported(&format!(
-                "a query of a proposal with {type_url}"
-            )))
-        }
-    };
-    for message in &proposal.messages {
-        check(&message.type_url)?;
-        if message.type_url == MsgExecLegacyContent::type_url() {
-            let legacy: MsgExecLegacyContent = decode(message)?;
-            check(&legacy.content.unwrap_or_default().type_url)?;
-        }
-    }
-    Ok(())
+/// The proposal as Go holds it, which encodes its messages again. Those of
+/// modules that Gaia removed are empty then. Go cannot read a proposal with a
+/// message that is not registered.
+fn reread(proposal: &Proposal) -> sdk::Result<Proposal> {
+    let read = txdecode::prost_compatible_repacked(&Any::pack(proposal))
+        .ok_or_else(|| internal("the proposal has a message that cannot be read"))?;
+    decode(&read)
 }
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "tests fail by panicking")]
 mod tests {
-    use celestia_proto::Any;
+    use celestia_proto::cosmos::gov::v1::MsgExecLegacyContent;
 
     use super::super::FailureKind;
     use super::*;
@@ -153,13 +131,11 @@ mod tests {
 
         let answer = QueryProposalResponse::decode(ask(1).unwrap().as_slice()).unwrap();
         assert_eq!(answer.proposal.unwrap().messages, [legacy(text)]);
-        for id in [0, 3] {
+        for id in [0, 2, 3] {
             let failure = ask(id).unwrap_err();
             assert_eq!(failure.into_text(), "codespace: undefined, code: 1");
         }
         assert!(crate::UNSUPPORTED.take().is_none());
-        assert!(ask(2).is_err());
-        assert!(crate::UNSUPPORTED.take().is_some());
     }
 
     #[test]

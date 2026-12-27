@@ -9,19 +9,25 @@ package clientcode
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"math/rand"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cosmos/gogoproto/proto"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/encoding/protowire"
 
 	wasmtypes "github.com/CosmWasm/wasmd/x/wasm/types"
 
+	codectypes "github.com/cosmos/cosmos-sdk/codec/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
 	bank "github.com/cosmos/cosmos-sdk/x/bank/types"
+	govv1 "github.com/cosmos/cosmos-sdk/x/gov/types/v1"
 
 	channel "github.com/cosmos/ibc-go/v10/modules/core/04-channel/types"
 
@@ -108,6 +114,42 @@ func TestAsks(t *testing.T) {
 		{"wasm.own", "channel-5", channel.Channel{State: channel.TRYOPEN, ConnectionHops: []string{"connection-3"}}},
 	} {
 		app.IBCKeeper.ChannelKeeper.SetChannel(start, c.port, c.id, c.Channel)
+	}
+	// Proposals, also with messages that are not as Go writes them
+	send, err := (&bank.MsgSend{FromAddress: user, ToAddress: user, Amount: coins}).Marshal()
+	require.NoError(t, err)
+	packed := func(url string, value []byte) *codectypes.Any { return &codectypes.Any{TypeUrl: url, Value: value} }
+	pack := func(url string, message *codectypes.Any) *codectypes.Any {
+		field, err := message.Marshal()
+		require.NoError(t, err)
+		return packed(url, append(protowire.AppendTag(nil, 1, protowire.BytesType), protowire.AppendBytes(nil, field)...))
+	}
+	const ics = "/interchain_security.ccv.provider.v1."
+	content := "\x0a\x01a\x12\x01b"
+	stored := [][]*codectypes.Any{
+		{packed("/cosmos.bank.v1beta1.MsgSend", send)},
+		{packed("/cosmos.bank.v1beta1.MsgSend", append([]byte("\x0a\x01a\x12\x00\xf8\x01\x05"), send...))},
+		{packed("/cosmos.bank.v1beta1.MsgSend", []byte{0x0a})},
+		{pack("/cosmos.gov.v1.MsgExecLegacyContent", packed("/cosmos.gov.v1beta1.TextProposal", []byte(content)))},
+		{pack("/cosmos.gov.v1.MsgExecLegacyContent", packed("/cosmos.gov.v1beta1.TextProposal", []byte("\x12\x01b\x0a\x01a")))},
+		{pack("/cosmos.gov.v1.MsgExecLegacyContent", packed(ics+"ConsumerAdditionProposal", []byte(content)))},
+		{pack("/cosmos.gov.v1.MsgExecLegacyContent", packed("/cosmos.params.v1beta1.ParameterChangeProposal", []byte(content)))},
+		{packed(ics+"MsgConsumerAddition", []byte(content))},
+		{packed(ics+"MsgConsumerAddition", []byte(content)), packed("/cosmos.bank.v1beta1.MsgSend", send)},
+		{packed("/cosmos.bank.v1beta1.MsgOther", nil)},
+		{pack("/cosmos.gov.v1.MsgExecLegacyContent", packed("/other", nil))},
+		{packed("", nil)},
+		{},
+	}
+	at := time.Unix(1700000000, 5).UTC()
+	for i, messages := range stored {
+		proposal := govv1.Proposal{Id: uint64(i + 1), Messages: messages, Status: govv1.StatusFailed, FinalTallyResult: &govv1.TallyResult{YesCount: "1", NoCount: "0"}, SubmitTime: &at, Metadata: "é", Title: "<a>", Proposer: user, Expedited: i%2 == 0, FailedReason: "\xff"}
+		if i%3 == 0 {
+			proposal.DepositEndTime, proposal.TotalDeposit = &at, coins
+		}
+		bz, err := proposal.Marshal()
+		require.NoError(t, err)
+		start.KVStore(app.GetKey("gov")).Set(append([]byte{0}, binary.BigEndian.AppendUint64(nil, proposal.Id)...), bz)
 	}
 
 	r := newRecorder(t, app, start)
@@ -230,6 +272,48 @@ func TestAsks(t *testing.T) {
 		`{"grpc":{"path":"/cosmos.staking.v1beta1.Query/Validator","data":""}}`, `{"grpc":{"path":"/cosmos.gov.v1.Query/Proposal","data":"CAE="}}`,
 	} {
 		ask(request)
+	}
+	grpc := func(path string, data string) {
+		ask(`{"grpc":{"path":"` + path + `","data":` + key(data) + `}}`)
+	}
+	const proposalPath, validatorPath = "/cosmos.gov.v1.Query/Proposal", "/cosmos.staking.v1beta1.Query/Validator"
+	for id := range len(stored) + 2 {
+		grpc(proposalPath, string([]byte{8, byte(id)}))
+	}
+	address := "\x0a" + string([]byte{byte(len(validator))}) + validator
+	for _, path := range []string{proposalPath, validatorPath} {
+		valid := address
+		if path == proposalPath {
+			valid = "\x08\x01"
+		}
+		for _, data := range []string{
+			valid, valid + valid, valid + "\x08\x02", valid + "\x08", valid + "\x0a\x01a", valid + "\x0a\x01\xff", valid + "\x0a\x05a", valid + "\x0a\x00", "\x10\x01" + valid, "\x12\x01a" + valid,
+			"\x08\x81\x00", "\x08\x81\x80\x80\x80\x80\x80\x80\x80\x80\x00", "\x08\x81\x80\x80\x80\x80\x80\x80\x80\x80\x02", "\x08\x81\x80\x80\x80\x80\x80\x80\x80\x80\x7f", "\x08\x81\x80\x80\x80\x80\x80\x80\x80\x80\x80\x00", "\x08\xff\xff\xff\xff\xff\xff\xff\xff\xff\x01",
+			"\x88\x00\x01", "\x8a\x00" + valid[1:], "\x88\x80\x80\x80\x10\x01", "\x88\x80\x80\x80\x80\x01\x01", "\x8a\x80\x80\x80\x80\x01" + valid[1:],
+			"\x0a\x81\x00a", "\x0a\xff\xff\xff\xff\xff\xff\xff\xff\xff\x01", "\x0a\xff\xff\xff\xff\xff\xff\xff\xff\x7f", "\x0a\x01\xff", "\x0a\x02\xc0\x80",
+			"\x00", "\x00\x01" + valid, "\x0b", "\x0b\x0c" + valid, "\x13\x14" + valid, "\x13\x1c" + valid, "\x13\x08\x01\x14" + valid, "\x13" + valid, "\x14" + valid, "\x0c" + valid, "\x0d1234" + valid, "\x09" + valid, "\x15123", "\x151234" + valid, "\x1112345678" + valid, "\x16" + valid, "\x17" + valid, "\x0e", "\x0f", "\x80", "\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\x01",
+			strings.Repeat("\x13", 150) + strings.Repeat("\x14", 150) + valid, "\xf8\xff\xff\xff\x0f\x01" + valid, "\xf8\xff\xff\xff\x7f\x01" + valid,
+		} {
+			grpc(path, data)
+		}
+		rng := rand.New(rand.NewSource(int64(len(path))))
+		for range 150 {
+			data := []byte(strings.Repeat(valid, 1+rng.Intn(2)))
+			for range 1 + rng.Intn(3) {
+				i := rng.Intn(len(data) + 1)
+				switch rng.Intn(3) {
+				case 0:
+					data = append(data[:i:i], append([]byte{byte(rng.Intn(256))}, data[i:]...)...)
+				case 1:
+					data = data[:i]
+				default:
+					if i < len(data) {
+						data[i] = byte(rng.Intn(24))
+					}
+				}
+			}
+			grpc(path, string(data))
+		}
 	}
 	for _, kind := range []string{"bank", "ibc", "staking", "wasm", "distribution"} {
 		ask(`{"` + kind + `":{}}`)
