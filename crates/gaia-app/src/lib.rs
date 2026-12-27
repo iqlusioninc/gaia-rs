@@ -301,6 +301,7 @@ static DESCRIPTORS: x_ante::signing::Descriptors = x_ante::signing::Descriptors 
         "/cosmos.mint.v1beta1.MsgUpdateParams",
         "/cosmos.mint.v1beta1.MsgUpdateParamsResponse",
     ],
+    textual: true,
 };
 
 /// `MaxMetadataLen` of x/gov, which Gaia sets in `NewAppKeeper`.

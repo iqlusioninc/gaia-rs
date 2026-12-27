@@ -102,8 +102,8 @@ long range of blocks. This decides whether the later stages are worth doing.
    registers.
    And with 3,073 transactions, of every type and also changed at random: whether
    they can be read, what their messages are then, `ValidateBasic`, who has to
-   sign them, and the bytes to sign in amino JSON.
-   And with 475 signed transactions, with their fees, sequences, timeouts, memos,
+   sign them, and what amino JSON and `SIGN_MODE_TEXTUAL` signatures are for.
+   And with 650 signed transactions, with their fees, sequences, timeouts, memos,
    and keys of each kind, also several in one: their results and gas, and the
    accounts afterwards.
    And with messages inside others that Celestia does not know, among them those of
@@ -126,7 +126,6 @@ long range of blocks. This decides whether the later stages are worth doing.
    - Storing packed code that is corrupt, for which Go's error has where, or that
      has exactly the maximum size.
    - Transactions with a gas price of zero.
-   - Signatures in `SIGN_MODE_TEXTUAL`, the text that hardware wallets show.
    - Transactions for which Go panics while it reads them. None is known.
 
 | Modules | Starting point |

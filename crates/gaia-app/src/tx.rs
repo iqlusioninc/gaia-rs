@@ -3,8 +3,6 @@
 use celestia_core_proto::abci::{Event, EventAttribute, ExecTxResult};
 use celestia_proto::Any;
 use celestia_proto::cosmos::base::abci::v1beta1::TxMsgData;
-use celestia_proto::cosmos::tx::signing::v1beta1::SignMode;
-use celestia_proto::cosmos::tx::v1beta1::mode_info::Sum;
 use kvstore::GasMeter;
 use kvstore::unwind::{self, Unwind};
 use prost::Message;
@@ -251,20 +249,6 @@ impl NewFields {
     }
 }
 
-/// Whether a signature is for a text to show, which Gaia accepts too.
-fn uses_textual(tx: &Tx) -> bool {
-    let infos = tx.auth_info.signer_infos.iter();
-    let mut modes: Vec<_> = infos.filter_map(|info| info.mode_info.as_ref()).collect();
-    while let Some(mode) = modes.pop() {
-        match &mode.sum {
-            Some(Sum::Single(single)) if single.mode == SignMode::Textual as i32 => return true,
-            Some(Sum::Multi(multi)) => modes.extend(&multi.mode_infos),
-            _ => {}
-        }
-    }
-    false
-}
-
 const TX_TIMEOUT: u32 = 42;
 const TX_DECODE: u32 = 2;
 const NOT_SUPPORTED: u32 = 37;
@@ -363,9 +347,6 @@ fn ante(ctx: &mut Context<'_>, tx: &Tx) -> x_ante::R<u32> {
     sigverify::validate_sig_count(ctx, tx)?;
     sigverify::sig_gas_consume(ctx, tx, false)?;
     new_fields.check_order()?;
-    if uses_textual(tx) {
-        return Err(unsupported("a signature in SIGN_MODE_TEXTUAL").into());
-    }
     sigverify::sig_verification(ctx, tx, false, deps)?;
     sigverify::increment_sequence(ctx, tx)?;
     feemarket::escrow_fee(ctx, tx)?;

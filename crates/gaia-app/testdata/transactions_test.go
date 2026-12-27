@@ -25,11 +25,14 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/encoding/protowire"
+	"google.golang.org/protobuf/types/known/anypb"
 
 	"github.com/cosmos/gogoproto/proto"
 
 	signingv1beta1 "cosmossdk.io/api/cosmos/tx/signing/v1beta1"
 	errorsmod "cosmossdk.io/errors"
+	"cosmossdk.io/math"
+	storetypes "cosmossdk.io/store/types"
 	txsigning "cosmossdk.io/x/tx/signing"
 
 	codectypes "github.com/cosmos/cosmos-sdk/codec/types"
@@ -39,6 +42,7 @@ import (
 
 	authsigning "github.com/cosmos/cosmos-sdk/x/auth/signing"
 	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
+	bank "github.com/cosmos/cosmos-sdk/x/bank/types"
 
 	icatypes "github.com/cosmos/ibc-go/v10/modules/apps/27-interchain-accounts/types"
 	connectiontypes "github.com/cosmos/ibc-go/v10/modules/core/03-connection/types"
@@ -59,6 +63,9 @@ type txCase struct {
 	Amino string `json:"amino,omitempty"`
 	// With JSON=1, what it signs or the error
 	AminoText string `json:"amino_text,omitempty"`
+	// The same for SIGN_MODE_TEXTUAL, with the gas that it takes
+	Textual     string `json:"textual,omitempty"`
+	TextualText string `json:"textual_text,omitempty"`
 }
 
 // mutate changes some bytes, or fields at any depth.
@@ -108,7 +115,19 @@ func (m *jsonMaker) mutate(bz []byte) []byte {
 }
 
 func TestTransactions(t *testing.T) {
-	app, _ := setup(t)
+	app, ctx := setup(t)
+	// The Rust test has the same.
+	for _, metadata := range []bank.Metadata{
+		{Base: "stake", Display: "STAKE", DenomUnits: []*bank.DenomUnit{{Denom: "stake"}, {Denom: "mstake", Exponent: 3}, {Denom: "STAKE", Exponent: 6}}},
+		{Base: "uatom", Display: "uatom", DenomUnits: []*bank.DenomUnit{{Denom: "uatom"}}},
+		{Base: "aaa", Display: "a a", DenomUnits: []*bank.DenomUnit{{Denom: "aaa", Exponent: 20}, {Denom: "a a", Exponent: 1}}},
+		{Base: "bbb", Display: "path/bbb", DenomUnits: []*bank.DenomUnit{{Denom: "path/bbb"}}},
+		{Base: "ccc", Display: "C", DenomUnits: []*bank.DenomUnit{{Denom: "ccc"}, {Denom: "C", Exponent: 100}}},
+		{Base: "ddd", Display: "D,D", DenomUnits: []*bank.DenomUnit{{Denom: "ddd"}, {Denom: "D,D", Exponent: 1}}},
+		{Base: "eee"},
+	} {
+		app.BankKeeper.SetDenomMetaData(ctx, metadata)
+	}
 	number := func(name string, other int) int {
 		if value := os.Getenv(name); value != "" {
 			n, err := strconv.Atoi(value)
@@ -178,6 +197,28 @@ func TestTransactions(t *testing.T) {
 		hash := sha256.Sum256(bz)
 		c.Amino, c.AminoText = hex.EncodeToString(hash[:8]), string(bz)
 	}
+	textual := func(decoded sdk.Tx, c *txCase) {
+		if decoded.(interface{ GetProtoTx() *tx.Tx }).GetProtoTx().AuthInfo.Fee == nil {
+			return
+		}
+		ctx := ctx.WithGasMeter(storetypes.NewInfiniteGasMeter())
+		defer func() {
+			if r := recover(); r != nil {
+				c.Textual, c.TextualText = "panic", fmt.Sprint(r)
+			}
+			c.Textual += fmt.Sprint(" ", ctx.GasMeter().GasConsumed())
+		}()
+		key := &anypb.Any{TypeUrl: "/cosmos.crypto.secp256k1.PubKey", Value: append([]byte{10, 33, 2}, slices.Repeat([]byte{7}, 32)...)}
+		signer := txsigning.SignerData{Address: "a", ChainID: "gaia-app", AccountNumber: 1, Sequence: 2000, PubKey: key}
+		data := decoded.(authsigning.V2AdaptableTx).GetSigningTxData()
+		bz, err := app.GetTxConfig().SignModeHandler().GetSignBytes(ctx, signingv1beta1.SignMode_SIGN_MODE_TEXTUAL, signer, data)
+		if err != nil {
+			c.Textual, c.TextualText = "error", err.Error()
+			return
+		}
+		hash := sha256.Sum256(bz)
+		c.Textual, c.TextualText = hex.EncodeToString(hash[:8]), fmt.Sprintf("%q", bz)
+	}
 	add := func(bz []byte) {
 		c := txCase{Tx: bz}
 		decoded, err := app.GetTxConfig().TxDecoder()(bz)
@@ -190,8 +231,12 @@ func TestTransactions(t *testing.T) {
 			c.Invalid = invalid(decoded.GetMsgs())
 			count["decoded, then "+c.Invalid]++
 			amino(decoded, &c)
+			textual(decoded, &c)
 			if os.Getenv("JSON") == "" {
-				c.AminoText = ""
+				c.AminoText, c.TextualText = "", ""
+			}
+			if result, _, _ := strings.Cut(c.Textual, " "); result == "error" || result == "panic" {
+				count["textual: "+result]++
 			}
 			if c.Amino == "error" || c.Amino == "panic" {
 				count["signs: "+c.Amino]++
@@ -247,7 +292,24 @@ func TestTransactions(t *testing.T) {
 		if m.Intn(8) == 0 {
 			body.ExtensionOptions = append(body.ExtensionOptions, message(pick(m, m.known["cosmos.tx.v1beta1.TxExtensionOptionI"]...)))
 		}
+		if m.Intn(8) == 0 {
+			option := message(pick(m, m.urls...))
+			if m.Intn(3) == 0 {
+				option = &codectypes.Any{TypeUrl: pick(m, "/a.B", "/Envelope", "/google.protobuf.Struct", "/google.protobuf.Any", "/cosmos.tx.v1beta1.TxBody"), Value: []byte("\x0a\x01a")}
+			}
+			body.NonCriticalExtensionOptions = append(body.NonCriticalExtensionOptions, option)
+		}
 		auth := &tx.AuthInfo{Fee: &tx.Fee{GasLimit: 1}}
+		for range m.Intn(4) {
+			amount := pick(m, math.NewInt(0), math.NewInt(5), math.NewInt(-1234567), math.NewInt(1234567), math.NewIntWithDecimal(1, 76))
+			auth.Fee.Amount = append(auth.Fee.Amount, sdk.Coin{Denom: pick(m, "stake", "uatom", "aaa", "bbb", "eee", "none"), Amount: amount})
+			if m.Intn(20) == 0 {
+				auth.Fee.Amount[0].Denom = pick(m, "ccc", "ddd", "a", "a,b", "é")
+			}
+		}
+		if m.Intn(6) == 0 {
+			auth.Fee.Payer, auth.Fee.Granter = pick(m, "", "a"), "b"
+		}
 		if m.Intn(2) == 0 {
 			key := message(pick(m, m.known["cosmos.crypto.PubKey"]...))
 			mode := &tx.ModeInfo{Sum: &tx.ModeInfo_Single_{Single: &tx.ModeInfo_Single{Mode: signing.SignMode_SIGN_MODE_DIRECT}}}

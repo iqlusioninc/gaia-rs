@@ -7,7 +7,6 @@
 package clientcode
 
 import (
-	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -52,6 +51,7 @@ const (
 	direct    = signing.SignMode_SIGN_MODE_DIRECT
 	aminoJSON = signing.SignMode_SIGN_MODE_LEGACY_AMINO_JSON
 	directAux = signing.SignMode_SIGN_MODE_DIRECT_AUX
+	textual   = signing.SignMode_SIGN_MODE_TEXTUAL
 )
 
 // signer is an account that signs, with one key or with several.
@@ -179,7 +179,7 @@ func (r signedRecorder) encode(s spec) []byte {
 			if decodeErr != nil {
 				return []byte("cannot be read")
 			}
-			bz, err := authsigning.GetSignBytesAdapter(context.Background(), r.app.GetTxConfig().SignModeHandler(), mode, authsigning.SignerData{Address: data.Address, ChainID: data.ChainID, AccountNumber: data.AccountNumber, Sequence: data.Sequence, PubKey: signer.public()}, decoded)
+			bz, err := authsigning.GetSignBytesAdapter(r.ctx, r.app.GetTxConfig().SignModeHandler(), mode, authsigning.SignerData{Address: data.Address, ChainID: data.ChainID, AccountNumber: data.AccountNumber, Sequence: data.Sequence, PubKey: signer.public()}, decoded)
 			if err != nil {
 				return []byte("cannot be signed")
 			}
@@ -346,7 +346,12 @@ func TestSigned(t *testing.T) {
 		r.deliver(name, bz, change)
 		r.reset()
 	}
-	modes := []signing.SignMode{direct, aminoJSON, directAux}
+	modes := []signing.SignMode{direct, aminoJSON, directAux, textual}
+	describe := func(display string, exponent uint32) func(sdk.Context) {
+		return func(ctx sdk.Context) {
+			app.BankKeeper.SetDenomMetaData(ctx, bank.Metadata{Base: "stake", Display: display, DenomUnits: []*bank.DenomUnit{{Denom: "stake"}, {Denom: display, Exponent: exponent}}})
+		}
+	}
 
 	// Several in a row, without a reset
 	for i, mode := range []signing.SignMode{direct, aminoJSON, direct} {
@@ -414,6 +419,9 @@ func TestSigned(t *testing.T) {
 		{"negative fee", func(s *spec) { s.fee.Amount = coins("-1stake") }, nil},
 		{"other fee", func(s *spec) { s.fee.Amount = coins("5000other") }, nil},
 		{"unknown fee", func(s *spec) { s.fee.Amount = coins("5000unknown") }, nil},
+		{"described fee", func(*spec) {}, describe("STAKE", 6)},
+		{"fee described with a comma", func(*spec) {}, describe("S,T", 6)},
+		{"fee described with a large unit", func(*spec) {}, describe("STAKE", 80)},
 		{"two fees", func(s *spec) { s.fee.Amount = coins("5000other,5000stake") }, nil},
 		{"unsorted fees", func(s *spec) { s.fee.Amount = coins("5000stake,5000other") }, nil},
 		{"same fees", func(s *spec) { s.fee.Amount = coins("5stake,5stake") }, nil},
@@ -507,6 +515,11 @@ func TestSigned(t *testing.T) {
 		s.fee.GasLimit = gas
 		run(fmt.Sprint("gas ", gas), s, nil)
 	}
+	for gas := uint64(60000); gas < 72000; gas += 250 {
+		s := normal(in(alice, textual))
+		s.fee.GasLimit = gas
+		run(fmt.Sprint("textual, gas ", gas), s, describe("STAKE", 6))
+	}
 	// Several signers
 	run("two signers", normal(alice, bob), nil)
 	run("two signers in other modes", normal(alice, in(bob, aminoJSON)), nil)
@@ -557,6 +570,7 @@ func TestSigned(t *testing.T) {
 			}
 		}
 	}
+	groups["mixed modes with a text"] = group(2, []int{0, 1}, in(alice, textual), in(bob, aminoJSON))
 	groups["mixed modes"] = group(2, []int{0, 1}, alice, in(bob, aminoJSON))
 	groups["mixed keys"] = group(2, []int{0, 1}, in(alice, aminoJSON), in(edwards, aminoJSON))
 	groups["with secp256r1"] = group(1, []int{0}, in(alice, aminoJSON), in(r1, aminoJSON))

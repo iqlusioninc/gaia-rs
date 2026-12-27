@@ -3,8 +3,12 @@
 
 use std::collections::BTreeMap;
 
+use celestia_proto::cosmos::bank::v1beta1::{DenomUnit, Metadata};
 use celestia_proto::wire_table::{self, FieldInfo};
 use cosmwasm_std::Binary;
+use kvstore::GasMeter;
+use sdk::store::{Kind, MultiStore};
+use sdk::{Context, ExecMode, Header};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
@@ -24,6 +28,10 @@ struct Case {
     amino: String,
     #[serde(default)]
     amino_text: String,
+    #[serde(default)]
+    textual: String,
+    #[serde(default)]
+    textual_text: String,
 }
 
 #[derive(Deserialize)]
@@ -152,6 +160,92 @@ fn signs_amino_json_as_gaia_does() {
             differences.push(format!(
                 "{urls:?}: {signed:?}\n   instead of {} {}",
                 case.amino, case.amino_text
+            ));
+        }
+    }
+    report(differences, cases.len());
+}
+
+/// Descriptions of denoms, as in `transactions_test.go`.
+fn describe_denoms(ctx: &mut Context<'_>) {
+    let all: [(_, _, &[_]); 7] = [
+        (
+            "stake",
+            "STAKE",
+            &[("stake", 0), ("mstake", 3), ("STAKE", 6)],
+        ),
+        ("uatom", "uatom", &[("uatom", 0)]),
+        ("aaa", "a a", &[("aaa", 20), ("a a", 1)]),
+        ("bbb", "path/bbb", &[("path/bbb", 0)]),
+        ("ccc", "C", &[("ccc", 0), ("C", 100)]),
+        ("ddd", "D,D", &[("ddd", 0), ("D,D", 1)]),
+        ("eee", "", &[]),
+    ];
+    for (base, display, units) in all {
+        let units = units.iter().map(|(denom, exponent)| DenomUnit {
+            denom: (*denom).to_owned(),
+            exponent: *exponent,
+            aliases: vec![],
+        });
+        let metadata = Metadata {
+            base: base.to_owned(),
+            display: display.to_owned(),
+            denom_units: units.collect(),
+            ..Metadata::default()
+        };
+        x_bank::set_denom_metadata(ctx, &metadata).unwrap();
+    }
+}
+
+/// The screens in `SIGN_MODE_TEXTUAL`, and the gas for looking up the coins
+/// in them.
+#[test]
+fn signs_texts_as_gaia_does() {
+    crate::configure_shared_crates().unwrap();
+    sdk::version::set_app_version(crate::SHARED_MODULE_RULES);
+    let fixtures = include_str!("../testdata/transactions.json");
+    let cases: Vec<Case> = serde_json::from_str(fixtures).unwrap();
+    let mut key = vec![10, 33, 2];
+    key.extend_from_slice(&[7; 32]);
+    let signer = x_ante::signing::SignerData {
+        address: "a".into(),
+        chain_id: "gaia-app".into(),
+        account_number: 1,
+        sequence: 2000,
+        pub_key: celestia_proto::Any {
+            type_url: "/cosmos.crypto.secp256k1.PubKey".to_owned(),
+            value: key,
+        },
+    };
+    let mut stores = MultiStore::new();
+    stores.mount(x_bank::STORE_KEY, Kind::Iavl).unwrap();
+    let ctx = &mut Context::new(&mut stores, Header::default(), ExecMode::Finalize);
+    describe_denoms(ctx);
+    let mode = x_ante::signing::SIGN_MODE_TEXTUAL;
+    let mut differences = vec![];
+    for case in &cases {
+        let Ok(tx) = txdecode::default_tx_decode(&case.tx) else {
+            continue;
+        };
+        if tx.auth_info.fee.is_none() {
+            assert_eq!(case.textual, "");
+            continue;
+        }
+        ctx.gas = GasMeter::infinite();
+        let signed = x_ante::signing::get_sign_bytes_in(ctx, mode, &signer, &tx);
+        let result = match &signed {
+            Ok(Ok(screens)) => hex::encode(&Sha256::digest(screens)[..8]),
+            Ok(Err(_)) => "error".to_owned(),
+            Err(_) => "panic".to_owned(),
+        };
+        let result = format!("{result} {}", ctx.gas.consumed());
+        if result != case.textual {
+            let urls: Vec<_> = tx.gogo_msgs().iter().map(|m| &m.type_url).collect();
+            let signed =
+                signed.map(|of| of.map(|bytes| String::from_utf8_lossy(&bytes).into_owned()));
+            differences.push(format!(
+                "{urls:?}: {result} {signed:?}\n   instead of {} {}",
+                case.textual, case.textual_text
             ));
         }
     }
