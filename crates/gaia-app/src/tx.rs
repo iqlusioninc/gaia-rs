@@ -2,6 +2,7 @@
 
 use celestia_core_proto::abci::{Event, EventAttribute, ExecTxResult, ResponseCheckTx};
 use celestia_proto::Any;
+use celestia_proto::cosmos::auth::v1beta1::Params;
 use celestia_proto::cosmos::base::abci::v1beta1::TxMsgData;
 use celestia_proto::cosmos::tx::v1beta1::{ModeInfo, mode_info};
 use kvstore::GasMeter;
@@ -12,6 +13,8 @@ use sdk::error::sdk as errors;
 use sdk::router::MsgRouter;
 use sdk::tx::Tx;
 use sdk::{Context, ExecMode, Result, SdkError, time};
+use x_ante::pubkey::PubKey;
+use x_ante::txview::SigData;
 use x_ante::{Fail, StoreDeps, basic, setup, sigverify, txview};
 
 use crate::router::Router;
@@ -98,9 +101,9 @@ pub(crate) fn run(
     run_decoded(ctx, contracts, tx, decoded, block_gas)
 }
 
-/// `CheckTx`, on the state for it. `ctx.mode` says if it is the first time.
-pub(crate) fn check(ctx: &mut Context<'_>, contracts: &Contracts, tx: &[u8]) -> ResponseCheckTx {
-    let result = match txdecode::default_tx_decode(tx) {
+/// `runTx` outside of blocks. `ctx.mode` says for what.
+fn run_alone(ctx: &mut Context<'_>, contracts: &Contracts, tx: &[u8]) -> ExecTxResult {
+    match txdecode::default_tx_decode(tx) {
         Ok(decoded) => run_decoded(ctx, contracts, tx, decoded, &mut BlockGas::new(0)),
         Err(error) => {
             let error = if error.is_panic() {
@@ -115,7 +118,26 @@ pub(crate) fn check(ctx: &mut Context<'_>, contracts: &Contracts, tx: &[u8]) -> 
             let used = core::mem::replace(&mut ctx.gas, GasMeter::infinite()).consumed();
             failure(&params.err().unwrap_or(error), 0, used, vec![])
         }
-    };
+    }
+}
+
+/// `Simulate`: what a transaction would do, whoever signed it. Changes nothing.
+pub(crate) fn simulate(ctx: &mut Context<'_>, contracts: &Contracts, tx: &[u8]) -> ExecTxResult {
+    let mode = core::mem::replace(&mut ctx.mode, ExecMode::Simulate);
+    let depth = ctx.multistore().depth();
+    ctx.branch();
+    let mut result = run_alone(ctx, contracts, tx);
+    discard_to(ctx, depth);
+    ctx.mode = mode;
+    for attribute in (result.events.iter_mut()).flat_map(|event| &mut event.attributes) {
+        attribute.index = false;
+    }
+    result
+}
+
+/// `CheckTx`, on the state for it. `ctx.mode` says if it is the first time.
+pub(crate) fn check(ctx: &mut Context<'_>, contracts: &Contracts, tx: &[u8]) -> ResponseCheckTx {
+    let result = run_alone(ctx, contracts, tx);
     let mut events = result.events;
     if result.code != 0 {
         // Go only marks them in blocks.
@@ -164,7 +186,7 @@ fn run_decoded(
             data,
             gas_wanted: wanted.cast_signed(),
             gas_used: used.cast_signed(),
-            events: if ctx.mode == ExecMode::Finalize {
+            events: if runs_messages(ctx.mode) {
                 [ante_events, events].concat()
             } else {
                 events
@@ -173,6 +195,11 @@ fn run_decoded(
         },
         Err(error) => failure(&error, wanted, used, ante_events),
     }
+}
+
+/// The mempool only runs the ante handler.
+fn runs_messages(mode: ExecMode) -> bool {
+    matches!(mode, ExecMode::Finalize | ExecMode::Simulate)
 }
 
 fn failure(error: &SdkError, wanted: u64, used: u64, events: Vec<Event>) -> ExecTxResult {
@@ -213,9 +240,8 @@ fn run_phases(
 
     let depth = ctx.multistore().depth();
     let branch = ctx.branch();
-    let in_block = ctx.mode == ExecMode::Finalize;
-    let (messages, returned) = if in_block {
-        let router = Router::new(contracts, Some(index), block_gas.consumed);
+    let (messages, returned) = if runs_messages(ctx.mode) {
+        let router = Router::new(contracts, index, block_gas.consumed);
         catch(ctx, |ctx| run_messages(ctx, router, tx.gogo_msgs()))
     } else {
         // Whether the messages succeed is not checked.
@@ -246,7 +272,7 @@ fn run_phases(
             "out of gas in location: block gas meter",
         ))
     };
-    if result.is_ok() && in_block {
+    if result.is_ok() && ctx.mode == ExecMode::Finalize {
         ctx.write(branch);
     } else {
         discard_to(ctx, depth);
@@ -344,13 +370,13 @@ fn prepare(
 }
 
 /// Runs the ante handler on a branch, and returns the gas limit and the
-/// transaction's index. After an error, `ctx.gas` is the meter that Go reports.
+/// transaction's index, which a simulation does not have. After an error, `ctx.gas` is the meter that Go reports.
 fn run_ante(
     ctx: &mut Context<'_>,
     contracts: &Contracts,
     tx: &Tx,
     events: &mut Vec<Event>,
-) -> core::result::Result<(u64, u32), (SdkError, u64)> {
+) -> core::result::Result<(u64, Option<u32>), (SdkError, u64)> {
     let outer_gas = ctx.gas.clone();
     let depth = ctx.multistore().depth();
     let branch = ctx.branch();
@@ -390,12 +416,17 @@ fn run_ante(
     }
 }
 
-/// `NewAnteHandler`, in order. A decorator that only acts on simulations is not
-/// here. Returns the transaction's index.
-fn ante(ctx: &mut Context<'_>, contracts: &Contracts, tx: &Tx) -> x_ante::R<u32> {
+/// `NewAnteHandler`, in order. Returns the transaction's index.
+fn ante(ctx: &mut Context<'_>, contracts: &Contracts, tx: &Tx) -> x_ante::R<Option<u32>> {
     let deps = &StoreDeps::new(None);
-    setup::set_up_context(ctx, tx, false)?;
-    let index = count_tx(ctx)?;
+    let simulate = ctx.mode == ExecMode::Simulate;
+    setup::set_up_context(ctx, tx, simulate)?;
+    let index = if simulate {
+        limit_simulation(ctx);
+        None
+    } else {
+        Some(count_tx(ctx)?)
+    };
     basic::extension_options(tx)?;
     basic::validate_basic(ctx, tx)?;
     basic::timeout_height(ctx, tx)?;
@@ -404,20 +435,19 @@ fn ante(ctx: &mut Context<'_>, contracts: &Contracts, tx: &Tx) -> x_ante::R<u32>
     new_fields.check_timeout(ctx)?;
     basic::validate_memo(ctx, tx)?;
     let params = x_auth::get_params(ctx)?;
-    let size_gas = params
-        .tx_size_cost_per_byte
-        .wrapping_mul(ctx.tx_bytes.len() as u64);
-    ctx.gas
-        .consume(size_gas, "txSize")
-        .map_err(|_| errors::out_of_gas("txSize"))?;
-    gov::check_votes(ctx, tx.gogo_msgs())?;
-    set_pub_key(ctx, tx, false, deps)?;
+    pay_for_size(ctx, &params, ctx.tx_bytes.len() as u64)?;
+    if simulate {
+        pay_for_missing_signatures(ctx, tx, &params)?;
+    } else {
+        gov::check_votes(ctx, tx.gogo_msgs())?;
+    }
+    set_pub_key(ctx, tx, simulate, deps)?;
     sigverify::validate_sig_count(ctx, tx)?;
-    sigverify::sig_gas_consume(ctx, tx, false)?;
+    sigverify::sig_gas_consume(ctx, tx, simulate)?;
     new_fields.check_order()?;
-    sigverify::sig_verification(ctx, tx, false, deps)?;
+    sigverify::sig_verification(ctx, tx, simulate, deps)?;
     sigverify::increment_sequence(ctx, tx)?;
-    let router = Router::new(contracts, Some(index), 0);
+    let router = Router::new(contracts, index, 0);
     ibc::check_redundant(ctx, &router, tx.gogo_msgs())?;
     feemarket::escrow_fee(ctx, tx)?;
     Ok(index)
@@ -455,6 +485,61 @@ fn check_signature_count(tx: &Tx) -> Result<()> {
         return Err(errors::tx_decode(log));
     }
     Ok(())
+}
+
+/// wasmd's `LimitSimulationGasDecorator`: at most the gas of a block.
+fn limit_simulation(ctx: &mut Context<'_>) {
+    let block = ctx.consensus_params.block.as_ref();
+    let max_gas = block.map_or(0, |block| block.max_gas);
+    if let Ok(limit @ 1..) = u64::try_from(max_gas) {
+        ctx.gas = GasMeter::new(limit);
+    }
+}
+
+fn pay_for_size(ctx: &mut Context<'_>, params: &Params, bytes: u64) -> Result<()> {
+    let gas = params.tx_size_cost_per_byte.wrapping_mul(bytes);
+    ctx.gas
+        .consume(gas, "txSize")
+        .map_err(|_| errors::out_of_gas("txSize"))
+}
+
+/// The part of `ConsumeTxSizeGasDecorator` for simulations: wallets leave out
+/// signatures that they do not have yet.
+fn pay_for_missing_signatures(ctx: &mut Context<'_>, tx: &Tx, params: &Params) -> x_ante::R<()> {
+    check_signature_count(tx)?;
+    let signatures = txview::signatures_v2(tx)?;
+    for (i, signer) in txview::signers(tx)?.iter().enumerate() {
+        let given = signatures.get(i);
+        if given.is_some_and(|given| !is_incomplete(given.data.as_ref())) {
+            continue;
+        }
+        let account = x_auth::get_account(ctx, signer)?;
+        let key = match account.as_ref().and_then(|account| account.pub_key()) {
+            Some(key) => PubKey::from_any(key)?,
+            None => PubKey::sim(),
+        };
+        // `StdSignature` in amino: the key and 64 bytes, each with a tag and
+        // its length.
+        let encoded = key.amino_bytes()?.len();
+        let key_size = 1 + prost::length_delimiter_len(encoded) + encoded;
+        let mut size = (key_size + 2 + 64 + 6) as u64;
+        if matches!(key, PubKey::Multisig { .. }) {
+            size = size.wrapping_mul(params.tx_sig_limit);
+        }
+        pay_for_size(ctx, params, size)?;
+    }
+    Ok(())
+}
+
+/// `isIncompleteSignature`.
+fn is_incomplete(signature: Option<&SigData>) -> bool {
+    match signature {
+        None => true,
+        Some(SigData::Single { signature, .. }) => signature.is_empty(),
+        Some(SigData::Multi { signatures, .. }) => {
+            signatures.is_empty() || signatures.iter().any(|one| is_incomplete(one.as_ref()))
+        }
+    }
 }
 
 /// The part of `TxTimeoutHeightDecorator` for the mempool: the next block is too

@@ -6,7 +6,7 @@ use sdk::coins::{Coin, Coins, is_valid_denom, math_err};
 use sdk::error::sdk as errors;
 use sdk::event::event;
 use sdk::tx::Tx;
-use sdk::{Context, Result, SdkError};
+use sdk::{Context, ExecMode, Result, SdkError};
 use x_ante::{Fail, txview};
 
 use crate::mint::load;
@@ -296,14 +296,20 @@ fn consumed_fee(
     Ok(Some(consumed))
 }
 
-/// The one coin that a transaction must pay with, and its gas limit.
+/// The one coin that a transaction must pay with, and its gas limit. In a
+/// simulation, it is zero of the coin.
 fn fee(ctx: &mut Context<'_>, tx: &Tx, params: &Params) -> Result<(Coin, u64)> {
     let fee = tx.auth_info.fee.clone().unwrap_or_default();
-    if fee.gas_limit == 0 {
+    let simulate = ctx.mode == ExecMode::Simulate;
+    if fee.gas_limit == 0 && !simulate {
         return Err(SdkError::new("sdk", 41, "must provide positive gas"));
     }
-    if let [_] = fee.amount.as_slice() {
+    if fee.amount.len() == 1 || (simulate && fee.amount.is_empty()) {
         check_coin(&params.fee_denom, false)?;
+    }
+    if simulate && fee.amount.len() <= 1 {
+        let nothing = Coin::with_amount(params.fee_denom.clone(), Int::zero());
+        return Ok((nothing, fee.gas_limit));
     }
     match fee.amount.as_slice() {
         [] => Err(SdkError::new(
@@ -379,7 +385,9 @@ pub(crate) fn escrow_fee(ctx: &mut Context<'_>, tx: &Tx) -> Result<()> {
     load::<Params>(ctx, STORE, PARAMS_KEY)?;
     let (fee, gas_limit) = fee(ctx, tx, &params)?;
     let price = min_gas_price(ctx)?;
-    consumed_fee(ctx, &price, &fee, gas_limit).map_err(|e| e.wrap("error checking fee"))?;
+    if ctx.mode != ExecMode::Simulate {
+        consumed_fee(ctx, &price, &fee, gas_limit).map_err(|e| e.wrap("error checking fee"))?;
+    }
 
     payer(ctx, tx, &coins(&fee))
         .and_then(|payer| {
@@ -393,27 +401,51 @@ pub(crate) fn escrow_fee(ctx: &mut Context<'_>, tx: &Tx) -> Result<()> {
 /// `DeductFeeDecorator` with Gaia's `minTxFeesChecker`.
 fn deduct_fee(ctx: &mut Context<'_>, tx: &Tx) -> Result<()> {
     let fee = tx.auth_info.fee.clone().unwrap_or_default();
-    if fee.gas_limit == 0 {
+    let given = (fee.amount.iter())
+        .map(Coin::from_proto)
+        .collect::<Result<Vec<_>>>()?;
+    if ctx.mode != ExecMode::Simulate {
+        check_fee(ctx, &given, fee.gas_limit)?;
+    }
+
+    let paid = Coins(given);
+    let payer = payer(ctx, tx, &paid)?;
+    if paid.iter().any(|coin| !coin.is_zero()) {
+        x_bank::send_from_account_to_module(ctx, &payer, "fee_collector", &paid).map_err(|e| {
+            if e.is_panic() || (e.codespace == "sdk" && e.code == 11) {
+                return e;
+            }
+            errors::insufficient_funds(e.log)
+        })?;
+    }
+    ctx.events.emit(event(
+        "tx",
+        [
+            ("fee", paid.to_string()),
+            ("fee_payer", x_auth::bech32(&payer)?),
+        ],
+    ));
+    Ok(())
+}
+
+/// Whether `given` is enough for the gas limit.
+fn check_fee(ctx: &mut Context<'_>, given: &[Coin], gas_limit: u64) -> Result<()> {
+    if gas_limit == 0 {
         return Err(SdkError::new("sdk", 41, "must provide positive gas"));
     }
     let params: Params = load(ctx, STORE, PARAMS_KEY)?;
     let required = dec(&params.min_base_gas_price)
         .map_err(math_err)?
-        .checked_mul_int(&Int::from_u64(fee.gas_limit))
+        .checked_mul_int(&Int::from_u64(gas_limit))
         .and_then(|cost| cost.ceil())
         .and_then(|cost| cost.round_int())
         .map_err(overflow)?;
     check_coin(&params.fee_denom, required.is_negative())?;
     let required = coins(&Coin::with_amount(params.fee_denom, required));
-    let given = fee
-        .amount
-        .iter()
-        .map(Coin::from_proto)
-        .collect::<Result<Vec<_>>>()?;
-    let [paid] = given.as_slice() else {
+    let [paid] = given else {
         return Err(sdk::error::internal(format!(
             "expected exactly one fee coin; got {}, required: {required}",
-            Coins(given)
+            Coins(given.to_vec())
         )));
     };
     // `IsAnyGTE`, for which nothing is enough if nothing is required.
@@ -423,22 +455,6 @@ fn deduct_fee(ctx: &mut Context<'_>, tx: &Tx) -> Result<()> {
             "not enough fees provided; got {paid}, required: {required}"
         )));
     }
-
-    let paid = Coins(given);
-    let payer = payer(ctx, tx, &paid)?;
-    x_bank::send_from_account_to_module(ctx, &payer, "fee_collector", &paid).map_err(|e| {
-        if e.is_panic() || (e.codespace == "sdk" && e.code == 11) {
-            return e;
-        }
-        errors::insufficient_funds(e.log)
-    })?;
-    ctx.events.emit(event(
-        "tx",
-        [
-            ("fee", paid.to_string()),
-            ("fee_payer", x_auth::bech32(&payer)?),
-        ],
-    ));
     Ok(())
 }
 
@@ -460,8 +476,14 @@ pub(crate) fn pay_fee(ctx: &mut Context<'_>, tx: &Tx) -> Result<()> {
     let gas = ctx.gas.consumed();
     let (fee, gas_limit) = fee(ctx, tx, &params)?;
     let price = min_gas_price(ctx)?;
+    let simulate = ctx.mode == ExecMode::Simulate;
+    let consumed = if simulate {
+        Some(Int::zero())
+    } else {
+        consumed_fee(ctx, &price, &fee, gas_limit)?
+    };
     // With a price of zero, the whole fee is paid and there is no tip.
-    let (paid, tip) = match consumed_fee(ctx, &price, &fee, gas_limit)? {
+    let (paid, tip) = match consumed {
         Some(paid) => {
             let tip = fee.amount.checked_sub(&paid).map_err(overflow)?;
             if tip.is_negative() {
@@ -508,7 +530,14 @@ pub(crate) fn pay_fee(ctx: &mut Context<'_>, tx: &Tx) -> Result<()> {
         ))
         .wrap("unable to update fee market state"));
     }
-    save(ctx, &state)
+    save(ctx, &state)?;
+    if simulate {
+        // In place of what sending the fee would cost.
+        ctx.gas
+            .consume(12_490, "simulation send gas consumption")
+            .map_err(|_| errors::out_of_gas("simulation send gas consumption"))?;
+    }
+    Ok(())
 }
 
 /// `UpdateFeeMarket`.

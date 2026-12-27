@@ -25,7 +25,7 @@ use cosmwasm_vm::{
 };
 use kvstore::unwind::{self, Unwind};
 use sdk::context::Iter;
-use sdk::{Context, Result};
+use sdk::{Context, ExecMode, Result};
 use wasmer::{Engine, Module, Store};
 
 use super::{GAS_MULTIPLIER, STORE, consume_vm_gas, light_client, query, settle_out_of_gas};
@@ -139,11 +139,12 @@ impl Contracts {
     /// about the code.
     ///
     /// A block that is not committed may leave a file. It does no harm, as its
-    /// name says what is in it.
+    /// name says what is in it. A simulation leaves none.
     pub(super) fn store(
         &self,
         kind: &str,
         code: &[u8],
+        mode: ExecMode,
     ) -> Result<core::result::Result<Checksum, String>> {
         let capabilities = CAPABILITIES.map(String::from).into();
         let module = check_wasm(code, &capabilities, &WasmLimits::default(), Logger::Off)
@@ -153,6 +154,9 @@ impl Contracts {
             Err(error) => return Ok(Err(describe(error))),
         };
         let checksum = Checksum::generate(code);
+        if mode == ExecMode::Simulate {
+            return Ok(Ok(checksum));
+        }
         self.save(kind, checksum, code)
             .map_err(|e| unsupported(&format!("saving code failed ({e})")))?;
         self.keep(checksum, module);

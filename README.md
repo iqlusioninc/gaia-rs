@@ -24,7 +24,7 @@ join the P2P network by itself, or validate. Do not use it to secure funds.
   the first block that needs something not implemented.
 - **`serve`** executes the blocks of a CometBFT v0.38 node, which gets them from
   the P2P network, after a restored state. It checks the transactions that
-  the node takes, and answers queries of the state, other than simulations. An
+  the node takes, and answers queries of the state. An
   empty node can get its state from others (state sync). It selects the
   transactions of blocks to propose as Gaia does. Do not validate with it: that
   is not tested.

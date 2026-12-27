@@ -8,12 +8,13 @@ use std::time::Instant;
 use abci_server::Application;
 use anyhow::{Context as _, Result, anyhow, ensure};
 use celestia_core_proto::abci::{
-    CheckTxType, RequestApplySnapshotChunk, RequestFinalizeBlock, RequestOfferSnapshot,
-    RequestQuery, ResponseApplySnapshotChunk, ResponseCommit, ResponseEcho, ResponseException,
-    ResponseFinalizeBlock, ResponseInfo, ResponseListSnapshots, ResponseLoadSnapshotChunk,
-    ResponseOfferSnapshot, ResponsePrepareProposal, ResponseProcessProposal, ResponseQuery,
-    Snapshot, request::Value as Request, response::Value as Response,
-    response_apply_snapshot_chunk, response_offer_snapshot, response_process_proposal,
+    CheckTxType, RequestApplySnapshotChunk, RequestCheckTx, RequestFinalizeBlock,
+    RequestOfferSnapshot, RequestQuery, ResponseApplySnapshotChunk, ResponseCheckTx,
+    ResponseCommit, ResponseEcho, ResponseException, ResponseFinalizeBlock, ResponseInfo,
+    ResponseListSnapshots, ResponseLoadSnapshotChunk, ResponseOfferSnapshot,
+    ResponsePrepareProposal, ResponseProcessProposal, ResponseQuery, Snapshot,
+    request::Value as Request, response::Value as Response, response_apply_snapshot_chunk,
+    response_offer_snapshot, response_process_proposal,
 };
 use gaia_app::{App, Queries};
 use gaia_state::{Added, Description, Incoming, Refusal};
@@ -74,6 +75,15 @@ impl Node {
     }
 
     /// Only holds the state while it looks for what the query needs.
+    fn check(&self, check: &RequestCheckTx) -> Result<ResponseCheckTx> {
+        let kind = CheckTxType::try_from(check.r#type)
+            .map_err(|_| anyhow!("unknown RequestCheckTx type: {}", check.r#type))?;
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let checks = state.app(&self.dir)?.checks()?;
+        drop(state);
+        Ok(checks.check_tx(&check.tx, kind == CheckTxType::Recheck)?)
+    }
+
     fn query(&self, request: RequestQuery) -> Result<ResponseQuery> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let query = state.app(&self.dir)?.prepare_query(&self.chain_id, request);
@@ -217,6 +227,9 @@ impl Node {
         if let Request::Query(request) = request {
             return self.query(request).map(Response::Query);
         }
+        if let Request::CheckTx(check) = request {
+            return self.check(&check).map(Response::CheckTx);
+        }
         let request = match self.sync(request)? {
             Ok(response) => return Ok(response),
             Err(request) => request,
@@ -256,12 +269,6 @@ impl Node {
             Request::ProcessProposal(_) => Response::ProcessProposal(ResponseProcessProposal {
                 status: response_process_proposal::ProposalStatus::Accept.into(),
             }),
-            Request::CheckTx(check) => {
-                let kind = CheckTxType::try_from(check.r#type)
-                    .map_err(|_| anyhow!("unknown RequestCheckTx type: {}", check.r#type))?;
-                let again = kind == CheckTxType::Recheck;
-                Response::CheckTx(state.app(&self.dir)?.check_tx(&check.tx, again)?)
-            }
             Request::InitChain(_) => exception("gaia-rs starts from a restored state, not genesis"),
             Request::PrepareProposal(proposal) => {
                 let app = state.app(&self.dir)?;
