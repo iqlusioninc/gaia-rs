@@ -30,8 +30,7 @@ use crate::router::Router;
 use crate::unsupported;
 use crate::wasm::settle_out_of_gas;
 
-pub(crate) const PORT: &str = "transfer";
-pub(crate) const VERSION: &str = "ics20-1";
+pub(crate) use x_transfer::{PORT_ID as PORT, VERSION};
 const DENOM_KEY: u8 = 3;
 /// `DenomMetadataPrefix` of x/bank.
 const BANK_METADATA_KEY: u8 = 1;
@@ -63,24 +62,30 @@ struct Hop {
 impl Denom {
     /// `ExtractDenomFromPath`.
     pub(crate) fn parse(path: &str) -> Result<Self> {
-        let parts: Vec<&str> = path.split('/').collect();
+        let mut base = path;
         let mut trace = vec![];
-        let mut rest = parts.as_slice();
-        while let [port, channel, after @ ..] = rest
-            && parts.len() > 2
-        {
+        // Consume only recognized hops. A factory denomination can have
+        // many slashes of its own and the suffix must be preserved verbatim.
+        while let Some((port, rest)) = base.split_once('/') {
+            let (channel, after) = match rest.split_once('/') {
+                Some(pair) => pair,
+                // ibc-go checks the component count of the original path.
+                // A final hop after an earlier one can leave a blank base.
+                None if !trace.is_empty() => (rest, ""),
+                None => break,
+            };
             // IBC v2 has client IDs in place of channel IDs.
             if !x_ibc::channel::is_valid_channel_id(channel) && !is_client_id(channel) {
                 break;
             }
             trace.push(Hop {
-                port_id: (*port).to_owned(),
-                channel_id: (*channel).to_owned(),
+                port_id: port.to_owned(),
+                channel_id: channel.to_owned(),
             });
-            rest = after;
+            base = after;
         }
         Ok(Self {
-            base: rest.join("/"),
+            base: base.to_owned(),
             trace,
         })
     }
@@ -498,6 +503,53 @@ mod tests {
             denom.json(),
             r#"{"base":"ulava","trace":[{"port_id":"transfer","channel_id":"channel-969"}]}"#
         );
+    }
+
+    #[test]
+    fn receives_the_return_packet_committed_by_osmosis() {
+        // osmosis-1 height 79255111, transfer/channel-0. Check the v8
+        // sender's bytes with the v10 receiver before removing its hop.
+        let packet = Packet {
+            sequence: 4_667_860,
+            source_channel: "channel-0".into(),
+            destination_channel: "channel-141".into(),
+            data: concat!(
+                r#"{"denom":"transfer/channel-0/uatom","amount":"4299408","#,
+                r#""sender":"osmo1m8wg4vxkefhs374qxmmqpyusgz289wmulex5qdwpfx7jnrxzer5s9cv83q","#,
+                r#""receiver":"cosmos1m50uqddrhnkjv2gna5h6yxwhns8churry0udkf"}"#,
+            )
+            .as_bytes()
+            .to_vec(),
+            timeout_height: Some(Default::default()),
+            timeout_timestamp: 1_798_466_495_198_840_600,
+            ..packet()
+        };
+        assert_eq!(
+            hex::encode(x_ibc::channel::commit_packet(&packet)),
+            "a818af6a4f667e9243f1f7d838a5fdd4ea497b4a57287bcd9a4ecc580161bff0"
+        );
+        let data = packet_data(&packet).unwrap();
+        assert_eq!(validate(&data).unwrap(), Int::from_u64(4_299_408));
+        let outgoing = Denom::parse(&data.denom).unwrap();
+        assert_eq!(
+            outgoing.local_name(),
+            "ibc/27394FB092D2ECCD56123C74F36E4C1F926001CEADA9CA97EA622B25F41E5EB2"
+        );
+        let (denom, returns) = Denom::received(&packet, &data.denom).unwrap();
+        assert!(returns);
+        assert_eq!(denom.local_name(), "uatom");
+    }
+
+    #[test]
+    fn preserves_unparsed_suffixes_and_checks_empty_bases() {
+        let short = Denom::parse("transfer/channel-1").unwrap();
+        assert!(short.trace.is_empty());
+        assert_eq!(short.base, "transfer/channel-1");
+        let empty = Denom::parse("transfer/channel-1/transfer/channel-2").unwrap();
+        assert_eq!(empty.trace.len(), 2);
+        assert!(empty.validate().is_err());
+        let token = Denom::parse("transfer/channel-1/factory/a///b/").unwrap();
+        assert_eq!(token.base, "factory/a///b/");
     }
 
     #[test]
