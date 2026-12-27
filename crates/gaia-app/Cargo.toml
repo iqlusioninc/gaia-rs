@@ -1,0 +1,63 @@
+[package]
+name = "gaia-app"
+description = "The Cosmos Hub state machine (Gaia v29)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+base64.workspace = true
+blst.workspace = true
+celestia-core-proto.workspace = true
+celestia-proto.workspace = true
+cosmwasm-std.workspace = true
+cosmwasm-vm.workspace = true
+flate2.workspace = true
+gaia-state.workspace = true
+grpc-query.workspace = true
+hex.workspace = true
+kvstore.workspace = true
+gojson.workspace = true
+gostr.workspace = true
+math.workspace = true
+multistore.workspace = true
+prost.workspace = true
+prost-types.workspace = true
+regex.workspace = true
+protobuf-wkt.workspace = true
+sdk.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+stacker.workspace = true
+txdecode.workspace = true
+wasmer.workspace = true
+x-ante.workspace = true
+x-auth.workspace = true
+x-authz.workspace = true
+x-bank.workspace = true
+x-consensus.workspace = true
+x-distribution.workspace = true
+x-evidence.workspace = true
+x-feegrant.workspace = true
+x-gov.workspace = true
+x-ibc.workspace = true
+x-icahost.workspace = true
+x-packetforward.workspace = true
+x-slashing.workspace = true
+x-staking.workspace = true
+x-transfer.workspace = true
+x-upgrade.workspace = true
+
+[build-dependencies]
+protox.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+wat.workspace = true

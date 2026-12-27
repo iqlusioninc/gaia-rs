@@ -1,0 +1,714 @@
+//! Runs contracts in cosmwasm-vm, the VM inside wasmvm.
+//!
+//! A VM instance owns its storage and querier, so they cannot borrow the
+//! block's context. The instance runs on a thread of its own instead, and
+//! sends what it needs done to the caller's thread, which has the context and
+//! waits for the result.
+//!
+//! wasmd's contracts and the light clients of 08-wasm both run here. They
+//! differ in where their storage is and in what they can ask for.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::fmt;
+use std::fs::File;
+use std::io::{self, Write};
+use std::path::PathBuf;
+use std::sync::mpsc::{Sender, channel};
+use std::thread;
+
+use cosmwasm_std::{Binary, Checksum, ContractResult, Order, Record, SystemResult};
+use cosmwasm_vm::internals::{Logger, check_wasm, compile_module, instance_from_module};
+use cosmwasm_vm::{
+    Backend, BackendApi, BackendError, BackendResult, GasInfo, Instance, Querier, Size, Storage,
+    VmError, VmResult, WasmLimits,
+};
+use kvstore::unwind::{self, Unwind};
+use sdk::context::Iter;
+use sdk::{Context, Result};
+use wasmer::{Engine, Module, Store};
+
+use super::{GAS_MULTIPLIER, STORE, consume_vm_gas, light_client, query, settle_out_of_gas};
+use crate::go_json::{self, Fail};
+use crate::router::Router;
+use crate::unsupported;
+
+/// wasmd's `contractMemoryLimit`.
+const MEMORY_LIMIT: Size = Size::mebi(32);
+/// Compiled contracts to keep, to bound the memory they take.
+const MAX_MODULES: usize = 100;
+/// wasmvm's `frameLenLimit`.
+const MAX_ITERATORS: usize = 32_768;
+
+const HUMANIZE_COST: u64 = 5 * GAS_MULTIPLIER;
+const CANONICALIZE_COST: u64 = 4 * GAS_MULTIPLIER;
+const VALIDATE_COST: u64 = HUMANIZE_COST + CANONICALIZE_COST;
+
+/// wasmd's `BuiltInCapabilities`: what new code may require.
+const CAPABILITIES: [&str; 10] = [
+    "iterator",
+    "staking",
+    "stargate",
+    "cosmwasm_1_1",
+    "cosmwasm_1_2",
+    "cosmwasm_1_3",
+    "cosmwasm_1_4",
+    "cosmwasm_2_0",
+    "cosmwasm_2_1",
+    "cosmwasm_2_2",
+];
+/// `REQUIRED_IBC_EXPORTS`.
+const IBC_ENTRY_POINTS: [&str; 6] = [
+    "ibc_channel_open",
+    "ibc_channel_connect",
+    "ibc_channel_close",
+    "ibc_packet_receive",
+    "ibc_packet_ack",
+    "ibc_packet_timeout",
+];
+
+/// What wasmvm's `AnalyzeCode` reports, as far as needed.
+pub(super) struct Analysis {
+    pub(super) has_ibc_entry_points: bool,
+    pub(super) migrate_version: Option<u64>,
+}
+
+/// The contracts' code, compiled when first used.
+pub(crate) struct Contracts {
+    dir: PathBuf,
+    modules: RefCell<HashMap<Checksum, (Module, Engine)>>,
+}
+
+impl fmt::Debug for Contracts {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Contracts")
+            .field("dir", &self.dir)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Contracts {
+    /// `dir` is that of the state. For each kind of contract it has a
+    /// directory with a file for each code, named by its SHA-256.
+    pub(crate) fn new(dir: PathBuf) -> Self {
+        Self {
+            dir,
+            modules: RefCell::default(),
+        }
+    }
+
+    fn module(&self, kind: &str, code_hash: &[u8]) -> Result<(Module, Engine)> {
+        let failed = |e: String| unsupported(&format!("contract {}: {e}", hex::encode(code_hash)));
+        let checksum = Checksum::try_from(code_hash).map_err(|e| failed(e.to_string()))?;
+        if let Some(module) = self.modules.borrow().get(&checksum) {
+            return Ok(module.clone());
+        }
+        let code = self.code(kind, checksum).map_err(failed)?;
+        let module =
+            compile_module(&code, Some(MEMORY_LIMIT)).map_err(|e| failed(e.to_string()))?;
+        self.keep(checksum, module.clone());
+        Ok(module)
+    }
+
+    fn code(&self, kind: &str, checksum: Checksum) -> core::result::Result<Vec<u8>, String> {
+        let path = self.dir.join(kind).join(checksum.to_hex());
+        let code = std::fs::read(path).map_err(|e| e.to_string())?;
+        if Checksum::generate(&code) == checksum {
+            Ok(code)
+        } else {
+            Err("its file has other code".into())
+        }
+    }
+
+    /// `GetByteCode` of one of wasmd's contracts.
+    pub(super) fn byte_code(&self, code_hash: &[u8]) -> sdk::Result<Vec<u8>> {
+        let checksum = Checksum::try_from(code_hash).map_err(|e| e.to_string());
+        let code = checksum.and_then(|checksum| self.code("wasm", checksum));
+        code.map_err(|e| unsupported(&format!("the code {}: {e}", hex::encode(code_hash))))
+    }
+
+    fn keep(&self, checksum: Checksum, module: (Module, Engine)) {
+        let mut modules = self.modules.borrow_mut();
+        if modules.len() >= MAX_MODULES {
+            modules.clear();
+        }
+        modules.insert(checksum, module);
+    }
+
+    /// wasmvm's `StoreCode`: checks and saves code of this kind. The inner error is
+    /// about the code.
+    ///
+    /// A block that is not committed may leave a file. It does no harm, as its
+    /// name says what is in it.
+    pub(super) fn store(
+        &self,
+        kind: &str,
+        code: &[u8],
+    ) -> Result<core::result::Result<Checksum, String>> {
+        let capabilities = CAPABILITIES.map(String::from).into();
+        let module = check_wasm(code, &capabilities, &WasmLimits::default(), Logger::Off)
+            .and_then(|()| compile_module(code, Some(MEMORY_LIMIT)));
+        let module = match module {
+            Ok(module) => module,
+            Err(error) => return Ok(Err(describe(error))),
+        };
+        let checksum = Checksum::generate(code);
+        self.save(kind, checksum, code)
+            .map_err(|e| unsupported(&format!("saving code failed ({e})")))?;
+        self.keep(checksum, module);
+        Ok(Ok(checksum))
+    }
+
+    fn save(&self, kind: &str, checksum: Checksum, code: &[u8]) -> io::Result<()> {
+        let dir = self.dir.join(kind);
+        std::fs::create_dir_all(&dir)?;
+        let path = dir.join(checksum.to_hex());
+        let unfinished = path.with_extension("tmp");
+        let mut file = File::create(&unfinished)?;
+        file.write_all(code)?;
+        // The state that needs the file must not outlive it.
+        file.sync_all()?;
+        std::fs::rename(unfinished, path)?;
+        File::open(dir)?.sync_all()
+    }
+
+    /// Analyzes one of wasmd's contracts.
+    pub(super) fn analyze(&self, code_hash: &[u8]) -> Result<Analysis> {
+        let (module, _) = self.module("wasm", code_hash)?;
+        let functions: Vec<_> = module.exports().functions().collect();
+        let has = |name: &&str| functions.iter().any(|f| f.name() == *name);
+        let migrate_version = module
+            .custom_sections("cw_migrate_version")
+            .last()
+            .map(|version| std::str::from_utf8(&version).ok()?.parse().ok())
+            .map(|version| version.ok_or_else(|| unsupported("an invalid migrate version")))
+            .transpose()?;
+        Ok(Analysis {
+            has_ibc_entry_points: IBC_ENTRY_POINTS.iter().all(has),
+            migrate_version,
+        })
+    }
+}
+
+/// A failure of the VM as wasmvm reports it.
+fn describe(error: VmError) -> String {
+    match error {
+        VmError::GasDepletion { .. } => "Out of gas".to_owned(),
+        error => format!("Error calling the VM: {error}"),
+    }
+}
+
+pub(super) type ContractInstance = Instance<Api, Bridge, Bridge>;
+
+/// What a contract returned, and its own gas (in the VM's unit).
+struct Outcome {
+    /// Or wasmvm's error.
+    result: core::result::Result<Vec<u8>, String>,
+    gas_used: u64,
+}
+
+/// The module that a contract belongs to.
+#[derive(Clone, Copy)]
+pub(super) enum Owner<'a> {
+    /// And the address of the contract.
+    Wasmd(Router<'a>, &'a [u8]),
+    LightClient(&'a Contracts),
+}
+
+/// The contract that is running, and all that it can reach.
+pub(super) struct Host<'a, 'c> {
+    ctx: &'a mut Context<'c>,
+    owner: Owner<'a>,
+    /// Where its storage is.
+    store: &'static str,
+    keys: Keys,
+    iterators: Vec<Cursor>,
+}
+
+/// Where the keys of a contract are in the store of its module.
+pub(super) enum Keys {
+    /// They all have this prefix.
+    Prefixed(Vec<u8>),
+    /// `ClientRecoveryStore`: the prefix of a light client, which the contract
+    /// has as `subject/`, and that of the one it can read, as `substitute/`.
+    /// The contract has no other keys.
+    Recovery {
+        subject: Vec<u8>,
+        substitute: Vec<u8>,
+    },
+}
+
+/// The first key of a scan, and the one after the last.
+type Bounds<'k> = (&'k [u8], Option<&'k [u8]>);
+
+impl Keys {
+    fn prefix_of(id: &str) -> Vec<u8> {
+        x_ibc::host::client_store_prefix(id).as_bytes().to_vec()
+    }
+
+    pub(super) fn of_client(id: &str) -> Self {
+        Self::Prefixed(Self::prefix_of(id))
+    }
+
+    pub(super) fn for_recovery(subject: &str, substitute: &str) -> Self {
+        Self::Recovery {
+            subject: Self::prefix_of(subject),
+            substitute: Self::prefix_of(substitute),
+        }
+    }
+
+    /// The prefix in the module's store for a key, and the rest of the key.
+    /// `None` if the contract cannot have the key.
+    fn split<'k>(&self, key: &'k [u8]) -> Option<(&[u8], &'k [u8])> {
+        match self {
+            Self::Prefixed(prefix) => Some((prefix, key)),
+            Self::Recovery {
+                subject,
+                substitute,
+            } => [(SUBJECT, subject), (SUBSTITUTE, substitute)]
+                .into_iter()
+                .find_map(|(name, prefix)| Some((prefix.as_slice(), key.strip_prefix(name)?))),
+        }
+    }
+
+    /// The key in the module's store, if the contract can have it.
+    fn to_read(&self, key: &[u8]) -> Option<Vec<u8>> {
+        self.split(key).map(|(prefix, key)| [prefix, key].concat())
+    }
+
+    /// Whether nothing is left of a key to write without the prefix.
+    fn is_whole_prefix(&self, key: &[u8]) -> bool {
+        match self {
+            Self::Prefixed(_) => key.is_empty(),
+            Self::Recovery { .. } => key == SUBJECT,
+        }
+    }
+
+    /// The same for a key to change.
+    fn to_write(&self, key: &[u8]) -> Option<Vec<u8>> {
+        let is_allowed = matches!(self, Self::Prefixed(_)) || key.starts_with(SUBJECT);
+        is_allowed.then(|| self.to_read(key)).flatten()
+    }
+
+    /// The prefix and the bounds, without it, of a scan. `None` if Go gives an
+    /// iterator that is closed.
+    fn bounds<'k>(
+        &self,
+        start: Option<&'k [u8]>,
+        end: Option<&'k [u8]>,
+    ) -> Option<(&[u8], Bounds<'k>)> {
+        if let Self::Prefixed(prefix) = self {
+            return Some((prefix, (start.unwrap_or_default(), end)));
+        }
+        let (prefix, start) = self.split(start?)?;
+        let (other, end) = self.split(end?)?;
+        (prefix == other).then_some((prefix, (start, Some(end))))
+    }
+}
+
+const SUBJECT: &[u8] = b"subject/";
+const SUBSTITUTE: &[u8] = b"substitute/";
+
+/// An iterator that has moved to its next entry already, as Go's have.
+struct Cursor {
+    entries: Iter,
+    /// The length of the prefix that its keys have in the store.
+    prefix: usize,
+    next: Option<Record>,
+}
+
+impl<'a, 'c> Host<'a, 'c> {
+    /// `keys` says where its storage is.
+    pub(super) fn new(ctx: &'a mut Context<'c>, owner: Owner<'a>, keys: Keys) -> Self {
+        let store = match owner {
+            Owner::Wasmd(..) => STORE,
+            Owner::LightClient(_) => x_ibc::STORE_KEY,
+        };
+        Self {
+            ctx,
+            owner,
+            store,
+            keys,
+            iterators: vec![],
+        }
+    }
+
+    /// Runs a contract with at most `gas_limit`, and charges its gas and that
+    /// of reading its result. The inner error is wasmvm's.
+    pub(super) fn run<R>(
+        self,
+        code_hash: &[u8],
+        gas_limit: u64,
+        entry: impl FnOnce(&mut ContractInstance) -> VmResult<Vec<u8>> + Send,
+        read: impl FnOnce(&[u8]) -> go_json::Result<R>,
+    ) -> Result<core::result::Result<R, String>> {
+        let (ctx, outcome) = self.call(code_hash, gas_limit, entry);
+        let Outcome {
+            result,
+            mut gas_used,
+        } = outcome?;
+        let result = result.and_then(|data| {
+            let gas = gas_used.saturating_add(GAS_MULTIPLIER * data.len() as u64);
+            if gas > gas_limit {
+                return Err(format!(
+                    "Insufficient gas left to deserialize contract execution result ({} bytes)",
+                    data.len()
+                ));
+            }
+            gas_used = gas;
+            Ok(data)
+        });
+        let result = match result.map(|data| read(&data)) {
+            Err(e) => Err(e),
+            Ok(Err(Fail::Error(e))) => Err(e.to_string()),
+            // Go panics before it has charged the gas.
+            Ok(Err(Fail::Panic(log))) => return Err(sdk::error::go_panic(log)),
+            Ok(Ok(result)) => Ok(result),
+        };
+        consume_vm_gas(ctx, gas_used)?;
+        Ok(result)
+    }
+
+    /// Calls `entry` on a new instance of the contract.
+    fn call(
+        mut self,
+        code_hash: &[u8],
+        gas_limit: u64,
+        entry: impl FnOnce(&mut ContractInstance) -> VmResult<Vec<u8>> + Send,
+    ) -> (&'a mut Context<'c>, Result<Outcome>) {
+        let (module, api) = match self.owner {
+            Owner::Wasmd(router, _) => (router.contracts.module("wasm", code_hash), Api::Wasmd),
+            Owner::LightClient(contracts) => (
+                contracts.module(light_client::STORE, code_hash),
+                Api::LightClient,
+            ),
+        };
+        let (module, engine) = match module {
+            Ok(module) => module,
+            Err(error) => return (self.ctx, Err(error)),
+        };
+        let outcome = thread::scope(|scope| {
+            let (sender, requests) = channel();
+            let vm = scope.spawn(move || {
+                // Dropped last, also when the VM panics.
+                let _finished = Finished(sender.clone());
+                let backend = Backend {
+                    api,
+                    storage: Bridge(sender.clone()),
+                    querier: Bridge(sender),
+                };
+                let store = Store::new(engine);
+                let mut instance =
+                    match instance_from_module(store, &module, backend, gas_limit, None) {
+                        Ok(instance) => instance,
+                        Err(error) => {
+                            return Outcome {
+                                result: Err(describe(error)),
+                                gas_used: 0,
+                            };
+                        }
+                    };
+                let result = entry(&mut instance).map_err(describe);
+                Outcome {
+                    result,
+                    gas_used: instance.create_gas_report().used_internally,
+                }
+            });
+            while let Ok(Request::Do(job)) = requests.recv() {
+                job(&mut self);
+            }
+            // wasmvm also survives bugs of the VM, and then reports no gas.
+            vm.join().unwrap_or_else(|_| Outcome {
+                result: Err("Caught panic".into()),
+                gas_used: 0,
+            })
+        });
+        (self.ctx, Ok(outcome))
+    }
+
+    /// Runs `f` and reports the gas that it consumed. The panics that Go
+    /// recovers from in its callbacks end here.
+    fn metered<T>(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> core::result::Result<T, BackendError>,
+    ) -> BackendResult<T> {
+        let before = self.ctx.gas.consumed();
+        let (result, unwound) = unwind::scope(|| f(self));
+        match unwound {
+            Some(Unwind::OutOfGas) => {
+                settle_out_of_gas(&mut self.ctx.gas);
+                (Err(BackendError::out_of_gas()), GasInfo::free())
+            }
+            Some(Unwind::Panic(_)) => (Err(BackendError::foreign_panic()), GasInfo::free()),
+            // The same, from a query's scope.
+            None if matches!(
+                result,
+                Err(BackendError::OutOfGas {} | BackendError::ForeignPanic {})
+            ) =>
+            {
+                (result, GasInfo::free())
+            }
+            None => {
+                let used = self.ctx.gas.consumed() - before;
+                (result, GasInfo::with_externally_used(used * GAS_MULTIPLIER))
+            }
+        }
+    }
+
+    fn scan(
+        &mut self,
+        start: Option<&[u8]>,
+        end: Option<&[u8]>,
+        order: Order,
+    ) -> core::result::Result<u32, BackendError> {
+        let Some((prefix, (start, end))) = self.keys.bounds(start, end) else {
+            return self.closed_scan();
+        };
+        let start = [prefix, start].concat();
+        let end = end.map_or_else(
+            || sdk::context::prefix_end(prefix),
+            |end| Some([prefix, end].concat()),
+        );
+        let prefix = prefix.len();
+        // The shared store panics if they are the wrong way around.
+        let end = end.map(|end| end.max(start.clone()));
+        let (start, end) = (Some(start.as_slice()), end.as_deref());
+        let mut entries = match order {
+            Order::Ascending => self.ctx.iterator(self.store, start, end),
+            Order::Descending => self.ctx.reverse_iterator(self.store, start, end),
+        }
+        .map_err(user_error)?;
+        let next = entries.next(self.ctx).map_err(user_error)?;
+        self.keep(Cursor {
+            entries,
+            prefix,
+            next,
+        })
+    }
+
+    fn keep(&mut self, cursor: Cursor) -> core::result::Result<u32, BackendError> {
+        if self.iterators.len() >= MAX_ITERATORS {
+            let error = format!("Reached iterator limit ({MAX_ITERATORS})");
+            return Err(BackendError::user_err(error));
+        }
+        self.iterators.push(cursor);
+        u32::try_from(self.iterators.len() - 1).map_err(|e| BackendError::user_err(e.to_string()))
+    }
+
+    /// `closedIterator`: Go opens one over a few of the subject's keys, which
+    /// costs gas, and closes it at once.
+    fn closed_scan(&mut self) -> core::result::Result<u32, BackendError> {
+        let [start, end] = [[0], [1]].map(|key| self.keys.to_read(&[SUBJECT, &key].concat()));
+        let entries = self
+            .ctx
+            .iterator(self.store, start.as_deref(), end.as_deref())
+            .map_err(user_error)?;
+        self.keep(Cursor {
+            entries,
+            prefix: 0,
+            next: None,
+        })
+    }
+
+    fn next(&mut self, id: u32) -> BackendResult<Option<Record>> {
+        if self.iterators.len() <= id as usize {
+            return (
+                Err(BackendError::iterator_does_not_exist(id)),
+                GasInfo::free(),
+            );
+        }
+        self.metered(|host| {
+            let cursor = &mut host.iterators[id as usize];
+            let Some((key, value)) = cursor.next.take() else {
+                return Ok(None);
+            };
+            // Leaving an entry costs its size, so that is due now.
+            cursor.next = cursor.entries.next(host.ctx).map_err(user_error)?;
+            Ok(Some((key[cursor.prefix..].to_vec(), value)))
+        })
+    }
+}
+
+fn user_error(error: sdk::SdkError) -> BackendError {
+    BackendError::user_err(error.log)
+}
+
+type Job = Box<dyn FnOnce(&mut Host<'_, '_>) + Send>;
+
+enum Request {
+    Do(Job),
+    Finished,
+}
+
+struct Finished(Sender<Request>);
+
+impl Drop for Finished {
+    fn drop(&mut self) {
+        // The caller is waiting, unless it panicked.
+        let _ = self.0.send(Request::Finished);
+    }
+}
+
+/// The contract's way to the caller's thread.
+pub(super) struct Bridge(Sender<Request>);
+
+impl Bridge {
+    /// Runs `f` on the caller's thread.
+    fn ask<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&mut Host<'_, '_>) -> BackendResult<T> + Send + 'static,
+    ) -> BackendResult<T> {
+        let (sender, answer) = channel();
+        let job: Job = Box::new(move |host| {
+            let _ = sender.send(f(host));
+        });
+        self.0
+            .send(Request::Do(job))
+            .ok()
+            .and_then(|()| answer.recv().ok())
+            .unwrap_or_else(|| (Err(BackendError::foreign_panic()), GasInfo::free()))
+    }
+}
+
+impl Storage for Bridge {
+    fn get(&self, key: &[u8]) -> BackendResult<Option<Vec<u8>>> {
+        let key = key.to_vec();
+        self.ask(move |host| {
+            host.metered(|host| {
+                let Some(key) = host.keys.to_read(&key) else {
+                    return Ok(None);
+                };
+                host.ctx.get(host.store, &key).map_err(user_error)
+            })
+        })
+    }
+
+    fn scan(
+        &mut self,
+        start: Option<&[u8]>,
+        end: Option<&[u8]>,
+        order: Order,
+    ) -> BackendResult<u32> {
+        let (start, end) = (start.map(<[u8]>::to_vec), end.map(<[u8]>::to_vec));
+        self.ask(move |host| {
+            host.metered(|host| host.scan(start.as_deref(), end.as_deref(), order))
+        })
+    }
+
+    fn next(&mut self, iterator_id: u32) -> BackendResult<Option<Record>> {
+        self.ask(move |host| host.next(iterator_id))
+    }
+
+    fn set(&mut self, key: &[u8], value: &[u8]) -> BackendResult<()> {
+        let (key, value) = (key.to_vec(), value.to_vec());
+        self.ask(move |host| {
+            host.metered(|host| {
+                if host.keys.is_whole_prefix(&key) {
+                    // `AssertValidKey` in Go's store with a prefix
+                    return Err(BackendError::foreign_panic());
+                }
+                let Some(key) = host.keys.to_write(&key) else {
+                    return Ok(());
+                };
+                host.ctx.set(host.store, key, value).map_err(user_error)
+            })
+        })
+    }
+
+    fn remove(&mut self, key: &[u8]) -> BackendResult<()> {
+        let key = key.to_vec();
+        self.ask(move |host| {
+            host.metered(|host| {
+                let Some(key) = host.keys.to_write(&key) else {
+                    return Ok(());
+                };
+                host.ctx.delete(host.store, &key).map_err(user_error)
+            })
+        })
+    }
+}
+
+impl Querier for Bridge {
+    fn query_raw(
+        &self,
+        request: &[u8],
+        gas_limit: u64,
+    ) -> BackendResult<SystemResult<ContractResult<Binary>>> {
+        let request = request.to_vec();
+        self.ask(move |host| {
+            host.metered(|host| match host.owner {
+                Owner::Wasmd(router, contract) => {
+                    query::sub_query(host.ctx, &request, gas_limit, |ctx, q| {
+                        router.answer(ctx, contract, q)
+                    })
+                }
+                Owner::LightClient(contracts) => {
+                    query::sub_query(host.ctx, &request, gas_limit, |ctx, q| {
+                        light_client::answer(ctx, contracts, q)
+                    })
+                }
+            })
+        })
+    }
+}
+
+/// The functions for addresses that a contract can call.
+#[derive(Clone, Copy)]
+pub(super) enum Api {
+    /// wasmd's `cosmwasmAPI`.
+    Wasmd,
+    /// 08-wasm's, which only fails.
+    LightClient,
+}
+
+fn not_implemented<T>(function: &str) -> BackendResult<T> {
+    let error = format!("{function} not implemented");
+    (Err(BackendError::user_err(error)), GasInfo::free())
+}
+
+impl BackendApi for Api {
+    fn addr_validate(&self, input: &str) -> BackendResult<()> {
+        if matches!(self, Self::LightClient) {
+            return not_implemented("validateAddress");
+        }
+        let address = match sdk::address::acc_from_bech32_go(input) {
+            Ok(address) => address,
+            Err(error) => {
+                return (
+                    Err(BackendError::user_err(error)),
+                    GasInfo::with_cost(CANONICALIZE_COST),
+                );
+            }
+        };
+        let result = if to_bech32(&address) == input {
+            Ok(())
+        } else {
+            Err(BackendError::user_err("address not normalized"))
+        };
+        (result, GasInfo::with_cost(VALIDATE_COST))
+    }
+
+    fn addr_canonicalize(&self, human: &str) -> BackendResult<Vec<u8>> {
+        if matches!(self, Self::LightClient) {
+            return not_implemented("canonicalizeAddress");
+        }
+        (
+            sdk::address::acc_from_bech32_go(human).map_err(BackendError::user_err),
+            GasInfo::with_cost(CANONICALIZE_COST),
+        )
+    }
+
+    fn addr_humanize(&self, canonical: &[u8]) -> BackendResult<String> {
+        if matches!(self, Self::LightClient) {
+            return not_implemented("humanizeAddress");
+        }
+        let result = sdk::address::verify_address_format(canonical)
+            .map(|()| to_bech32(canonical))
+            .map_err(user_error);
+        (result, GasInfo::with_cost(HUMANIZE_COST))
+    }
+}
+
+fn to_bech32(address: &[u8]) -> String {
+    sdk::address::to_bech32(sdk::address::prefixes().acc, address)
+}

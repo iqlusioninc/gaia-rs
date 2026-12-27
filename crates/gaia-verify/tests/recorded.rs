@@ -59,7 +59,7 @@ fn start(source: &Recorded) -> Result<Follower> {
 fn follow_two(source: &Recorded) -> Result<Vec<usize>> {
     let mut follower = start(source)?;
     (0..2)
-        .map(|_| Ok(follower.advance(source, NOW)?.txs))
+        .map(|_| Ok(follower.advance(source, NOW)?.block.data.txs.len()))
         .collect()
 }
 

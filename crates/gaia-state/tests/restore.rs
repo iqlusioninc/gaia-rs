@@ -1,0 +1,212 @@
+//! Restores small snapshots, whole and damaged.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "tests fail by panicking"
+)]
+
+use std::fs;
+use std::io::Write as _;
+use std::path::Path;
+
+use flate2::Compression;
+use flate2::write::{GzEncoder, ZlibEncoder};
+use gaia_state::{DESCRIPTOR_FILE, open, restore};
+use multistore::{Store, StoreKind};
+use prost::Message as _;
+use sha2::{Digest as _, Sha256};
+use snapshots::proto::snapshot_item::Item;
+use snapshots::proto::{
+    Metadata, Snapshot, SnapshotExtensionMeta, SnapshotExtensionPayload, SnapshotItem,
+};
+
+const STORES: [&str; 4] = ["08-wasm", "bank", "params", "wasm"];
+const CONTRACT: &[u8] = b"contract";
+const CLIENT: &[u8] = b"light client";
+
+fn sha256(bytes: &[u8]) -> [u8; 32] {
+    Sha256::digest(bytes).into()
+}
+
+/// Three versions of state; `params` stays empty.
+fn source() -> Store {
+    let mut store = Store::new();
+    for name in STORES {
+        store.mount_store(name, StoreKind::Iavl).unwrap();
+    }
+    for version in 0..3u32 {
+        let bank = store.get_store_mut("bank").unwrap().tree_mut();
+        for i in 0..200u32 {
+            let key = (i * (version + 1)).to_be_bytes().to_vec();
+            bank.set(key, version.to_string().into_bytes()).unwrap();
+        }
+        store.commit().unwrap();
+    }
+    let hash = sha256(CLIENT);
+    let clients = store.get_store_mut("08-wasm").unwrap().tree_mut();
+    clients.set([&[0], &hash[..]].concat(), vec![]).unwrap();
+    // CodeInfo { code_hash }: field 1, 32 bytes.
+    let info = [&[0x0a, 32], &sha256(CONTRACT)[..]].concat();
+    let contracts = store.get_store_mut("wasm").unwrap().tree_mut();
+    for id in [1u64, 2] {
+        let key = [&[1], &id.to_be_bytes()[..]].concat();
+        contracts.set(key, info.clone()).unwrap();
+    }
+    store.commit().unwrap();
+    store
+}
+
+fn code_items(name: &str, code: &[u8]) -> [Item; 2] {
+    let mut gzip = GzEncoder::new(Vec::new(), Compression::default());
+    gzip.write_all(code).unwrap();
+    [
+        Item::Extension(SnapshotExtensionMeta {
+            name: name.into(),
+            format: 1,
+        }),
+        Item::ExtensionPayload(SnapshotExtensionPayload {
+            payload: gzip.finish().unwrap(),
+        }),
+    ]
+}
+
+/// Writes a snapshot of `store` the way Go does.
+fn dump(store: &Store, extensions: &[Item], dir: &Path) {
+    let height = u64::try_from(store.version()).unwrap();
+    let mut items = Vec::new();
+    snapshots::write_items(store, height, &mut items).unwrap();
+    for item in extensions {
+        let item = SnapshotItem {
+            item: Some(item.clone()),
+        };
+        items.extend(item.encode_length_delimited_to_vec());
+    }
+    let mut zlib = ZlibEncoder::new(Vec::new(), Compression::new(7));
+    zlib.write_all(&items).unwrap();
+    let mut stream = zlib.finish().unwrap();
+    // Go closes its writer twice, which repeats the checksum.
+    stream.extend_from_within(stream.len() - 4..);
+
+    fs::create_dir(dir).unwrap();
+    let mut chunk_hashes = Vec::new();
+    for (i, chunk) in stream.chunks(1000).enumerate() {
+        fs::write(dir.join(i.to_string()), chunk).unwrap();
+        chunk_hashes.push(sha256(chunk).to_vec());
+    }
+    assert!(chunk_hashes.len() > 1);
+    let descriptor = Snapshot {
+        height,
+        format: 3,
+        chunks: u32::try_from(chunk_hashes.len()).unwrap(),
+        hash: sha256(&stream).to_vec(),
+        metadata: Some(Metadata { chunk_hashes }),
+    };
+    fs::write(dir.join(DESCRIPTOR_FILE), descriptor.encode_to_vec()).unwrap();
+}
+
+fn all_code() -> Vec<Item> {
+    [code_items("08-wasm", CLIENT), code_items("wasm", CONTRACT)].concat()
+}
+
+#[test]
+fn restores_and_continues_the_chain() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (dir, state) = (tmp.path().join("snapshot"), tmp.path().join("state"));
+    let mut source = source();
+    dump(&source, &all_code(), &dir);
+    let app_hash = source.last_commit_id().unwrap().hash;
+
+    let restored = restore(&dir, 4, &app_hash, &STORES, &state).unwrap();
+    assert_eq!(restored.commit, source.last_commit_id().unwrap());
+    assert_eq!(restored.nodes["params"], 0);
+    assert!(restored.nodes["bank"] > 400);
+    let code = fs::read(state.join("wasm").join(hex::encode(sha256(CONTRACT))));
+    assert_eq!(code.unwrap(), CONTRACT);
+    let code = fs::read(state.join("08-wasm").join(hex::encode(sha256(CLIENT))));
+    assert_eq!(code.unwrap(), CLIENT);
+
+    // The next commit has the same hash as on the node that never restored.
+    let mut copy = open(&state, &STORES).unwrap();
+    assert_eq!(copy.last_commit_id().unwrap(), restored.commit);
+    for store in [&mut source, &mut copy] {
+        let bank = store.get_store_mut("bank").unwrap().tree_mut();
+        bank.set(b"new".to_vec(), b"1".to_vec()).unwrap();
+        bank.remove(&3u32.to_be_bytes()).unwrap().unwrap();
+        store.commit().unwrap();
+    }
+    assert_eq!(
+        source.last_commit_id().unwrap(),
+        copy.last_commit_id().unwrap()
+    );
+}
+
+#[test]
+fn rejects_bad_snapshots_and_leaves_nothing() {
+    let source = source();
+    let app_hash = source.last_commit_id().unwrap().hash;
+    let contract = code_items("wasm", CONTRACT);
+    let other_code = [code_items("08-wasm", CLIENT), code_items("wasm", b"x")].concat();
+    let unknown = [all_code(), code_items("other", b"x").to_vec()].concat();
+
+    type Damage = fn(&Path);
+    /// Error, extensions, damage, height, app hash, stores.
+    type Case<'a> = (&'a str, &'a [Item], Damage, i64, &'a [u8], &'a [&'a str]);
+    let none: Damage = |_| {};
+    let flip: Damage = |dir| {
+        let mut chunk = fs::read(dir.join("1")).unwrap();
+        chunk[0] ^= 1;
+        fs::write(dir.join("1"), chunk).unwrap();
+    };
+    let remove: Damage = |dir| fs::remove_file(dir.join("1")).unwrap();
+    let cases: [Case<'_>; 9] = [
+        ("app hash is", &all_code(), none, 4, &[0; 32], &STORES),
+        ("not 5", &all_code(), none, 5, &app_hash, &STORES),
+        (
+            "chunk 1 has another",
+            &all_code(),
+            flip,
+            4,
+            &app_hash,
+            &STORES,
+        ),
+        ("No such file", &all_code(), remove, 4, &app_hash, &STORES),
+        ("08-wasm code", &contract, none, 4, &app_hash, &STORES),
+        ("wasm code", &other_code, none, 4, &app_hash, &STORES),
+        (
+            "unknown extension other",
+            &unknown,
+            none,
+            4,
+            &app_hash,
+            &STORES,
+        ),
+        // A store the chain has but we do not mount, and the reverse.
+        ("wasm", &all_code(), none, 4, &app_hash, &STORES[..3]),
+        (
+            "gov",
+            &all_code(),
+            none,
+            4,
+            &app_hash,
+            &["08-wasm", "bank", "gov", "params", "wasm"],
+        ),
+    ];
+    for (expected, extensions, damage, height, app_hash, stores) in cases {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("snapshot");
+        dump(&source, extensions, &dir);
+        damage(&dir);
+        let error = restore(&dir, height, app_hash, stores, &tmp.path().join("state"));
+        let error = format!("{:#}", error.unwrap_err());
+        assert!(error.contains(expected), "expected {expected:?}: {error}");
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1, "{expected}");
+    }
+}
+
+#[test]
+fn does_not_overwrite_a_state() {
+    let tmp = tempfile::tempdir().unwrap();
+    let error = restore(tmp.path(), 4, &[], &STORES, tmp.path()).unwrap_err();
+    assert!(error.to_string().contains("already exists"));
+}
