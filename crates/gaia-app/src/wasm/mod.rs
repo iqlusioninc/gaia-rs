@@ -250,6 +250,13 @@ fn escape_html(json: &str) -> String {
     escaped
 }
 
+/// The time of the block. It is far below 0 in a state that was just restored,
+/// which has none.
+fn nanoseconds(ctx: &Context<'_>) -> i128 {
+    let time = &ctx.header.time;
+    i128::from(time.seconds) * 1_000_000_000 + i128::from(time.nanos)
+}
+
 /// `Env`, in Go's order.
 #[derive(Serialize)]
 struct Env {
@@ -260,12 +267,10 @@ struct Env {
 
 impl Env {
     fn new(ctx: &Context<'_>, tx_index: Option<u32>, address: String) -> Self {
-        let time = &ctx.header.time;
-        let nanos = i128::from(time.seconds) * 1_000_000_000 + i128::from(time.nanos);
         Self {
             block: Block {
                 height: ctx.height(),
-                time: nanos.to_string(),
+                time: nanoseconds(ctx).to_string(),
                 chain_id: ctx.header.chain_id.clone(),
             },
             transaction: tx_index.map(|index| Transaction { index }),
@@ -547,6 +552,10 @@ impl Router<'_> {
 
     /// `NewEnv`.
     fn env(self, ctx: &Context<'_>, contract: &[u8]) -> Result<Vec<u8>> {
+        if nanoseconds(ctx) < 1 {
+            let log = "Block (unix) time must never be empty or negative ";
+            return Err(sdk::error::go_panic(log).into());
+        }
         go_json(&Env::new(ctx, self.tx_index, x_auth::bech32(contract)?))
     }
 
