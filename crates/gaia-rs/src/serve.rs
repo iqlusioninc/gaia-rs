@@ -11,9 +11,9 @@ use celestia_core_proto::abci::{
     CheckTxType, RequestApplySnapshotChunk, RequestFinalizeBlock, RequestOfferSnapshot,
     RequestQuery, ResponseApplySnapshotChunk, ResponseCommit, ResponseEcho, ResponseException,
     ResponseFinalizeBlock, ResponseInfo, ResponseListSnapshots, ResponseLoadSnapshotChunk,
-    ResponseOfferSnapshot, ResponseProcessProposal, ResponseQuery, Snapshot,
-    request::Value as Request, response::Value as Response, response_apply_snapshot_chunk,
-    response_offer_snapshot, response_process_proposal,
+    ResponseOfferSnapshot, ResponsePrepareProposal, ResponseProcessProposal, ResponseQuery,
+    Snapshot, request::Value as Request, response::Value as Response,
+    response_apply_snapshot_chunk, response_offer_snapshot, response_process_proposal,
 };
 use gaia_app::{App, Queries};
 use gaia_state::{Added, Description, Incoming, Refusal};
@@ -263,9 +263,17 @@ impl Node {
                 Response::CheckTx(state.app(&self.dir)?.check_tx(&check.tx, again)?)
             }
             Request::InitChain(_) => exception("gaia-rs starts from a restored state, not genesis"),
-            Request::PrepareProposal(_)
-            | Request::ExtendVote(_)
-            | Request::VerifyVoteExtension(_) => exception("gaia-rs cannot validate"),
+            Request::PrepareProposal(proposal) => {
+                let app = state.app(&self.dir)?;
+                Response::PrepareProposal(ResponsePrepareProposal {
+                    txs: app.prepare_proposal(proposal.max_tx_bytes, proposal.txs)?,
+                    ..ResponsePrepareProposal::default()
+                })
+            }
+            // Gaia does not enable them.
+            Request::ExtendVote(_) | Request::VerifyVoteExtension(_) => {
+                exception("gaia-rs has no vote extensions")
+            }
             _ => exception("not a request of CometBFT v0.38"),
         })
     }
@@ -363,7 +371,7 @@ impl State {
 #[allow(clippy::unwrap_used, clippy::panic, reason = "tests fail by panicking")]
 mod tests {
     use celestia_core_proto::abci::{
-        RequestCheckTx, RequestCommit, RequestInfo, RequestInitChain, RequestPrepareProposal,
+        RequestCheckTx, RequestCommit, RequestExtendVote, RequestInfo, RequestInitChain,
         RequestProcessProposal,
     };
     use protobuf_wkt::Timestamp;
@@ -391,7 +399,7 @@ mod tests {
         let node = Node::open(dir.path(), "test").unwrap();
         for request in [
             Request::InitChain(RequestInitChain::default()),
-            Request::PrepareProposal(RequestPrepareProposal::default()),
+            Request::ExtendVote(RequestExtendVote::default()),
         ] {
             assert!(error(node.handle(request)).starts_with("gaia-rs "));
         }
