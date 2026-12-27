@@ -44,6 +44,7 @@ use std::sync::{Arc, Once};
 use celestia_core_proto::abci::{
     Event, EventAttribute, ExecTxResult, Misbehavior, ValidatorUpdate, VoteInfo,
 };
+use celestia_core_proto::tendermint::types::ConsensusParams;
 use multistore::CommitId;
 use protobuf_wkt::Timestamp;
 use sdk::error::sdk as errors;
@@ -92,6 +93,8 @@ pub struct Executed {
     pub tx_results: Vec<ExecTxResult>,
     /// Changes to the validator set.
     pub validator_updates: Vec<ValidatorUpdate>,
+    /// The consensus parameters after the block.
+    pub consensus_params: ConsensusParams,
 }
 
 /// The application, at some height.
@@ -131,6 +134,12 @@ impl App {
         self.stores.version()
     }
 
+    /// The app hash at [`Self::height`].
+    pub fn app_hash(&self) -> Result<[u8; 32]> {
+        let commit = self.stores.root().last_commit_id();
+        Ok(commit.map_err(|e| errors::io(e.to_string()))?.hash)
+    }
+
     /// The root hash of each store, including an executed block's changes.
     pub fn store_roots(&self) -> Result<Vec<(String, [u8; 32])>> {
         let root = self.stores.root();
@@ -162,8 +171,7 @@ impl App {
         UNSUPPORTED.take();
         sdk::version::set_app_version(SHARED_MODULE_RULES);
         let ctx = &mut Context::new(&mut self.stores, block.header.clone(), ExecMode::Finalize);
-        ctx.consensus_params = x_consensus::get_params(ctx)?
-            .ok_or_else(|| errors::logic("no consensus params in the state"))?;
+        ctx.consensus_params = consensus_params(ctx)?;
         ctx.vote_infos.clone_from(&block.last_commit);
         ctx.misbehavior.clone_from(&block.misbehavior);
 
@@ -189,6 +197,7 @@ impl App {
         feemarket::end_block(ctx).map_err(|e| in_module("feemarket", e))?;
         events.extend(with_mode(ctx.events.take(), "EndBlock"));
         check_supported()?;
+        let consensus_params = consensus_params(ctx)?;
 
         self.stores.flush()?;
         self.uncommitted = Some(block.header.time);
@@ -197,6 +206,7 @@ impl App {
             events,
             tx_results,
             validator_updates,
+            consensus_params,
         })
     }
 
@@ -213,6 +223,10 @@ impl App {
         });
         Ok(self.stores.commit()?)
     }
+}
+
+fn consensus_params(ctx: &mut Context<'_>) -> Result<ConsensusParams> {
+    x_consensus::get_params(ctx)?.ok_or_else(|| errors::logic("no consensus params in the state"))
 }
 
 thread_local! {

@@ -12,6 +12,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+abci-server.workspace = true
 anyhow.workspace = true
 celestia-core-proto.workspace = true
 clap.workspace = true
@@ -22,3 +23,7 @@ gaia-verify.workspace = true
 hex.workspace = true
 protobuf-wkt.workspace = true
 sdk.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

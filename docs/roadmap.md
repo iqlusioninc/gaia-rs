@@ -17,6 +17,11 @@ Runs behind Go CometBFT over the ABCI socket, and replays mainnet blocks from
 a v29 snapshot. **Done when** app hashes and transaction results match over a
 long range of blocks. This decides whether the later stages are worth doing.
 
+It can run behind CometBFT (`gaia-rs serve`), but only to follow the chain. A
+CometBFT v0.38.27 node gave it blocks 34394001 to 34394300, which it had from
+another node, and accepted every app hash. Checking transactions, queries, snapshots
+for state sync and proposals are missing.
+
 1. Restore a Gaia state-sync snapshot and match the app hash. **Done**
    (`gaia-state`).
 2. Execute empty blocks: `BeginBlock` and `EndBlock` of mint, distribution,
