@@ -137,6 +137,7 @@ macro_rules! types {
 
 types! {
     String: Type::String,
+    bool: Type::Bool,
     u32: Type::Uint32,
     u64: Type::Uint64,
     Bytes: Type::Bytes,

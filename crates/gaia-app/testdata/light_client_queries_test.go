@@ -178,6 +178,9 @@ func TestLightClients(t *testing.T) {
 	for _, query := range []string{
 		"{}", "[]", "1", `"a"`, `{"other":{}}`, `{"aggregate":null}`, `{"aggregate":[]}`, `{"aggregate":1}`, `{"aggregate":{}}`, `{"aggregate":{"public_keys":null}}`, `{"aggregate":{"public_keys":[null]}}`, `{"aggregate":{"public_keys":"a"}}`, `{"aggregate":{"public_keys":[1]}}`,
 		`{"aggregate":` + one + `,"aggregate_verify":{}}`, `{"aggregate":` + one + `,"aggregate_verify":1}`, `{"aggregate":` + one + `,"aggregate_verify":{"message":1}}`, `{"aggregate":` + one + `,"other":1}`, `{"aggregate_verify":null}`, `{"aggregate_verify":{}}`,
+		`{"Aggregate":` + one + `}`, `{"aggregate":{"PUBLIC_KEYS":["` + keys[0] + `"]}}`, `{"aggregate":{"public_\u212aeys":["` + keys[0] + `"]}}`, `{"aggregate":` + one + `,"aggregate":null}`, `{"aggregate":` + one + `,"aggregate":{}}`, `{"aggregate":` + one + `,"aggregate":{"public_keys":[]}}`, `{"aggregate":` + one + `,"aggregate":{"public_keys":[null]}}`, `{"aggregate":` + one + `,"aggregate":{"public_keys":[""]}}`,
+		`{"aggregate":{"public_keys":[` + strings.ReplaceAll(strings.Trim(fmt.Sprint(first), "[]"), " ", ",") + `]}}`, `{"aggregate":{"public_keys":[[]]}}`, `{"aggregate":{"public_keys":[[` + strings.ReplaceAll(strings.Trim(fmt.Sprint(first), "[]"), " ", ",") + `]]}}`, `{"aggregate":{"public_keys":[[256]]}}`,
+		`{"aggregate_verify":{"public_keys":["` + keys[0] + `"],"signature":"` + base(signatures[0].Marshal()) + `","message":[9,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]}}`, `{"aggregate_verify":{"public_keys":["` + keys[0] + `"],"Signature":"` + base(signatures[0].Marshal()) + `","message":"` + base(message[:]) + `"}}`,
 	} {
 		ask("query", `{"custom":`+query+`}`)
 	}

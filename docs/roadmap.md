@@ -84,10 +84,12 @@ long range of blocks. This decides whether the later stages are worth doing.
    that fail without a panic.
    And with about 700 queries that a contract makes, of every kind that Gaia
    answers or refuses, also with wrong types or names or in broken JSON, and with
-   374 queries of a light client.
+   388 queries of a light client.
    And with about 1,700 responses of contracts, most of them with JSON that
    cosmwasm-std would not write, and every registered message sent by a contract.
    About 110 of the responses are for channels and packets.
+   And with about 400 messages for light clients in CosmWasm that answer in
+   unusual JSON or break what they store.
    And with grants for storing code and with contract messages among others in a
    `MsgExec`.
    And with contracts that are called back about packets of their interchain
@@ -123,7 +125,6 @@ long range of blocks. This decides whether the later stages are worth doing.
    other than minting and burning.
    Anything else stops the block:
    - Queries by an interchain account for a page whose key is present but empty.
-   - Queries of light clients in JSON that cosmwasm-std would not write.
    - An upgrade itself. Blocks between scheduling one and its height run.
    - Transactions while the fee market is off.
    - Storing packed code that is corrupt, for which Go's error has where, or that

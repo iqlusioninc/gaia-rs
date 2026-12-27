@@ -201,8 +201,14 @@ impl WasmClient<'_> {
             return Err(error(9, &log));
         }
         state.checksum = checksum.to_vec();
-        let result = self.call_raw(ctx, &state, message, (REASON, Entry::Migrate))??;
-        check_response(&result, &state)?;
+        let result = self.call_raw(
+            ctx,
+            &state,
+            message,
+            (REASON, Entry::Migrate),
+            response::read,
+        )??;
+        check_response(result, &state)?;
         self.state_after_call(ctx)?;
 
         // The contract may have changed it.
