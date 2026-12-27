@@ -1,9 +1,11 @@
-//! The queries that interchain accounts and light clients can make.
+//! The queries that interchain accounts and light clients can make, and how
+//! those of ibc-go v10 differ from v8, which the shared crate ports.
 
 use celestia_proto::Any;
 use celestia_proto::ibc::core::client::v1::{
-    Height, QueryClientStateRequest, QueryClientStateResponse, QueryConsensusStateRequest,
-    QueryConsensusStateResponse, QueryVerifyMembershipResponse,
+    Height, QueryClientStateRequest, QueryClientStateResponse, QueryClientStatusRequest,
+    QueryClientStatusResponse, QueryConsensusStateRequest, QueryConsensusStateResponse,
+    QueryVerifyMembershipResponse,
 };
 use celestia_proto::ibc::core::connection::v1::{QueryConnectionRequest, QueryConnectionResponse};
 use grpc_query::error::{invalid_arg, not_found};
@@ -13,13 +15,14 @@ use prost::{Message, Name};
 use sdk::Context;
 use sdk::error::{go_panic, internal};
 use x_ibc::client;
-use x_ibc::errors::client as client_errors;
+use x_ibc::errors::{channel as channel_errors, client as client_errors};
 use x_ibc::{connection, height, host};
 
-use super::Status;
 use super::light_clients::LightClient;
-use super::validate::client_identifier;
+use super::validate::{PADDING, SHORTEST_IN_V8, client_identifier};
+use super::{Status, clients};
 use super::{parse_identifier, route_any, tendermint_state};
+use crate::query::{run, types};
 use crate::wasm::{Contracts, settle_out_of_gas};
 
 /// What a byte costs to read, three times, for each byte of a proof.
@@ -64,6 +67,135 @@ pub(crate) fn answer(
 ) -> Option<QResult<Vec<u8>>> {
     (path == "/ibc.core.client.v1.Query/VerifyMembership")
         .then(|| verify_membership(ctx, contracts, request))
+}
+
+types! { "ibc.core.client.v1"
+    QueryClientCreatorRequest {
+        client_id: String = (string, tag = "1"),
+    }
+    QueryClientCreatorResponse {
+        creator: String = (string, tag = "1"),
+    }
+}
+
+/// What the queries have in common that are about a client or a channel.
+#[derive(Clone, PartialEq, Message)]
+struct About {
+    /// Or the port.
+    #[prost(string, tag = "1")]
+    client_id: String,
+    #[prost(string, tag = "2")]
+    channel_id: String,
+}
+
+/// The answer of v10 to a query from outside of the chain. `shared` gives that
+/// of v8.
+pub(crate) fn answer_outside(
+    ctx: &mut Context<'_>,
+    contracts: &Contracts,
+    path: &str,
+    request: &[u8],
+    shared: impl Fn(&mut Context<'_>, &[u8]) -> QResult<Vec<u8>>,
+) -> Option<QResult<Vec<u8>>> {
+    match path {
+        "/ibc.core.client.v1.Query/ClientCreator" => Some(run(ctx, request, client_creator)),
+        "/ibc.core.client.v1.Query/ClientState" => Some(find_client_state(ctx, request)),
+        "/ibc.core.client.v1.Query/ConsensusState" => {
+            Some(find_consensus_state(ctx, contracts, request))
+        }
+        "/ibc.core.client.v1.Query/ClientStatus" => Some(client_status(ctx, contracts, request)),
+        "/ibc.core.client.v1.Query/ConsensusStates"
+        | "/ibc.core.client.v1.Query/ConsensusStateHeights"
+        | "/ibc.core.connection.v1.Query/ClientConnections" => {
+            Some(with_short_identifiers(ctx, request, shared))
+        }
+        "/ibc.core.channel.v1.Query/PacketCommitment"
+        | "/ibc.core.channel.v1.Query/PacketCommitments"
+        | "/ibc.core.channel.v1.Query/PacketReceipt"
+        | "/ibc.core.channel.v1.Query/PacketAcknowledgement"
+        | "/ibc.core.channel.v1.Query/PacketAcknowledgements"
+        | "/ibc.core.channel.v1.Query/UnreceivedAcks" => {
+            Some(of_channel(ctx, path, request, shared))
+        }
+        _ => answer(ctx, contracts, path, request),
+    }
+}
+
+/// Clients can have shorter identifiers than in v8, though none does.
+fn with_short_identifiers(
+    ctx: &mut Context<'_>,
+    request: &[u8],
+    shared: impl Fn(&mut Context<'_>, &[u8]) -> QResult<Vec<u8>>,
+) -> QResult<Vec<u8>> {
+    let result = shared(ctx, request);
+    let (Err(QueryError::Status(code, log)), Ok(about)) = (&result, About::decode(request)) else {
+        return result;
+    };
+    if !log.contains(SHORTEST_IN_V8) {
+        return result;
+    }
+    if let Err(error) = client_identifier(&about.client_id) {
+        return Err(QueryError::Status(*code, error.log));
+    }
+    // The last one counts.
+    let longer = About {
+        client_id: about.client_id + PADDING,
+        channel_id: String::new(),
+    };
+    let request = [request, &longer.encode_to_vec()].concat();
+    shared(ctx, &request).map_err(|error| match error {
+        QueryError::Status(code, log) => QueryError::Status(code, log.replace(PADDING, "")),
+        error => error,
+    })
+}
+
+/// Unlike in v8, the channel must exist.
+fn of_channel(
+    ctx: &mut Context<'_>,
+    path: &str,
+    request: &[u8],
+    shared: impl Fn(&mut Context<'_>, &[u8]) -> QResult<Vec<u8>>,
+) -> QResult<Vec<u8>> {
+    let result = shared(ctx, request);
+    if matches!(result, Err(QueryError::Decode(_))) {
+        return result;
+    }
+    let Ok(about) = About::decode(request) else {
+        return result;
+    };
+    let (port, channel) = (&about.client_id, &about.channel_id);
+    if host::port_identifier_validator(port).is_err()
+        || host::channel_identifier_validator(channel).is_err()
+        || ctx.has(super::STORE, &host::channel_key(port, channel))?
+    {
+        return result;
+    }
+    // A query for one packet checks its number first.
+    let is_checked = !path.ends_with("/UnreceivedAcks");
+    if is_checked && matches!(result, Err(QueryError::Status(Code::InvalidArgument, _))) {
+        return result;
+    }
+    let log = format!("port ID ({port}) channel ID ({channel})");
+    Err(not_found(channel_errors::channel_not_found(log).log))
+}
+
+fn client_creator(
+    ctx: &mut Context<'_>,
+    query: QueryClientCreatorRequest,
+) -> QResult<QueryClientCreatorResponse> {
+    client_identifier(&query.client_id).map_err(|e| invalid_arg(e.log))?;
+    let creator = clients::creator(ctx, &query.client_id)?;
+    let creator = clients::text(&creator)?;
+    Ok(QueryClientCreatorResponse { creator })
+}
+
+fn client_status(ctx: &mut Context<'_>, contracts: &Contracts, request: &[u8]) -> QResult<Vec<u8>> {
+    let request: QueryClientStatusRequest = decode_request(request)?;
+    let id = request.client_id.as_str();
+    client_identifier(id).map_err(|e| invalid_arg(e.log))?;
+    let status = LightClient { contracts, id }.status(ctx)?;
+    let status = status.as_str().to_owned();
+    Ok(QueryClientStatusResponse { status }.encode_to_vec())
 }
 
 /// The same for a light client that is a contract. It can also ask about
@@ -115,7 +247,11 @@ fn find_consensus_state(
     let request: QueryConsensusStateRequest = decode_request(request)?;
     let id = request.client_id.as_str();
     client_identifier(id).map_err(|e| invalid_arg(e.log))?;
-    let missing = || not_found(format!("a consensus state of {id}"));
+    let missing = || {
+        let (revision, height) = (request.revision_number, request.revision_height);
+        let log = format!("client-id: {id}, height: {revision}-{height}");
+        not_found(client_errors::consensus_state_not_found(log).log)
+    };
     let height = if request.latest_height {
         // Go does not tell what is wrong with the client.
         route_any(ctx, id).map_err(|_| missing())?;
@@ -257,5 +393,73 @@ fn prove(
         Ok(()) => Ok(true),
         Err(e) if e.is_panic() || ctx.gas.first_out_of_gas().is_some() => Err(e.into()),
         Err(_) => Ok(false),
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "tests fail by panicking")]
+mod tests {
+    use sdk::store::{Kind, MultiStore};
+    use sdk::{ExecMode, Header};
+
+    use super::*;
+
+    fn ask(path: &str, request: &About, number: Option<u8>) -> QResult<Vec<u8>> {
+        let mut stores = MultiStore::new();
+        stores.mount(crate::ibc::STORE, Kind::Iavl).unwrap();
+        let ctx = &mut Context::new(&mut stores, Header::default(), ExecMode::Check);
+        let key = host::channel_key("transfer", "channel-1");
+        ctx.set(crate::ibc::STORE, key, vec![1]).unwrap();
+        let contracts = Contracts::new("nowhere".into());
+        let handler = grpc_query::router().route(path);
+        let mut request = request.encode_to_vec();
+        request.extend(number.into_iter().flat_map(|n| [0x18, n]));
+        let shared = |ctx: &mut Context<'_>, request: &[u8]| handler.unwrap()(ctx, request);
+        answer_outside(ctx, &contracts, path, &request, shared).unwrap()
+    }
+
+    fn log(answer: QResult<Vec<u8>>) -> String {
+        match answer {
+            Err(QueryError::Status(_, log)) => log,
+            other => format!("{other:?}"),
+        }
+    }
+
+    fn about(id: &str, channel: &str) -> About {
+        About {
+            client_id: id.into(),
+            channel_id: channel.into(),
+        }
+    }
+
+    #[test]
+    fn identifiers_can_have_four_characters() {
+        let connections = "/ibc.core.connection.v1.Query/ClientConnections";
+        assert_eq!(
+            log(ask(connections, &about("x", ""), None)),
+            "identifier x has invalid length: 1, must be between 4-64 characters: \
+             invalid identifier"
+        );
+        let missing = log(ask(connections, &about("ab-1", ""), None));
+        assert!(missing.starts_with("ab-1: "), "{missing}");
+        let states = "/ibc.core.client.v1.Query/ConsensusStates";
+        assert!(ask(states, &about("ab-1", ""), None).is_ok());
+    }
+
+    #[test]
+    fn packets_need_a_channel() {
+        let path = |name| format!("/ibc.core.channel.v1.Query/{name}");
+        let missing = "port ID (transfer) channel ID (channel-2): channel not found";
+        for name in ["PacketReceipt", "PacketCommitment", "PacketAcknowledgement"] {
+            let asked = |channel, n| log(ask(&path(name), &about("transfer", channel), Some(n)));
+            assert_eq!(asked("channel-2", 1), missing);
+            assert_eq!(asked("channel-2", 0), "packet sequence cannot be 0");
+            assert_ne!(asked("channel-1", 1), missing);
+        }
+        for name in ["PacketCommitments", "PacketAcknowledgements"] {
+            let asked = |channel| ask(&path(name), &about("transfer", channel), None);
+            assert_eq!(log(asked("channel-2")), missing);
+            assert!(asked("channel-1").is_ok());
+        }
     }
 }
