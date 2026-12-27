@@ -14,8 +14,8 @@ use super::json::check_json;
 use super::request::{Query, Request, parse};
 use super::{
     Failure, FailureKind, GAS_MULTIPLIER, JsonCoin, Result, STORE, bank, charge, distribution,
-    get_code, get_contract, go_json, grpc, instance, is_pinned, ports, settle_out_of_gas,
-    setup_cost, staking, storage_prefix, wasm_error,
+    find_contract, get_code, go_json, grpc, instance, is_pinned, no_contract, ports,
+    settle_out_of_gas, setup_cost, staking, storage_prefix, wasm_error,
 };
 use crate::go_json::{Struct, Type};
 use crate::router::Router;
@@ -156,7 +156,9 @@ impl Router<'_> {
             }
             QueryRequest::Wasm(WasmQuery::ContractInfo { contract_addr }) => {
                 let contract = parse_address(&contract_addr)?;
-                let info = get_contract(ctx, &contract)?;
+                // Go tells the address as the contract wrote it.
+                let info =
+                    find_contract(ctx, &contract)?.ok_or_else(|| no_contract(contract_addr))?;
                 go_json(&ContractInfoResponse {
                     code_id: info.code_id,
                     creator: info.creator,

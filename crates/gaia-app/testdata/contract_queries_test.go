@@ -1,9 +1,11 @@
 // Writes contract_queries.json, which a test in src/wasm/request.rs repeats: how
 // Gaia answers the queries of contracts. In a checkout of Gaia v29.2.1, put this
-// file, recorder_test.go and client_code_test.go into a directory of their own
-// below app/ and run
+// file, recorder_test.go, limits_test.go, contract_responses_test.go and
+// client_code_test.go into a directory of their own below app/ and run
 //
 //	OUT=<path of contract_queries.json> go test -run Asks ./app/<directory>/
+//
+// MIXED is the number of random queries, and SEED makes others.
 package clientcode
 
 import (
@@ -13,6 +15,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/rand"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -178,7 +182,9 @@ func TestAsks(t *testing.T) {
 	one := "factory/" + user + "/one"
 	r.after("admin", factory.NewMsgChangeAdmin(user, "factory/"+user+"/two", contracts[0]), nothing)
 
+	var asked []string
 	ask := func(request string) {
+		asked = append(asked, request)
 		for i, contract := range contracts {
 			if i == 1 && !bytes.Contains([]byte(request), []byte(`"ibc"`)) {
 				break
@@ -206,7 +212,8 @@ func TestAsks(t *testing.T) {
 			}
 		}
 	}
-	addresses := []string{user, contracts[0], contracts[1], module("nobody").String(), "", "cosmos1", "é"}
+	upper := strings.ToUpper
+	addresses := []string{user, contracts[0], contracts[1], module("nobody").String(), "", "cosmos1", "é", upper(user), upper(contracts[0]), upper(module("nobody").String()), "C" + user[1:], " " + user, user + " "}
 	for _, address := range addresses {
 		ask(`{"bank":{"all_balances":{"address":` + text(address) + `}}}`)
 		ask(`{"custom":{"denoms_by_creator":{"creator":` + text(address) + `}}}`)
@@ -251,14 +258,14 @@ func TestAsks(t *testing.T) {
 	unknown := sdk.ValAddress(module("nobody")).String()
 	ask(`{"staking":{"bonded_denom":{}}}`)
 	ask(`{"staking":{"all_validators":{}}}`)
-	for _, validator := range []string{validator, unknown, "", user} {
+	for _, validator := range []string{validator, unknown, "", user, upper(validator), upper(unknown)} {
 		ask(`{"staking":{"validator":{"address":` + text(validator) + `}}}`)
-		for _, delegator := range []string{delegator, user, "", "cosmos1"} {
+		for _, delegator := range []string{delegator, user, "", "cosmos1", upper(delegator), upper(user)} {
 			ask(`{"staking":{"delegation":{"delegator":` + text(delegator) + `,"validator":` + text(validator) + `}}}`)
 			ask(`{"distribution":{"delegation_rewards":{"delegator_address":` + text(delegator) + `,"validator_address":` + text(validator) + `}}}`)
 		}
 	}
-	for _, delegator := range []string{delegator, user, "", "cosmos1"} {
+	for _, delegator := range []string{delegator, user, "", "cosmos1", upper(delegator), upper(user)} {
 		ask(`{"staking":{"all_delegations":{"delegator":` + text(delegator) + `}}}`)
 		for _, query := range []string{"delegator_withdraw_address", "delegation_total_rewards", "delegator_validators"} {
 			ask(`{"distribution":{"` + query + `":{"delegator_address":` + text(delegator) + `}}}`)
@@ -385,6 +392,47 @@ func TestAsks(t *testing.T) {
 	} {
 		contract := put("the answer "+answer, Contract{response: fine, answer: answer}.code())
 		ask(`{"wasm":{"smart":{"contract_addr":"` + contract + `","msg":"e30="}}}`)
+	}
+
+	// Queries whose tokens are mixed up at random
+	token := regexp.MustCompile(`"(?:[^"\\]|\\.)*"|[-+.\w]+|[^\s]`)
+	var from [][]string
+	tokens := []string{"null", "{}", "[]", "0", "-1", "1.5", "1e2", "4294967296", "18446744073709551616", "true", `""`, `"a"`, `"YQ=="`, `"key"`, `"pagination"`, `"limit"`, `{"key":null}`, `[1,null]`}
+	for _, request := range asked {
+		if len(request) < 400 {
+			from = append(from, token.FindAllString(request, -1))
+		}
+	}
+	rng := rand.New(rand.NewSource(int64(number("SEED", 1))))
+	for left := number("MIXED", 300); left > 0; {
+		mixed := slices.Clone(from[rng.Intn(len(from))])
+		for range 1 + rng.Intn(4) {
+			i, other := rng.Intn(len(mixed)), from[rng.Intn(len(from))]
+			switch rng.Intn(5) {
+			case 0:
+				mixed[i] = tokens[rng.Intn(len(tokens))]
+			case 1:
+				mixed[i] = other[rng.Intn(len(other))]
+			case 2:
+				mixed[i] = strings.ToUpper(mixed[i])
+			case 3:
+				// Another query's part, as one more field
+				if len(other) > 4 && mixed[i] == "{" {
+					mixed[i] = "{" + strings.Join(other[1:len(other)-1], "") + ","
+				}
+			default:
+				j := i + rng.Intn(len(mixed)-i)
+				mixed = slices.Delete(mixed, i, j)
+			}
+			if len(mixed) == 0 {
+				break
+			}
+		}
+		request := strings.Join(mixed, "")
+		if json.Valid([]byte(request)) && len(request) < 2000 {
+			ask(request)
+			left--
+		}
 	}
 	r.save()
 }

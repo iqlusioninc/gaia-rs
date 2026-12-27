@@ -26,7 +26,7 @@ long range of blocks. This decides whether the later stages are worth doing.
    occurs in them.
 3. Execute transactions, one module at a time. **Started** (`gaia-app`): the
    ante and post handlers, and the messages listed in `router.rs`. Blocks
-   34394008 to 34521390 give mainnet's app hashes, gas, results and events.
+   34394008 to 34525390 give mainnet's app hashes, gas, results and events.
    Among their transactions are sends, delegations, reward withdrawals, authz,
    fee grants, IBC client updates (two of them of a client in CosmWasm),
    transfers received, sent, forwarded and acknowledged, contracts stored,
@@ -82,11 +82,12 @@ long range of blocks. This decides whether the later stages are worth doing.
    And with 3,782 messages with a query by an interchain account, of all 49 that
    Gaia allows. For these the test also compares the answers, and the gas of those
    that fail without a panic.
-   And with about 700 queries that a contract makes, of every kind that Gaia
+   And with about 1,600 queries that a contract makes, of every kind that Gaia
    answers or refuses, also with wrong types or names or in broken JSON, and with
    388 queries of a light client.
    And with about 1,700 responses of contracts, most of them with JSON that
    cosmwasm-std would not write, and every registered message sent by a contract.
+   One contract opens more iterators than wasmvm lets it.
    About 110 of the responses are for channels and packets.
    And with about 400 messages for light clients in CosmWasm that answer in
    unusual JSON or break what they store.

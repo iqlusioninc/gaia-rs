@@ -457,9 +457,6 @@ impl<'a, 'c> Host<'a, 'c> {
         end: Option<&[u8]>,
         order: Order,
     ) -> core::result::Result<u32, BackendError> {
-        if self.iterators.len() >= MAX_ITERATORS {
-            return Err(user_error(unsupported("a contract with many iterators")));
-        }
         let Some((prefix, (start, end))) = self.keys.bounds(start, end) else {
             return self.closed_scan();
         };
@@ -486,6 +483,10 @@ impl<'a, 'c> Host<'a, 'c> {
     }
 
     fn keep(&mut self, cursor: Cursor) -> core::result::Result<u32, BackendError> {
+        if self.iterators.len() >= MAX_ITERATORS {
+            let error = format!("Reached iterator limit ({MAX_ITERATORS})");
+            return Err(BackendError::user_err(error));
+        }
         self.iterators.push(cursor);
         u32::try_from(self.iterators.len() - 1).map_err(|e| BackendError::user_err(e.to_string()))
     }

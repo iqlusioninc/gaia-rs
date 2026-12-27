@@ -391,13 +391,16 @@ fn find_contract(ctx: &mut Context<'_>, contract: &[u8]) -> Result<Option<Contra
 
 fn get_contract(ctx: &mut Context<'_>, contract: &[u8]) -> Result<ContractInfo> {
     let Some(info) = find_contract(ctx, contract)? else {
-        let addr = x_auth::bech32(contract)?;
-        return Err(Failure {
-            error: wasm_error(22, &format!("address {addr}")),
-            kind: FailureKind::System(cosmwasm_std::SystemError::NoSuchContract { addr }),
-        });
+        return Err(no_contract(x_auth::bech32(contract)?));
     };
     Ok(info)
+}
+
+fn no_contract(addr: String) -> Failure {
+    Failure {
+        error: wasm_error(22, &format!("address {addr}")),
+        kind: FailureKind::System(cosmwasm_std::SystemError::NoSuchContract { addr }),
+    }
 }
 
 fn get_code(ctx: &mut Context<'_>, code_id: u64) -> Result<CodeInfo> {

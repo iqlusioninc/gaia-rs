@@ -85,6 +85,43 @@ func responder(entries []string, own ...string) []byte {
 		section(11, texts.data...))
 }
 
+// scanner assembles a contract that opens this many iterators when it is
+// executed.
+func scanner(iterators int) []byte {
+	const i = 0x7f
+	kind := func(parameters int, results int) []byte {
+		return join([]byte{0x60}, sized(bytes.Repeat([]byte{i}, parameters)), sized(bytes.Repeat([]byte{i}, results)))
+	}
+	body := func(code ...[]byte) []byte {
+		return sized(join([]byte{1, 1, i}, join(code...), []byte{0x0b}))
+	}
+	// As in Contract
+	allocate := sized(join([]byte{1, 1, i, 0x23, 0, 0x21, 1},
+		[]byte{0x20, 1, 0x20, 1}, i32(12), []byte{0x6a, 0x36, 2, 0},
+		[]byte{0x20, 1, 0x20, 0, 0x36, 2, 4},
+		[]byte{0x20, 1, 0x20, 0, 0x6a}, i32(12), []byte{0x6a, 0x24, 0},
+		[]byte{0x20, 1, 0x0b}))
+	host := func(name string, kind byte) []byte {
+		return join(sized([]byte("env")), sized([]byte(name)), []byte{0, kind})
+	}
+	export := func(name string, function byte) []byte { return append(sized([]byte(name)), 0, function) }
+	texts := new(Code)
+	fine := texts.region(`{"ok":{"messages":[],"attributes":[],"events":[],"data":null}}`)
+	key := texts.region("key")
+	scan := join([]byte{0x03, 0x40}, i32(0), i32(0), i32(1), []byte{0x10, 0, 0x1a},
+		[]byte{0x20, 3}, i32(1), []byte{0x6a, 0x22, 3}, i32(iterators), []byte{0x49, 0x0d, 0, 0x0b})
+	return join([]byte("\x00asm\x01\x00\x00\x00"),
+		section(1, kind(0, 0), kind(1, 0), kind(1, 1), kind(2, 1), kind(3, 1), kind(2, 0)),
+		section(2, host("db_scan", 4), host("db_write", 5)),
+		section(3, []byte{0}, []byte{1}, []byte{2}, []byte{4}, []byte{4}),
+		section(5, []byte{0, 2}),
+		section(6, join([]byte{i, 1}, i32(65536), []byte{0x0b})),
+		section(7, append(sized([]byte("memory")), 2, 0), export("interface_version_8", 2), export("deallocate", 3),
+			export("allocate", 4), export("instantiate", 5), export("execute", 6)),
+		section(10, body(), body(), allocate, body(key, key, []byte{0x10, 1}, fine), body(scan, fine)),
+		section(11, texts.data...))
+}
+
 func TestResponses(t *testing.T) {
 	recorded = append(recorded, "wasm")
 	app, start := setup(t)
@@ -316,6 +353,14 @@ func TestResponses(t *testing.T) {
 	random := rand.New(rand.NewSource(int64(number("SEED", 1))))
 	for i := range number("CASES", 400) {
 		respond(fmt.Sprintf("random %d", i), randomResponse(t, random, valid, send))
+	}
+
+	// wasmvm lets a call have 32,768 iterators.
+	for _, iterators := range []int{1, 32768, 32769} {
+		name := fmt.Sprintf("%d iterators", iterators)
+		address := put(name, scanner(iterators), nil)
+		after(name, &wasm.MsgExecuteContract{Sender: user, Contract: address, Msg: []byte("{}")})
+		respond(name+" in a submessage", send(`{"wasm":{"execute":{"contract_addr":"`+address+`","msg":"e30=","funds":[]}}}`, ""))
 	}
 	r.save()
 }
