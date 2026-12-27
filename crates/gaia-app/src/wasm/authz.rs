@@ -132,7 +132,11 @@ pub(crate) fn exec(
         let response = router
             .handle_wasm(ctx, message)
             .unwrap_or_else(|| Err(unsupported(&message.type_url).into()))
-            .map_err(|e| e.error.wrap("failed to execute message"))?;
+            .map_err(|e| {
+                let text = router.msg_text(message);
+                let doing = format!("failed to execute message; message {text}");
+                e.error.wrap(doing)
+            })?;
         ctx.events
             .append_attribute_since(before, "authz_msg_index", &i.to_string());
         results.push(response.value);

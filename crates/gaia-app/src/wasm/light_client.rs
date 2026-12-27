@@ -547,7 +547,12 @@ impl WasmClient<'_> {
         };
 
         let state = self.state(ctx)?;
-        let panics = |e: SdkError| if e.is_panic() { e } else { go_panic(e.log) };
+        let panics = |e: SdkError| {
+            if e.is_panic() {
+                return e;
+            }
+            go_panic(format!("{} [{MODULE}/{}]", e.log, place(&e)))
+        };
         if misbehaves {
             let update = SudoMsg::UpdateStateOnMisbehaviour(Update { client_message });
             self.sudo(ctx, &state, &update).map_err(panics)?;
@@ -571,6 +576,26 @@ enum Entry {
     Query,
     Sudo,
     Migrate,
+}
+
+/// ibc-go's module for these clients, where Go says that an error is from.
+const MODULE: &str = "cosmos/ibc-go/modules/light-clients/08-wasm/v10@v10.5.0";
+
+/// Where ibc-go makes an error of a contract that updates its client. It panics
+/// with some of them, and then this is in the text.
+fn place(error: &SdkError) -> &'static str {
+    match error.code {
+        14 => "keeper/contract_keeper.go:151",
+        15 => "light_client_module.go:189",
+        16 if error.log.starts_with("expected checksum ") => "keeper/contract_keeper.go:165",
+        16 if error.log.starts_with("light client not found: ") => "keeper/contract_keeper.go:226",
+        16 if error.log.starts_with("expected client state type ") => {
+            "keeper/contract_keeper.go:236"
+        }
+        16 => "keeper/contract_keeper.go:231",
+        17 => "keeper/contract_keeper.go:148",
+        _ => "keeper/contract_keeper.go:155",
+    }
 }
 
 /// Reads a part of what a contract stored as its client.

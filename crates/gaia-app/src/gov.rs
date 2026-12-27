@@ -120,6 +120,15 @@ handlers! {
 }
 
 #[cfg(test)]
+mod proposals {
+    #[test]
+    fn runs_proposals_as_gaia_does() {
+        let fixtures = include_str!("../testdata/proposals.json");
+        crate::go_cases::repeat(fixtures, 1_700_000_000);
+    }
+}
+
+#[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "tests fail by panicking")]
 mod tests {
     use celestia_proto::cosmos::staking::v1beta1::MsgDelegate;

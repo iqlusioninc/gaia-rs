@@ -308,6 +308,58 @@ impl MsgRouter for Router<'_> {
         validate(msg)?;
         route(self, ctx, msg)
     }
+
+    fn msg_text(&self, msg: &Any) -> String {
+        text(msg)
+    }
+}
+
+/// How Go prints a message, for errors. That of a proposal that failed is stored.
+pub(crate) fn text(msg: &Any) -> String {
+    if sdk_messages::is_removed(&msg.type_url) {
+        return "{}".to_owned();
+    }
+    let msg = txdecode::gogo_marshaled_wire_repacked(msg);
+    x_ante::gogotext::compact_text(&msg.type_url, &msg.value, crate::SHARED_MODULE_RULES)
+        .unwrap_or_else(|| msg.type_url.clone())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "tests fail by panicking")]
+mod texts {
+    use celestia_proto::Any;
+    use cosmwasm_std::Binary;
+
+    #[derive(serde::Deserialize)]
+    struct Case {
+        url: String,
+        value: Option<Binary>,
+        text: Binary,
+    }
+
+    #[test]
+    fn prints_messages_as_go_does() {
+        crate::configure_shared_crates().unwrap();
+        let cases: Vec<Case> =
+            serde_json::from_str(include_str!("../testdata/texts.json")).unwrap();
+        assert!(cases.len() > 500);
+        let mut differences = vec![];
+        for case in cases {
+            let message = Any {
+                type_url: case.url,
+                value: case.value.unwrap_or_default().to_vec(),
+            };
+            let (ours, gos) = (super::text(&message), String::from_utf8(case.text.to_vec()));
+            if Ok(&ours) != gos.as_ref() {
+                differences.push(format!(
+                    "{}: {ours}\n    instead of {gos:?}",
+                    message.type_url
+                ));
+            }
+        }
+        let count = differences.len();
+        assert!(count == 0, "{count}:\n{}", differences.join("\n"));
+    }
 }
 
 #[cfg(test)]

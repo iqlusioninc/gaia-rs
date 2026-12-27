@@ -121,6 +121,15 @@ fn as_json_has_it(text: &str) -> String {
     out
 }
 
+/// Go's text for a proof of the wrong kind ends with where that is in memory.
+fn without_address(text: &str) -> String {
+    let Some((start, rest)) = text.split_once("got: int at index &{") else {
+        return text.to_owned();
+    };
+    let end = rest.trim_start_matches(|c: char| c.is_ascii_digit() || c == '}');
+    format!("{start}got: int at index{end}")
+}
+
 type State = Vec<(&'static str, Vec<u8>, Vec<u8>)>;
 
 fn state(ctx: &mut Context<'_>) -> State {
@@ -159,6 +168,7 @@ fn run(
             });
             crate::evidence::begin_block(ctx).map(|()| vec![])
         }
+        "Proposals" => x_gov::end_block(ctx, router).map(|()| vec![]),
         _ => router.handle(ctx, message).map(|answer| answer.value),
     });
     let result = match (unwound, result) {
@@ -247,9 +257,9 @@ pub(crate) fn repeat(fixtures: &str, seconds: i64) {
             }
         }
         let (result, mut gas) = run(ctx, router, &message, case.limit);
-        if case.r#type == "Evidence" {
-            // There is no limit or record of it when a block begins, and Go
-            // reads some values more often.
+        if ["Evidence", "Proposals"].contains(&case.r#type.as_str()) {
+            // There is no limit or record of it when a block begins or ends,
+            // and Go reads some values more often.
             gas = case.gas;
         }
         let mut events = take_events(ctx);
@@ -275,25 +285,11 @@ pub(crate) fn repeat(fixtures: &str, seconds: i64) {
         let error = result
             .err()
             .map(|e| (e.codespace.to_string(), e.code, as_json_has_it(&e.log)));
-        // The shared crates describe proofs that fail in other words.
         let is_same = match (&error, &case.error) {
-            (Some(ours), Some(gos)) if gos.0 == "commitment" => {
-                (&ours.0, ours.1) == (&gos.0, gos.1)
-            }
-            // Go also says where in its code it panicked.
-            (Some(ours), Some(gos)) if gos.1 == 111_222 => {
-                let log = gos
-                    .2
-                    .split_once(" [cosmos/ibc-go/")
-                    .map_or(&*gos.2, |(log, _)| log);
-                (&ours.0, ours.1, &*ours.2) == (&gos.0, gos.1, log)
-            }
-            // Go's has the message as text. No other node sees it.
-            (Some(ours), Some(gos)) if gos.2.starts_with("failed to execute message; ") => {
-                (&ours.0, ours.1) == (&gos.0, gos.1)
-            }
             // What a failed message stored is dropped with its transaction.
-            (Some(ours), Some(gos)) => ours == gos,
+            (Some(ours), Some(gos)) => {
+                (&ours.0, ours.1, &*ours.2) == (&gos.0, gos.1, &*without_address(&gos.2))
+            }
             (ours, gos) => ours == gos && after == expected,
         };
         if !is_same {

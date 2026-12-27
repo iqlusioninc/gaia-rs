@@ -18,6 +18,8 @@ const STATE_KEY: &[u8] = &[2];
 const ENABLED_HEIGHT_KEY: &[u8] = &[3];
 /// How many blocks are allowed for the price's window here. Go has no limit.
 const MAX_WINDOW: usize = 1_000_000;
+/// The largest window that Go tries to have memory for. It panics above that.
+const MAX_ALLOCATED: u64 = (1 << 48) / 8;
 /// The module account that holds a transaction's fee while it runs.
 const FEE_COLLECTOR: &str = "feemarket-fee-collector";
 
@@ -108,6 +110,10 @@ pub(crate) fn update_params(ctx: &mut Context<'_>, msg: &MsgParams) -> Result<Ms
         } else {
             dec(number).map_err(math_err)?.marshal()
         };
+    }
+    if new.window > MAX_ALLOCATED {
+        let log = "runtime error: makeslice: len out of range";
+        return Err(sdk::error::go_panic(log));
     }
     let window = usize::try_from(new.window)
         .ok()

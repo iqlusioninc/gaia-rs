@@ -5,6 +5,8 @@
 
 pub(crate) mod clients;
 pub(crate) mod light_clients;
+#[cfg(test)]
+mod proofs;
 pub(crate) mod queries;
 mod recover;
 mod upgrade;

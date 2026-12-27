@@ -344,7 +344,8 @@ super::name!(
 
 impl MsgStoreCode {
     fn validate(&self) -> sdk::Result<()> {
-        parse_address(&self.sender, "sender")?;
+        // Unlike for other messages, the error does not say whose address it is.
+        sdk::address::acc_from_bech32(&self.sender)?;
         validate_code(&self.wasm_byte_code, self.instantiate_permission.as_ref())
     }
 }

@@ -107,11 +107,16 @@ fn submit_contract_proposal(
 /// had until v29. It still decodes them, but refuses to run them.
 pub(crate) const REMOVED: &str = "/interchain_security.ccv.provider.v1.";
 
+/// Whether a message is one of them. Gaia drops what they contain.
+pub(crate) fn is_removed(type_url: &str) -> bool {
+    type_url.starts_with(REMOVED)
+}
+
 /// Their `ValidateBasic`.
 pub(crate) fn validate_removed(msg: &Any) -> Option<Result<()>> {
     let log = "legacy ICS message: cannot submit new transaction with removed ICS provider message type: unauthorized";
     let error = || SdkError::new("gaia", 2, log.to_owned());
-    msg.type_url.starts_with(REMOVED).then(|| Err(error()))
+    is_removed(&msg.type_url).then(|| Err(error()))
 }
 
 #[cfg(test)]
