@@ -18,10 +18,11 @@ use x_ibc::client;
 use x_ibc::errors::{channel as channel_errors, client as client_errors};
 use x_ibc::{connection, height, host};
 
-use super::Status;
 use super::light_clients::LightClient;
 use super::validate::{PADDING, SHORTEST_IN_V8, client_identifier};
+use super::{Status, clients};
 use super::{parse_identifier, route_any, tendermint_state};
+use crate::query::{run, types};
 use crate::wasm::{Contracts, settle_out_of_gas};
 
 /// What a byte costs to read, three times, for each byte of a proof.
@@ -68,12 +69,14 @@ pub(crate) fn answer(
         .then(|| verify_membership(ctx, contracts, request))
 }
 
-/// Queries that v8 had, for upgrades of channels.
-pub(crate) const REMOVED: [&str; 3] = [
-    "/ibc.core.channel.v1.Query/ChannelParams",
-    "/ibc.core.channel.v1.Query/Upgrade",
-    "/ibc.core.channel.v1.Query/UpgradeError",
-];
+types! { "ibc.core.client.v1"
+    QueryClientCreatorRequest {
+        client_id: String = (string, tag = "1"),
+    }
+    QueryClientCreatorResponse {
+        creator: String = (string, tag = "1"),
+    }
+}
 
 /// What the queries have in common that are about a client or a channel.
 #[derive(Clone, PartialEq, Message)]
@@ -95,6 +98,7 @@ pub(crate) fn answer_outside(
     shared: impl Fn(&mut Context<'_>, &[u8]) -> QResult<Vec<u8>>,
 ) -> Option<QResult<Vec<u8>>> {
     match path {
+        "/ibc.core.client.v1.Query/ClientCreator" => Some(run(ctx, request, client_creator)),
         "/ibc.core.client.v1.Query/ClientState" => Some(find_client_state(ctx, request)),
         "/ibc.core.client.v1.Query/ConsensusState" => {
             Some(find_consensus_state(ctx, contracts, request))
@@ -173,6 +177,16 @@ fn of_channel(
     }
     let log = format!("port ID ({port}) channel ID ({channel})");
     Err(not_found(channel_errors::channel_not_found(log).log))
+}
+
+fn client_creator(
+    ctx: &mut Context<'_>,
+    query: QueryClientCreatorRequest,
+) -> QResult<QueryClientCreatorResponse> {
+    client_identifier(&query.client_id).map_err(|e| invalid_arg(e.log))?;
+    let creator = clients::creator(ctx, &query.client_id)?;
+    let creator = clients::text(&creator)?;
+    Ok(QueryClientCreatorResponse { creator })
 }
 
 fn client_status(ctx: &mut Context<'_>, contracts: &Contracts, request: &[u8]) -> QResult<Vec<u8>> {
