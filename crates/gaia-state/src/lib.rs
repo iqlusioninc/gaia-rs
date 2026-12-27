@@ -81,6 +81,19 @@ pub fn restore(
     }
     let staging = temp.tempdir_in(parent)?;
     let result = restore_into(snapshot, height, app_hash, stores, staging.path())?;
+    // State sync uses the same restore path as the CLI. Check the
+    // persisted roots before either can install the database.
+    {
+        let reopened = open(staging.path(), stores)?;
+        ensure!(
+            reopened.last_commit_id()? == result.commit,
+            "restored commit changed on reopen"
+        );
+        ensure!(
+            reopened.working_hash()? == result.commit.hash,
+            "restored store roots disagree with commit"
+        );
+    }
     publish(staging.path(), state)?;
     drop(staging.keep());
     Ok(result)
@@ -148,6 +161,11 @@ fn restore_into(
                     "unknown extension {} format {}",
                     e.name,
                     e.format
+                );
+                ensure!(
+                    stores.contains(&e.name.as_str()),
+                    "extension without store {}",
+                    e.name
                 );
                 ensure!(!codes.contains_key(&e.name), "extension {} twice", e.name);
                 fs::create_dir(dir.join(&e.name))?;

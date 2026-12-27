@@ -5,9 +5,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, ensure};
 use prost::Message as _;
-use sha2::{Digest as _, Sha256};
-use snapshots::CURRENT_FORMAT;
-use snapshots::proto::{Metadata, Snapshot};
+use snapshots::{CURRENT_FORMAT, Snapshot};
 
 use crate::{CODE_EXTENSIONS, DESCRIPTOR_FILE, Restored, restore};
 
@@ -39,11 +37,11 @@ pub struct Description {
 impl From<Snapshot> for Description {
     fn from(snapshot: Snapshot) -> Self {
         Self {
+            metadata: snapshot.metadata_bytes(),
             height: snapshot.height,
             format: snapshot.format,
             chunks: snapshot.chunks,
             hash: snapshot.hash,
-            metadata: snapshot.metadata.unwrap_or_default().encode_to_vec(),
         }
     }
 }
@@ -57,9 +55,18 @@ pub fn snapshots(state: &Path) -> Result<Vec<Description>> {
     let mut found = vec![];
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
-        let descriptor = entry.path().join(DESCRIPTOR_FILE);
-        if entry.file_name() != INCOMING && descriptor.exists() {
-            found.push(Snapshot::decode(&*fs::read(descriptor)?)?.into());
+        let Some(height) = entry
+            .file_name()
+            .to_str()
+            .and_then(|s| s.parse::<u64>().ok())
+        else {
+            continue;
+        };
+        if entry.file_type()?.is_dir()
+            && entry.file_name() == height.to_string().as_str()
+            && entry.path().join(DESCRIPTOR_FILE).try_exists()?
+        {
+            found.push(Snapshot::open_dump(&entry.path(), height)?.into());
         }
     }
     // The latest first, as Go lists them.
@@ -75,11 +82,15 @@ pub fn snapshot_chunk(
     index: u32,
 ) -> Result<Option<Vec<u8>>> {
     let dir = state.join(SNAPSHOTS).join(height.to_string());
-    let chunk = dir.join(index.to_string());
-    if format != CURRENT_FORMAT || !dir.join(DESCRIPTOR_FILE).exists() || !chunk.exists() {
+    if format != CURRENT_FORMAT || !dir.join(DESCRIPTOR_FILE).try_exists()? {
         return Ok(None);
     }
-    Ok(Some(fs::read(chunk)?))
+    ensure!(
+        dir.symlink_metadata()?.is_dir(),
+        "expected a snapshot directory"
+    );
+    let snapshot = Snapshot::open_dump(&dir, height)?;
+    Ok(snapshot.read_chunk(&dir, index)?)
 }
 
 /// Why a snapshot is not received.
@@ -94,7 +105,7 @@ pub enum Refusal {
 /// What [`Incoming::add`] did with a chunk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Added {
-    /// It has another hash, and was dropped.
+    /// Its index, size or hash was wrong, so it was dropped.
     Wrong,
     /// It was kept, and more follow.
     More,
@@ -107,42 +118,36 @@ pub enum Added {
 pub struct Incoming {
     state: PathBuf,
     snapshot: Snapshot,
-    next: usize,
+    next: u32,
+    verified: bool,
 }
 
 impl Incoming {
     /// Prepares to receive a snapshot. What was received of another is dropped.
     pub fn new(state: &Path, offered: Description) -> Result<Result<Self, Refusal>> {
-        let invalid = |what: &str| Ok(Err(Refusal::Invalid(what.to_owned())));
-        let Ok(metadata) = Metadata::decode(&*offered.metadata) else {
-            return invalid("malformed metadata");
-        };
-        if offered.chunks == 0 {
-            return invalid("no chunks");
-        }
-        if usize::try_from(offered.chunks) != Ok(metadata.chunk_hashes.len()) {
-            return invalid("not a hash for each chunk");
-        }
-        let is_hash = |hash: &Vec<u8>| hash.len() == 32;
-        if !is_hash(&offered.hash) || !metadata.chunk_hashes.iter().all(is_hash) {
-            return invalid("not a SHA-256 hash");
-        }
         if offered.format != CURRENT_FORMAT {
             return Ok(Err(Refusal::Format(offered.format)));
         }
-        if offered.height == 0 || i64::try_from(offered.height).is_err() {
-            return invalid("impossible height");
-        }
+        let snapshot = Snapshot::from_abci(
+            offered.height,
+            offered.format,
+            offered.chunks,
+            offered.hash,
+            &offered.metadata,
+        )
+        .and_then(|snapshot| {
+            snapshot.validate_dump()?;
+            Ok(snapshot)
+        });
+        let snapshot = match snapshot {
+            Ok(snapshot) => snapshot,
+            Err(error) => return Ok(Err(Refusal::Invalid(error.to_string()))),
+        };
         let incoming = Self {
             state: state.to_owned(),
-            snapshot: Snapshot {
-                height: offered.height,
-                format: offered.format,
-                chunks: offered.chunks,
-                hash: offered.hash,
-                metadata: Some(metadata),
-            },
+            snapshot,
             next: 0,
+            verified: false,
         };
         remove(&incoming.dir())?;
         fs::create_dir_all(incoming.dir())?;
@@ -155,28 +160,34 @@ impl Incoming {
 
     /// Adds the next chunk.
     pub fn add(&mut self, chunk: &[u8]) -> Result<Added> {
-        let hashes = &self.snapshot.metadata.get_or_insert_default().chunk_hashes;
-        let hash = hashes.get(self.next).context("a chunk after the last")?;
-        if Sha256::digest(chunk).as_slice() != hash {
+        self.add_at(self.next, chunk)
+    }
+
+    /// Check the ABCI chunk index as well as its length and checksum.
+    /// Leave the cursor in place on a retry, even for repeated content.
+    pub fn add_at(&mut self, index: u32, chunk: &[u8]) -> Result<Added> {
+        ensure!(self.next < self.snapshot.chunks, "a chunk after the last");
+        if index != self.next || self.snapshot.verify_chunk(index, chunk).is_err() {
             return Ok(Added::Wrong);
         }
-        let is_last = self.next + 1 == hashes.len();
-        fs::write(self.dir().join(self.next.to_string()), chunk)?;
+        fs::write(self.dir().join(index.to_string()), chunk)?;
         self.next += 1;
-        Ok(if is_last { Added::Last } else { Added::More })
+        Ok(if self.next == self.snapshot.chunks {
+            Added::Last
+        } else {
+            Added::More
+        })
     }
 
     /// Restores the snapshot, of which `app_hash` must be the app hash, as
     /// [`restore`] does. The state is not used before [`Self::install`].
-    pub fn restore(&self, app_hash: &[u8], stores: &[&str]) -> Result<Restored> {
+    pub fn restore(&mut self, app_hash: &[u8], stores: &[&str]) -> Result<Restored> {
+        self.verified = false;
         let chunks = self.snapshot.chunks;
-        ensure!(
-            u32::try_from(self.next) == Ok(chunks),
-            "not all {chunks} chunks are there"
-        );
+        ensure!(self.next == chunks, "not all {chunks} chunks are there");
         fs::write(
             self.dir().join(DESCRIPTOR_FILE),
-            self.snapshot.encode_to_vec(),
+            self.snapshot.to_proto().encode_to_vec(),
         )?;
         let restoring = self.state.join(RESTORING);
         // What a restore that was stopped has left.
@@ -184,14 +195,24 @@ impl Incoming {
         fs::create_dir(&restoring)?;
         let height = i64::try_from(self.snapshot.height)?;
         let restored = restoring.join(RESTORED);
-        restore(&self.dir(), height, app_hash, stores, &restored)
+        let result = restore(&self.dir(), height, app_hash, stores, &restored)?;
+        self.verified = true;
+        Ok(result)
     }
 
     /// Makes the restored state that of the directory, and keeps the snapshot
     /// for other nodes. The directory's own state must be empty and closed.
     pub fn install(self) -> Result<()> {
+        ensure!(
+            self.verified,
+            "snapshot has not passed restore verification"
+        );
         let restoring = self.state.join(RESTORING);
         let restored = restoring.join(RESTORED);
+        ensure!(
+            restored.join(DATABASE_DIR).is_dir(),
+            "missing restored database"
+        );
         // The database is last: without it, the state is still empty.
         for name in CODE_EXTENSIONS.into_iter().chain([DATABASE_DIR]) {
             let to = self.state.join(name);

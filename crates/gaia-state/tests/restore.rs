@@ -264,6 +264,9 @@ fn send(from: &Path, to: &Path) -> Incoming {
     let (height, format, chunks) = (offered.height, offered.format, offered.chunks);
     let mut incoming = Incoming::new(to, offered).unwrap().unwrap();
     assert_eq!(incoming.add(b"other").unwrap(), Added::Wrong);
+    let first = snapshot_chunk(from, height, format, 0).unwrap().unwrap();
+    assert_eq!(incoming.add_at(1, &first).unwrap(), Added::Wrong);
+    assert!(!to.join("snapshots/incoming/0").exists());
     assert!(incoming.restore(&[], &STORES).is_err());
     for index in 0..chunks {
         let chunk = snapshot_chunk(from, height, format, index).unwrap();
@@ -290,7 +293,7 @@ fn syncs_from_another_node() {
     fs::write(to.join("snapshots/incoming/99"), b"old").unwrap();
     assert_eq!(list(&to).unwrap(), []);
 
-    let incoming = send(&from, &to);
+    let mut incoming = send(&from, &to);
     let restored = incoming.restore(&app_hash, &STORES).unwrap();
     assert_eq!(list(&to).unwrap(), []);
     incoming.install().unwrap();
@@ -309,7 +312,7 @@ fn refuses_snapshots_of_other_nodes() {
     let tmp = tempfile::tempdir().unwrap();
     let (from, to) = (tmp.path().join("from"), tmp.path().join("to"));
     let _ = node_with_snapshot(&from);
-    let incoming = send(&from, &to);
+    let mut incoming = send(&from, &to);
     assert!(incoming.restore(&[0; 32], &STORES).is_err());
     incoming.discard().unwrap();
     assert_eq!(fs::read_dir(to.join("snapshots")).unwrap().count(), 0);
@@ -327,4 +330,36 @@ fn refuses_snapshots_of_other_nodes() {
     for refusal in &refusals[1..] {
         assert!(matches!(refusal, Refusal::Invalid(_)));
     }
+}
+
+#[test]
+fn checked_chunks_are_required_for_serving_and_installation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (from, to) = (tmp.path().join("from"), tmp.path().join("to"));
+    let _ = node_with_snapshot(&from);
+    let [mut offer] = list(&from).unwrap().try_into().unwrap();
+    let incoming = Incoming::new(&to, offer.clone()).unwrap().unwrap();
+    fs::create_dir_all(to.join("wasm")).unwrap();
+    fs::write(to.join("wasm/marker"), b"keep").unwrap();
+    assert!(incoming.install().is_err());
+    assert_eq!(fs::read(to.join("wasm/marker")).unwrap(), b"keep");
+
+    let dir = from.join("snapshots/4");
+    fs::write(dir.join(offer.chunks.to_string()), b"extra").unwrap();
+    assert_eq!(
+        snapshot_chunk(&from, 4, offer.format, offer.chunks).unwrap(),
+        None
+    );
+    fs::write(dir.join("0"), b"changed").unwrap();
+    assert!(snapshot_chunk(&from, 4, offer.format, 0).is_err());
+
+    offer.chunks = 16_385;
+    offer.metadata = Metadata {
+        chunk_hashes: vec![vec![0; 32]; 16_385],
+    }
+    .encode_to_vec();
+    assert!(matches!(
+        Incoming::new(&to, offer).unwrap(),
+        Err(Refusal::Invalid(_))
+    ));
 }
