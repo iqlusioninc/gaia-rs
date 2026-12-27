@@ -45,7 +45,7 @@ impl Source for Rpc {
 }
 
 /// An integer that CometBFT encodes as a JSON string or number (absent: 0).
-fn int(v: &Value) -> Result<i64> {
+pub(crate) fn int(v: &Value) -> Result<i64> {
     match v {
         Value::Null => Ok(0),
         Value::String(s) => s.parse().with_context(|| format!("integer {s:?}")),

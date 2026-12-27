@@ -7,7 +7,7 @@ use anyhow::{Context as _, Result, anyhow, ensure};
 use ics23_proofs::{CommitmentOp, ProofOp};
 use multistore::{CommitId, StoreInfo};
 
-use crate::source::{Source, bytes};
+use crate::source::{Source, bytes, int};
 
 /// The IAVL stores of Gaia v29 (`app/keepers/keys.go`), sorted.
 pub const STORES_V29: [&str; 25] = [
@@ -46,11 +46,21 @@ struct Answer {
 }
 
 fn query(source: &dyn Source, store: &str, key: &[u8], height: i64) -> Result<Answer> {
+    ensure!(height > 0, "state height must be positive");
     let answer = source.get(&format!(
         "/abci_query?path=%22/store/{store}/key%22&data=0x{}&height={height}&prove=true",
         hex::encode(key)
     ))?;
     let response = &answer["response"];
+    ensure!(
+        response["code"] == 0,
+        "ABCI query failed for {store} at {height}"
+    );
+    ensure!(
+        int(&response["height"])? == height,
+        "wrong ABCI response height"
+    );
+    ensure!(bytes(&response["key"])? == key, "wrong ABCI response key");
     let ops = response["proofOps"]["ops"].as_array().with_context(|| {
         format!(
             "no proof from store {store} at {height}: {}",
@@ -67,6 +77,11 @@ fn query(source: &dyn Source, store: &str, key: &[u8], height: i64) -> Result<An
         .map_err(|e| anyhow!("proof op of store {store}: {e}"))
     };
     ensure!(ops.len() == 2, "expected 2 proof ops, got {}", ops.len());
+    ensure!(ops[0]["type"] == "ics23:iavl", "expected IAVL proof");
+    ensure!(
+        ops[1]["type"] == "ics23:simple",
+        "expected multistore proof"
+    );
     let (key_op, store_op) = (op(0)?, op(1)?);
     ensure!(key_op.key() == key, "proof is for another key");
     ensure!(
