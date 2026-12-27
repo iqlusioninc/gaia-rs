@@ -8,13 +8,15 @@ use std::time::Instant;
 use abci_server::Application;
 use anyhow::{Context as _, Result, anyhow, ensure};
 use celestia_core_proto::abci::{
-    CheckTxType, RequestFinalizeBlock, RequestQuery, ResponseApplySnapshotChunk, ResponseCommit,
-    ResponseEcho, ResponseException, ResponseFinalizeBlock, ResponseInfo, ResponseListSnapshots,
-    ResponseLoadSnapshotChunk, ResponseOfferSnapshot, ResponseProcessProposal, ResponseQuery,
+    CheckTxType, RequestApplySnapshotChunk, RequestFinalizeBlock, RequestOfferSnapshot,
+    RequestQuery, ResponseApplySnapshotChunk, ResponseCommit, ResponseEcho, ResponseException,
+    ResponseFinalizeBlock, ResponseInfo, ResponseListSnapshots, ResponseLoadSnapshotChunk,
+    ResponseOfferSnapshot, ResponseProcessProposal, ResponseQuery, Snapshot,
     request::Value as Request, response::Value as Response, response_apply_snapshot_chunk,
     response_offer_snapshot, response_process_proposal,
 };
 use gaia_app::{App, Queries};
+use gaia_state::{Added, Description, Incoming, Refusal};
 use gaia_verify::state::STORES_V29;
 
 /// Of the threads that execute blocks: as much as the main thread, which
@@ -44,6 +46,8 @@ struct Node {
     // transactions and snapshots.
     state: Mutex<State>,
     queries: Queries,
+    /// The snapshot that is being received, and its app hash.
+    incoming: Mutex<Option<(Incoming, Vec<u8>)>>,
 }
 
 struct State {
@@ -61,6 +65,7 @@ impl Node {
             dir: dir.to_owned(),
             chain_id: chain_id.to_owned(),
             queries: Queries::new(dir),
+            incoming: Mutex::default(),
             state: Mutex::new(State {
                 app: Some(app),
                 executed: None,
@@ -76,10 +81,146 @@ impl Node {
         Ok(query.answer(&self.queries))
     }
 
+    /// Handles the requests of state sync, and gives back others. Queries and
+    /// blocks do not wait for it.
+    fn sync(&self, request: Request) -> Result<Result<Response, Request>> {
+        Ok(Ok(match request {
+            Request::ListSnapshots(_) => Response::ListSnapshots(ResponseListSnapshots {
+                snapshots: gaia_state::snapshots(&self.dir)?
+                    .into_iter()
+                    .map(|found| Snapshot {
+                        height: found.height,
+                        format: found.format,
+                        chunks: found.chunks,
+                        hash: found.hash,
+                        metadata: found.metadata,
+                    })
+                    .collect(),
+            }),
+            Request::LoadSnapshotChunk(wanted) => {
+                let chunk = gaia_state::snapshot_chunk(
+                    &self.dir,
+                    wanted.height,
+                    wanted.format,
+                    wanted.chunk,
+                )?;
+                // An empty one tells CometBFT that it is not there.
+                Response::LoadSnapshotChunk(ResponseLoadSnapshotChunk {
+                    chunk: chunk.unwrap_or_default(),
+                })
+            }
+            Request::OfferSnapshot(offer) => Response::OfferSnapshot(ResponseOfferSnapshot {
+                result: self.offer(offer)?.into(),
+            }),
+            Request::ApplySnapshotChunk(chunk) => {
+                Response::ApplySnapshotChunk(self.receive(&chunk)?)
+            }
+            other => return Ok(Err(other)),
+        }))
+    }
+
+    /// Fails if there is a state already.
+    fn check_empty(&self, state: &mut State) -> Result<()> {
+        let height = state.app(&self.dir)?.height();
+        ensure!(
+            height == 0 && state.executed.is_none(),
+            "the state is at height {height} already"
+        );
+        Ok(())
+    }
+
+    fn offer(&self, offer: RequestOfferSnapshot) -> Result<response_offer_snapshot::Result> {
+        use response_offer_snapshot::Result as Answer;
+        let Some(snapshot) = offer.snapshot else {
+            return Ok(Answer::Reject);
+        };
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Err(e) = self.check_empty(&mut state) {
+            eprintln!("no state sync: {e:#}");
+            return Ok(Answer::Abort);
+        }
+        drop(state);
+        let mut incoming = self.incoming.lock().unwrap_or_else(PoisonError::into_inner);
+        *incoming = None;
+        let (height, chunks) = (snapshot.height, snapshot.chunks);
+        let offered = Description {
+            height,
+            format: snapshot.format,
+            chunks,
+            hash: snapshot.hash,
+            metadata: snapshot.metadata,
+        };
+        Ok(match Incoming::new(&self.dir, offered)? {
+            Ok(new) => {
+                println!("receiving a snapshot of {height} in {chunks} chunks");
+                *incoming = Some((new, offer.app_hash));
+                Answer::Accept
+            }
+            Err(Refusal::Format(format)) => {
+                eprintln!("refused a snapshot of {height} in format {format}");
+                Answer::RejectFormat
+            }
+            Err(Refusal::Invalid(what)) => {
+                eprintln!("refused a snapshot of {height}: {what}");
+                Answer::Reject
+            }
+        })
+    }
+
+    fn receive(&self, chunk: &RequestApplySnapshotChunk) -> Result<ResponseApplySnapshotChunk> {
+        use response_apply_snapshot_chunk::Result as Answer;
+        let mut receiving = self.incoming.lock().unwrap_or_else(PoisonError::into_inner);
+        let (incoming, _) = receiving.as_mut().context("no snapshot was accepted")?;
+        let answer = match incoming.add(&chunk.chunk)? {
+            Added::More => Answer::Accept,
+            Added::Wrong => {
+                eprintln!("chunk {} has another hash", chunk.index);
+                return Ok(ResponseApplySnapshotChunk {
+                    result: Answer::Retry.into(),
+                    refetch_chunks: vec![chunk.index],
+                    reject_senders: vec![chunk.sender.clone()],
+                });
+            }
+            Added::Last => {
+                let (incoming, app_hash) = receiving.take().context("no snapshot")?;
+                let started = Instant::now();
+                match incoming.restore(&app_hash, &STORES_V29) {
+                    Ok(restored) => {
+                        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                        self.check_empty(&mut state)?;
+                        // Closes it. It is opened again when it is needed.
+                        state.app = None;
+                        incoming.install()?;
+                        println!(
+                            "restored the state at height {} in {:.1?}",
+                            restored.commit.version,
+                            started.elapsed()
+                        );
+                        Answer::Accept
+                    }
+                    // CometBFT then tries another one.
+                    Err(e) => {
+                        eprintln!("refused a snapshot: {e:#}");
+                        incoming.discard()?;
+                        Answer::RejectSnapshot
+                    }
+                }
+            }
+        };
+        Ok(ResponseApplySnapshotChunk {
+            result: answer.into(),
+            ..ResponseApplySnapshotChunk::default()
+        })
+    }
+
     fn try_handle(&self, request: Request) -> Result<Response> {
         if let Request::Query(request) = request {
             return self.query(request).map(Response::Query);
         }
+        let request = match self.sync(request)? {
+            Ok(response) => return Ok(response),
+            Err(request) => request,
+        };
         // Nothing that panicked halfway is used: see `finalize`.
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         Ok(match request {
@@ -120,19 +261,6 @@ impl Node {
                     .map_err(|_| anyhow!("unknown RequestCheckTx type: {}", check.r#type))?;
                 let again = kind == CheckTxType::Recheck;
                 Response::CheckTx(state.app(&self.dir)?.check_tx(&check.tx, again)?)
-            }
-            Request::ListSnapshots(_) => Response::ListSnapshots(ResponseListSnapshots::default()),
-            Request::LoadSnapshotChunk(_) => {
-                Response::LoadSnapshotChunk(ResponseLoadSnapshotChunk::default())
-            }
-            Request::OfferSnapshot(_) => Response::OfferSnapshot(ResponseOfferSnapshot {
-                result: response_offer_snapshot::Result::Abort.into(),
-            }),
-            Request::ApplySnapshotChunk(_) => {
-                Response::ApplySnapshotChunk(ResponseApplySnapshotChunk {
-                    result: response_apply_snapshot_chunk::Result::Abort.into(),
-                    ..ResponseApplySnapshotChunk::default()
-                })
             }
             Request::InitChain(_) => exception("gaia-rs starts from a restored state, not genesis"),
             Request::PrepareProposal(_)
