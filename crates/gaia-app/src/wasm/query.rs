@@ -257,14 +257,15 @@ pub(crate) fn answer_smart(
         ctx.gas = GasMeter::new(SMART_QUERY_GAS);
         let router = Router::new(contracts, None, 0);
         let asked = unwind::scope(|| router.query_smart(ctx, &contract, &request.query_data));
+        let panic = || {
+            let error = SdkError::new("undefined", x_ante::PANIC_CODE, "panic");
+            Err(QueryError::Sdk(error))
+        };
         match asked {
             (Ok(data), None) => Ok(SmartResponse { data }.encode_to_vec()),
+            (Err(failure), None) if failure.error.is_panic() => panic(),
             (Err(failure), None) => Err(failure.error.into()),
-            (_, Some(Unwind::Panic(_))) => Err(QueryError::Sdk(SdkError::new(
-                "undefined",
-                x_ante::PANIC_CODE,
-                "panic",
-            ))),
+            (_, Some(Unwind::Panic(_))) => panic(),
             (_, Some(Unwind::OutOfGas)) => {
                 let (location, used) = settle_out_of_gas(&mut ctx.gas);
                 Err(errors::out_of_gas(format!(
