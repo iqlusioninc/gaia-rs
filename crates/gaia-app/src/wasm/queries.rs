@@ -4,8 +4,7 @@ use celestia_proto::cosmos::base::query::v1beta1::{PageRequest, PageResponse};
 use grpc_query::error::invalid_arg;
 use grpc_query::pagination::{DEFAULT_LIMIT, filtered_paginate};
 use grpc_query::util::{decode, go_hex_decode};
-use grpc_query::{QResult, QueryError, decode_request};
-use prost::{Message, Name};
+use grpc_query::{QResult, QueryError};
 use sdk::Context;
 use sdk::address::acc_from_bech32;
 use sdk::error::{go_panic, internal};
@@ -16,8 +15,9 @@ use super::manage::{
 };
 use super::{
     AccessConfig, CodeInfo, ContractInfo, Contracts, Failure, STORE, charge, code_key, get_code,
-    get_contract, name, storage_prefix, wasm_error,
+    get_contract, storage_prefix, wasm_error,
 };
+use crate::query::{run, types};
 
 /// `AbsoluteTxPositionLen`.
 const POSITION_LEN: usize = 16;
@@ -26,19 +26,7 @@ const MAX_ENTRIES: u64 = 100;
 /// `DefaultGasCostBuildAddress`.
 const ADDRESS_COST: u64 = 10;
 
-macro_rules! types {
-    ($($name:ident { $($field:ident: $type:ty = ($($kind:tt)+),)* })*) => {
-        $(
-            #[derive(Clone, PartialEq, Message)]
-            struct $name {
-                $(#[prost($($kind)+)] $field: $type,)*
-            }
-            name!($name);
-        )*
-    };
-}
-
-types! {
+types! { "cosmwasm.wasm.v1"
     QueryParamsRequest {}
     QueryParamsResponse {
         params: Option<Params> = (message, optional, tag = "1"),
@@ -171,15 +159,6 @@ pub(crate) fn answer(
         }),
         _ => return None,
     })
-}
-
-fn run<Request: Message + Name + Default, Response: Message>(
-    ctx: &mut Context<'_>,
-    request: &[u8],
-    query: impl FnOnce(&mut Context<'_>, Request) -> QResult<Response>,
-) -> QResult<Vec<u8>> {
-    let request = decode_request(request)?;
-    Ok(query(ctx, request)?.encode_to_vec())
 }
 
 /// Go tells bytes that are empty from none. This is only for those that are
@@ -360,7 +339,7 @@ fn code(
     let info = get_code(ctx, query.code_id)?;
     // `GetByteCode` reads it again.
     get_code(ctx, query.code_id)?;
-    let data = contracts.byte_code(&info.code_hash)?;
+    let data = contracts.byte_code(STORE, &info.code_hash)?;
     Ok(QueryCodeResponse {
         code_info: Some(describe_code(query.code_id, info)),
         data,

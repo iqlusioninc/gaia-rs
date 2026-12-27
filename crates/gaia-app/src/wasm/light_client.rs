@@ -19,6 +19,7 @@ use x_ibc::errors::client as client_errors;
 use x_ibc::{height, host};
 
 pub(crate) mod code;
+pub(crate) mod queries;
 
 use super::request::Request;
 use super::response::{self, ContractResult, Response};
