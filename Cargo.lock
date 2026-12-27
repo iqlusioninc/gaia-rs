@@ -1587,8 +1587,6 @@ dependencies = [
  "gostr",
  "grpc-query",
  "hex",
- "iavl",
- "ics23-proofs",
  "kvstore",
  "math",
  "multistore",
