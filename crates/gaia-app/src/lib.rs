@@ -101,6 +101,8 @@ pub struct App {
     contracts: wasm::Contracts,
     /// Time of the block that was executed but not committed.
     uncommitted: Option<Timestamp>,
+    /// What x/upgrade checked since the start.
+    node: x_upgrade::NodeState,
 }
 
 impl App {
@@ -119,6 +121,7 @@ impl App {
             stores: ms,
             contracts: wasm::Contracts::new(dir.to_owned()),
             uncommitted: None,
+            node: x_upgrade::NodeState::default(),
         })
     }
 
@@ -164,7 +167,7 @@ impl App {
         ctx.vote_infos.clone_from(&block.last_commit);
         ctx.misbehavior.clone_from(&block.misbehavior);
 
-        upgrade::begin_block(ctx)?;
+        upgrade::pre_block(ctx, &mut self.node).map_err(|e| in_module("upgrade", e))?;
         for (module, begin_block) in BEGIN_BLOCKERS {
             begin_block(ctx).map_err(|e| in_module(module, e))?;
         }

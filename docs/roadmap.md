@@ -90,6 +90,9 @@ long range of blocks. This decides whether the later stages are worth doing.
    One contract opens more iterators than wasmvm lets it.
    And with 600 updates of the fee market at the end of a block, some of which
    make Gaia halt.
+   And with 200 states before an upgrade or after one. Another test repeats
+   mainnet's last upgrade, to v29.1.0 in block 33935300, and compares all that
+   x/upgrade stored.
    About 110 of the responses are for channels and packets.
    And with about 400 messages for light clients in CosmWasm that answer in
    unusual JSON or break what they store.
@@ -128,7 +131,8 @@ long range of blocks. This decides whether the later stages are worth doing.
    acknowledge later, coins that they burn, and tokenfactory's JSON messages
    other than minting and burning.
    Anything else stops the block:
-   - An upgrade itself. Blocks between scheduling one and its height run.
+   - Upgrades to versions after v29. As with Gaia, a new release has to take over
+     at that height. So far, gaia-rs has no code to migrate a module or add one.
    - A window of the fee market of more than 2^32 blocks. Go then needs over
      32 GiB of memory, and crashes without it.
    - Transactions for which Go panics while it reads them. None is known.

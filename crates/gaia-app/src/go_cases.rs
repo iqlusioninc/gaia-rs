@@ -16,6 +16,7 @@ use sdk::router::MsgRouter;
 use sdk::store::{Kind, MultiStore};
 use sdk::{Context, ExecMode, Header, SdkError};
 use serde::Deserialize;
+use x_upgrade::NodeState;
 
 use crate::SHARED_MODULE_RULES;
 use crate::handshake::tests::{EmittedEvent, take_events};
@@ -169,6 +170,13 @@ fn run(
             crate::evidence::begin_block(ctx).map(|()| vec![])
         }
         "Proposals" => x_gov::end_block(ctx, router).map(|()| vec![]),
+        "Upgrade" => {
+            let node = &mut NodeState {
+                downgrade_verified: message.value.is_empty(),
+                ..NodeState::default()
+            };
+            crate::upgrade::pre_block(ctx, node).map(|()| vec![])
+        }
         "FeeMarket" => crate::feemarket::end_block(ctx).map(|()| vec![]),
         _ => router.handle(ctx, message).map(|answer| answer.value),
     });
@@ -258,7 +266,7 @@ pub(crate) fn repeat(fixtures: &str, seconds: i64) {
             }
         }
         let (result, mut gas) = run(ctx, router, &message, case.limit);
-        if ["Evidence", "FeeMarket", "Proposals"].contains(&case.r#type.as_str()) {
+        if ["Evidence", "FeeMarket", "Proposals", "Upgrade"].contains(&case.r#type.as_str()) {
             // There is no limit or record of it when a block begins or ends,
             // and Go reads some values more often.
             gas = case.gas;
