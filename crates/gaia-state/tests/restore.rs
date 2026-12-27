@@ -398,7 +398,8 @@ fn loading_code_checks_the_file_again_after_restore() {
     let path = state.join("wasm").join(hex::encode(digest));
     fs::create_dir(state.join("wasm")).unwrap();
     fs::write(&path, CLIENT).unwrap();
-    assert!(gaia_state::read_code(state, "wasm", &digest).is_err());
+    let error = gaia_state::read_code(state, "wasm", &digest).unwrap_err();
+    assert!(error.to_string().contains("wasm code checksum mismatch"));
     fs::File::create(&path)
         .unwrap()
         .set_len((64 << 20) + 1)

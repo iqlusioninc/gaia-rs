@@ -241,7 +241,7 @@ pub fn read_code_with_limit(
     let code = snapshots::read_snapshot_file(&path, limit.min(CODE_BYTES_MAX))?;
     ensure!(
         <[u8; 32]>::from(Sha256::digest(&code)) == *hash,
-        "its file has other code"
+        "{name} code checksum mismatch"
     );
     Ok(code)
 }
