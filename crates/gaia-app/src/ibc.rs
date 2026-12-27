@@ -278,14 +278,18 @@ pub(crate) fn submit_misbehaviour(
 
 /// The keeper's `UpdateClient`.
 fn update(ctx: &mut Context<'_>, contracts: &Contracts, id: &str, any: Option<&Any>) -> Result<()> {
-    let (client_type, heights) = if let Some(message) = light_client::client_message(any)? {
-        route_to(ctx, id, light_client::CLIENT_TYPE)?;
-        let client = WasmClient { contracts, id };
-        let status = client.status(ctx)?;
-        check_active("update", id, &status)?;
-        (light_client::CLIENT_TYPE, client.update(ctx, &message)?)
-    } else {
-        (TENDERMINT, update_tendermint(ctx, id, any)?)
+    let message = AnyClientMessage::unpack(any)?;
+    route_any(ctx, id)?;
+    let (client_type, heights) = match client_type(id) {
+        Some(client::LOCALHOST_CLIENT_ID) => return Err(localhost_update()),
+        Some(light_client::CLIENT_TYPE) => {
+            let client = WasmClient { contracts, id };
+            let status = client.status(ctx)?;
+            check_active("update", id, &status)?;
+            let message = message.for_contract(ctx, client)?;
+            (light_client::CLIENT_TYPE, client.update(ctx, &message)?)
+        }
+        _ => (TENDERMINT, update_tendermint(ctx, id, &message)?),
     };
     let mut attributes = vec![
         ("client_id", id.to_owned()),
@@ -340,33 +344,82 @@ pub(crate) fn check_relayer(ctx: &mut Context<'_>, id: &str, signer: &str) -> Re
     )))
 }
 
+/// A message for a client, which may be of another type than the client.
+enum AnyClientMessage {
+    Contract(light_client::ClientMessage),
+    Other(ClientMessage),
+}
+
+impl AnyClientMessage {
+    /// `UnpackClientMessage`.
+    fn unpack(any: Option<&Any>) -> Result<Self> {
+        Ok(match light_client::client_message(any)? {
+            Some(message) => Self::Contract(message),
+            None => Self::Other(ClientMessage::from_any(any)?),
+        })
+    }
+
+    /// The type of the message in Go.
+    fn go_type(&self) -> &'static str {
+        match self {
+            Self::Contract(_) => "*types.ClientMessage",
+            Self::Other(message) => message.go_type(),
+        }
+    }
+
+    /// What `VerifyClientMessage` of 08-wasm does before it asks the contract.
+    fn for_contract(
+        self,
+        ctx: &mut Context<'_>,
+        client: WasmClient<'_>,
+    ) -> Result<light_client::ClientMessage> {
+        let got = self.go_type();
+        if let Self::Contract(message) = self {
+            return Ok(message);
+        }
+        client.state(ctx)?;
+        Err(x_ibc::errors::ibc::invalid_type(format!(
+            "expected type: *types.ClientMessage, got: {got}"
+        )))
+    }
+
+    /// The message if it is for a Tendermint client.
+    fn for_tendermint(&self) -> Option<&tm::ClientMessage> {
+        match self {
+            Self::Other(ClientMessage::Tendermint(message)) => Some(message),
+            _ => None,
+        }
+    }
+}
+
+fn localhost_update() -> SdkError {
+    client_errors::update_client_failed(
+        "client message verification is unsupported by the localhost client",
+    )
+}
+
 /// The new heights, or `None` if the message proves misbehaviour.
 fn update_tendermint(
     ctx: &mut Context<'_>,
     id: &str,
-    message: Option<&Any>,
+    message: &AnyClientMessage,
 ) -> Result<Option<Vec<Height>>> {
-    let ClientMessage::Tendermint(message) = ClientMessage::from_any(message)? else {
-        return Err(unsupported("a solo machine's client message"));
-    };
-    if id == client::LOCALHOST_CLIENT_ID {
-        route_to(ctx, id, id)?;
-        return Err(client_errors::update_client_failed(
-            "client message verification is unsupported by the localhost client",
-        ));
-    }
-    active_client(ctx, "update", id)?;
+    let status = status(ctx, id)?;
+    check_active("update", id, &status)?;
     let state = client_state(ctx, id)?;
-    tm::verify_client_message(ctx, id, &state, &message)?;
+    let message = message
+        .for_tendermint()
+        .ok_or_else(|| client_errors::invalid_client_type(""))?;
+    tm::verify_client_message(ctx, id, &state, message)?;
     // Go loads the state again for each step, which costs gas.
     client_state(ctx, id)?;
-    let misbehaves = tm::check_for_misbehaviour(ctx, id, &message)?;
+    let misbehaves = tm::check_for_misbehaviour(ctx, id, message)?;
     let state = client_state(ctx, id)?;
     if misbehaves {
         tm::update_state_on_misbehaviour(ctx, id, &state)?;
         return Ok(None);
     }
-    tm::update_state(ctx, id, &state, &message).map(Some)
+    tm::update_state(ctx, id, &state, message).map(Some)
 }
 
 /// What the other chain has at a key, or that it has nothing there.
