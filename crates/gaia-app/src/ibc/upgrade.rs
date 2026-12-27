@@ -41,7 +41,7 @@ pub(crate) fn upgrade_client(
         route_to(ctx, id, CLIENT_TYPE)?;
         let client = WasmClient { contracts, id };
         let status = client.status(ctx)?;
-        check_active("upgrade", id, status)?;
+        check_active("upgrade", id, &status)?;
         client.upgrade(ctx, msg).map_err(failed)?;
         (CLIENT_TYPE, client.stored_height(ctx)?)
     } else {

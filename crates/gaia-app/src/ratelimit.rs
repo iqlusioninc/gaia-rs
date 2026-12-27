@@ -12,7 +12,6 @@ use sdk::error::{go_panic, sdk as errors};
 use sdk::event::event;
 use sdk::{Context, Result, SdkError, time};
 use x_ibc::channel;
-use x_ibc::client::Status;
 use x_ibc::router::Acknowledgement;
 use x_transfer::relay::{PacketData, acc_address};
 
@@ -291,7 +290,7 @@ pub(crate) fn add(
     let channel = &msg.channel_or_client_id;
     // A client that does not exist is not unauthorized if its type is allowed.
     if channel::get_channel(ctx, x_transfer::PORT_ID, channel)?.is_none()
-        && ibc::client_status(ctx, contracts, channel)? == Status::Unauthorized
+        && ibc::client_status(ctx, contracts, channel)? == ibc::Status::UNAUTHORIZED
     {
         return Err(SdkError::new(STORE, 6, "channel does not exist"));
     }

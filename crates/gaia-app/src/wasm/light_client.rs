@@ -14,7 +14,7 @@ use prost::{Message, Name};
 use sdk::error::go_panic;
 use sdk::{Context, Result, SdkError};
 use serde::Serialize;
-use x_ibc::client::{self, Status};
+use x_ibc::client;
 use x_ibc::errors::client as client_errors;
 use x_ibc::{height, host};
 
@@ -25,7 +25,7 @@ use super::response::{self, ContractResult, Response};
 use super::vm::{Contracts, Host, Keys, Owner};
 use super::{Env, PINNED_INSTANCE_COST, charge, go_json, query, vm_gas_left};
 use crate::go_json::{self as json, Bytes, List, structs};
-use crate::ibc::{self, MsgUpgradeClient, check_later, read_as};
+use crate::ibc::{self, MsgUpgradeClient, Status, check_later, read_as};
 
 pub(crate) const CLIENT_TYPE: &str = "08-wasm";
 /// Has the hashes of the codes that clients may use.
@@ -432,25 +432,18 @@ impl WasmClient<'_> {
 
     pub(crate) fn status(self, ctx: &mut Context<'_>) -> Result<Status> {
         let Some(state) = client_state(ctx, self.id)? else {
-            return Ok(Status::Unknown);
+            return Ok(Status::UNKNOWN);
         };
         if !code::is_stored(ctx, &state.checksum)? {
-            return Ok(Status::Unauthorized);
+            return Ok(Status::UNAUTHORIZED);
         }
         let Ok(answer) = self.query(ctx, &state, &QueryMsg::Status {})? else {
-            return Ok(Status::Unknown);
+            return Ok(Status::UNKNOWN);
         };
         let Ok(result) = json::read_as::<StatusResult>(&answer) else {
-            return Ok(Status::Unknown);
+            return Ok(Status::UNKNOWN);
         };
-        Ok(match result.status.as_str() {
-            "Active" => Status::Active,
-            "Frozen" => Status::Frozen,
-            "Expired" => Status::Expired,
-            "Unauthorized" => Status::Unauthorized,
-            // Go keeps any other text for its logs.
-            _ => Status::Unknown,
-        })
+        Ok(Status::new(result.status))
     }
 
     /// `GetClientLatestHeight`.
@@ -489,7 +482,7 @@ impl WasmClient<'_> {
     pub(crate) fn check(self, ctx: &mut Context<'_>, doing: &str) -> Result<()> {
         ibc::route_to(ctx, self.id, CLIENT_TYPE)?;
         let status = self.status(ctx)?;
-        ibc::check_active(doing, self.id, status)
+        ibc::check_active(doing, self.id, &status)
     }
 
     /// The light client module's `VerifyMembership`: proves that the other
@@ -856,13 +849,13 @@ pub(crate) mod tests {
         let active = Binary::new(br#"{"status":"Active"}"#.to_vec());
         let response = json!({ "ok": active }).to_string();
         with_client(&response, |ctx, client, state| {
-            assert_eq!(client.status(ctx).unwrap(), Status::Active);
+            assert_eq!(client.status(ctx).unwrap(), Status::ACTIVE);
             let key = [&[0], state.checksum.as_slice()].concat();
             ctx.delete(STORE, &key).unwrap();
-            assert_eq!(client.status(ctx).unwrap(), Status::Unauthorized);
+            assert_eq!(client.status(ctx).unwrap(), Status::UNAUTHORIZED);
         });
         with_client(r#"{"error":"broken"}"#, |ctx, client, _| {
-            assert_eq!(client.status(ctx).unwrap(), Status::Unknown);
+            assert_eq!(client.status(ctx).unwrap(), Status::UNKNOWN);
         });
     }
 

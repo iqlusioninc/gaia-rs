@@ -14,6 +14,8 @@ pub(crate) use recover::{MsgRecoverClient, recover_client};
 pub(crate) use upgrade::{MsgUpgradeClient, check_later, read_as, upgrade_client};
 pub(crate) use validate::{as_in_v10, client_identifier, connection_counterparty, validate_basic};
 
+use std::borrow::Cow;
+
 use celestia_core_proto::abci::Event;
 use celestia_proto::Any;
 use celestia_proto::ibc::core::channel::v1::{
@@ -34,7 +36,7 @@ use sdk::context::Checkpoint;
 use sdk::error::go_panic;
 use sdk::event::event;
 use sdk::{Context, Result, SdkError};
-use x_ibc::client::{ClientMessage, ClientState, Status};
+use x_ibc::client::{ClientMessage, ClientState};
 use x_ibc::errors::{
     channel as channel_errors, client as client_errors, connection as connection_errors,
 };
@@ -153,6 +155,25 @@ fn parse_identifier(id: &str) -> Result<&str> {
     Ok(name)
 }
 
+/// `exported.Status`. A client in `CosmWasm` can return any text, which ends up
+/// in errors, and with them in the acknowledgements of forwarded packets.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Status(Cow<'static, str>);
+
+impl Status {
+    pub(crate) const ACTIVE: Self = Self(Cow::Borrowed("Active"));
+    pub(crate) const UNKNOWN: Self = Self(Cow::Borrowed("Unknown"));
+    pub(crate) const UNAUTHORIZED: Self = Self(Cow::Borrowed("Unauthorized"));
+
+    pub(crate) fn new(status: String) -> Self {
+        Self(Cow::Owned(status))
+    }
+
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 /// `GetClientStatus`, for a client of any type.
 pub(crate) fn client_status(
     ctx: &mut Context<'_>,
@@ -160,16 +181,16 @@ pub(crate) fn client_status(
     id: &str,
 ) -> Result<Status> {
     let Some(client_type) = client_type(id) else {
-        return Ok(Status::Unauthorized);
+        return Ok(Status::UNAUTHORIZED);
     };
     if !client::is_allowed_client(&client::get_params(ctx)?, client_type) {
-        return Ok(Status::Unauthorized);
+        return Ok(Status::UNAUTHORIZED);
     }
     match client_type {
         TENDERMINT => status(ctx, id),
         light_client::CLIENT_TYPE => WasmClient { contracts, id }.status(ctx),
-        client::LOCALHOST_CLIENT_ID => Ok(Status::Active),
-        _ => Ok(Status::Unauthorized),
+        client::LOCALHOST_CLIENT_ID => Ok(Status::ACTIVE),
+        _ => Ok(Status::UNAUTHORIZED),
     }
 }
 
@@ -178,7 +199,7 @@ pub(crate) fn client_status(
 fn active_client(ctx: &mut Context<'_>, doing: &str, client_id: &str) -> Result<()> {
     route(ctx, client_id)?;
     let status = status(ctx, client_id)?;
-    check_active(doing, client_id, status)
+    check_active(doing, client_id, &status)
 }
 
 /// The same for connections and channels, which have other errors.
@@ -188,7 +209,7 @@ pub(crate) fn check_status(
     client_id: &str,
 ) -> Result<()> {
     let status = client_status(ctx, contracts, client_id)?;
-    if status == Status::Active {
+    if status == Status::ACTIVE {
         return Ok(());
     }
     Err(client_errors::client_not_active(format!(
@@ -199,13 +220,16 @@ pub(crate) fn check_status(
 
 pub(crate) fn status(ctx: &mut Context<'_>, client_id: &str) -> Result<Status> {
     match tendermint_state(ctx, client_id)? {
-        Some(state) => tm::status(ctx, client_id, &state),
-        None => Ok(Status::Unknown),
+        Some(state) => {
+            let status = tm::status(ctx, client_id, &state)?;
+            Ok(Status(Cow::Borrowed(status.as_str())))
+        }
+        None => Ok(Status::UNKNOWN),
     }
 }
 
-pub(crate) fn check_active(doing: &str, client_id: &str, status: Status) -> Result<()> {
-    if status == Status::Active {
+pub(crate) fn check_active(doing: &str, client_id: &str, status: &Status) -> Result<()> {
+    if *status == Status::ACTIVE {
         return Ok(());
     }
     Err(client_errors::client_not_active(format!(
@@ -254,7 +278,7 @@ fn update(ctx: &mut Context<'_>, contracts: &Contracts, id: &str, any: Option<&A
         route_to(ctx, id, light_client::CLIENT_TYPE)?;
         let client = WasmClient { contracts, id };
         let status = client.status(ctx)?;
-        check_active("update", id, status)?;
+        check_active("update", id, &status)?;
         (light_client::CLIENT_TYPE, client.update(ctx, message)?)
     } else {
         (TENDERMINT, update_tendermint(ctx, id, any)?)
@@ -521,7 +545,7 @@ pub(crate) fn send_packet(
         id: &client,
     };
     let status = light_client.status(ctx)?;
-    check_active("send packet using", &client, status)?;
+    check_active("send packet using", &client, &status)?;
     let latest = light_client.latest_height(ctx)?;
     if height::is_zero(&latest) {
         return Err(client_errors::invalid_height(format!(
@@ -1240,10 +1264,10 @@ mod tests {
             "client recovery failed: cannot recover client using substitute client \
              (07-tendermint-3) with status Unknown: client state is not active"
         );
-        assert_eq!(status(ctx, old).unwrap(), Status::Expired);
+        assert_eq!(status(ctx, old).unwrap().as_str(), "Expired");
         ctx.events.take();
         recover_client(ctx, contracts, &message(old, new)).unwrap();
-        assert_eq!(status(ctx, old).unwrap(), Status::Active);
+        assert_eq!(status(ctx, old).unwrap(), Status::ACTIVE);
         let events = ctx.events.take();
         assert_eq!(events[0].r#type, "recover_client");
         assert_eq!(events[0].attributes[0].value, old);

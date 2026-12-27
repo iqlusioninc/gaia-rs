@@ -5,11 +5,12 @@ pub(crate) use celestia_proto::ibc::core::client::v1::MsgRecoverClient;
 use celestia_proto::ibc::core::client::v1::MsgRecoverClientResponse;
 use sdk::event::event;
 use sdk::{Context, Result, SdkError};
-use x_ibc::client::{ClientState, LOCALHOST_CLIENT_ID, Status};
+use x_ibc::client::{ClientState, LOCALHOST_CLIENT_ID};
 use x_ibc::errors::client as client_errors;
 use x_ibc::height;
 use x_ibc::lightclients::tendermint as tm;
 
+use super::Status;
 use super::{TENDERMINT, client_state, client_type, route, route_to, status};
 use crate::params::check_signer;
 use crate::wasm::Contracts;
@@ -52,18 +53,18 @@ fn recover(
     let in_wasm = |id| (kind == CLIENT_TYPE).then_some(WasmClient { contracts, id });
     let status = |ctx: &mut Context<'_>, id| match in_wasm(id) {
         Some(client) => client.status(ctx),
-        None if kind == LOCALHOST_CLIENT_ID => Ok(Status::Active),
+        None if kind == LOCALHOST_CLIENT_ID => Ok(Status::ACTIVE),
         None => status(ctx, id),
     };
     let found = status(ctx, subject)?;
-    if found == Status::Active {
+    if found == Status::ACTIVE {
         return Err(client_errors::invalid_recovery_client(format!(
             "cannot recover subject client ({subject}) with status {}",
             found.as_str()
         )));
     }
     let found = status(ctx, substitute)?;
-    if found != Status::Active {
+    if found != Status::ACTIVE {
         return Err(client_errors::client_not_active(format!(
             "cannot recover client using substitute client ({substitute}) with status {}",
             found.as_str()

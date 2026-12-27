@@ -27,7 +27,7 @@ use prost::{Message, Name};
 use sdk::error::go_panic;
 use sdk::event::event;
 use sdk::{Context, Result, SdkError};
-use x_ibc::client::{ClientState, Status};
+use x_ibc::client::ClientState;
 use x_ibc::errors::{
     channel as channel_errors, client as client_errors, commitment as commitment_errors,
     connection as connection_errors, ibc as ibc_errors, port as port_errors,
@@ -244,7 +244,7 @@ pub(crate) fn create_client(
         tm::initialize(ctx, &id, &state, &consensus)?;
         ibc::status(ctx, &id)?
     };
-    if status != Status::Active {
+    if status != ibc::Status::ACTIVE {
         return Err(client_errors::client_not_active(format!(
             "cannot create client ({id}) with status {}",
             status.as_str()

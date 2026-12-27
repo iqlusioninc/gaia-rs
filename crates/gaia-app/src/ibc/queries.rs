@@ -12,10 +12,11 @@ use kvstore::GasMeter;
 use prost::{Message, Name};
 use sdk::Context;
 use sdk::error::{go_panic, internal};
-use x_ibc::client::{self, Status};
+use x_ibc::client;
 use x_ibc::errors::client as client_errors;
 use x_ibc::{connection, height, host};
 
+use super::Status;
 use super::light_clients::LightClient;
 use super::validate::client_identifier;
 use super::{parse_identifier, route_any, tendermint_state};
@@ -235,7 +236,7 @@ fn prove(
     route_any(ctx, id).map_err(|e| not_found(e.log))?;
     let client = LightClient { contracts, id };
     let status = client.status(ctx)?;
-    if status != Status::Active {
+    if status != Status::ACTIVE {
         let log = format!(
             "cannot verify membership using client ({id}) with status {}",
             status.as_str()

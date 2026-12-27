@@ -4,10 +4,11 @@ use celestia_proto::ibc::core::client::v1::Height;
 use celestia_proto::ibc::core::commitment::v1::MerklePath;
 use sdk::error::go_panic;
 use sdk::{Context, Result, SdkError};
-use x_ibc::client::{self, LOCALHOST_CLIENT_ID, Status};
+use x_ibc::client::{self, LOCALHOST_CLIENT_ID};
 use x_ibc::errors::client as client_errors;
 use x_ibc::lightclients::tendermint as tm;
 
+use super::Status;
 use super::{active_client, client_state, client_status, client_type, route, route_to, verifying};
 use crate::wasm::Contracts;
 use crate::wasm::light_client::{self, WasmClient};

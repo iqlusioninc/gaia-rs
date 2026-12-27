@@ -123,11 +123,8 @@ fn send_on(
         if error.is_panic() {
             return error;
         }
-        if error.log.contains('%') {
-            // Go uses the text as a format string.
-            return unsupported("a percent sign in the error of a forwarded packet");
-        }
-        sdk::error::sdk::insufficient_funds(error.log)
+        // Go uses the text as a format string.
+        sdk::error::sdk::insufficient_funds(format::without_arguments(&error.log))
     })?;
     let key = refund_packet_key(&metadata.channel, &metadata.port, sent.sequence);
     set_in_flight_packet(ctx, &key, original)

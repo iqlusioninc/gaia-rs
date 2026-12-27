@@ -175,22 +175,6 @@ fn run(
     (result, gas)
 }
 
-/// Go's error without the place in its code, and without the status that a
-/// client's contract made up. Both are only in the log.
-fn without_details(log: &str) -> String {
-    let log = log
-        .split_once(" [cosmos/ibc-go/")
-        .map_or(log, |(log, _)| log);
-    let known = ["Active", "Frozen", "Expired", "Unauthorized", "Unknown"];
-    match log.split_once(" with status ") {
-        Some((before, after)) if !known.iter().any(|status| after.starts_with(status)) => {
-            let after = after.split_once(':').map_or("", |(_, after)| after);
-            format!("{before} with status Unknown:{after}")
-        }
-        _ => log.to_owned(),
-    }
-}
-
 /// Fails if a message has another result here than in Go. They run at a time
 /// in seconds.
 pub(crate) fn repeat(fixtures: &str, seconds: i64) {
@@ -296,8 +280,13 @@ pub(crate) fn repeat(fixtures: &str, seconds: i64) {
             (Some(ours), Some(gos)) if gos.0 == "commitment" => {
                 (&ours.0, ours.1) == (&gos.0, gos.1)
             }
-            (Some(ours), Some(gos)) if gos.0 == "client" || gos.1 == 111_222 => {
-                (&ours.0, ours.1, &ours.2) == (&gos.0, gos.1, &without_details(&gos.2))
+            // Go also says where in its code it panicked.
+            (Some(ours), Some(gos)) if gos.1 == 111_222 => {
+                let log = gos
+                    .2
+                    .split_once(" [cosmos/ibc-go/")
+                    .map_or(&*gos.2, |(log, _)| log);
+                (&ours.0, ours.1, &*ours.2) == (&gos.0, gos.1, log)
             }
             // Go's has the message as text. No other node sees it.
             (Some(ours), Some(gos)) if gos.2.starts_with("failed to execute message; ") => {

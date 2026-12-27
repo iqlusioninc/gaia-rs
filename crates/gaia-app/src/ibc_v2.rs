@@ -10,7 +10,6 @@ use sdk::error::go_panic;
 use sdk::event::event;
 use sdk::{Context, Result, SdkError};
 use sha2::{Digest, Sha256};
-use x_ibc::client::Status;
 use x_ibc::errors::{client as client_v1_errors, commitment as commitment_errors};
 use x_ibc::{height, host};
 
@@ -502,7 +501,7 @@ fn send(ctx: &mut Context<'_>, contracts: &Contracts, msg: &MsgSendPacket) -> Re
 
     let client = LightClient { contracts, id };
     let status = client.status(ctx)?;
-    if status != Status::Active {
+    if status != crate::ibc::Status::ACTIVE {
         let log = format!("client ({id}) status is {}", status.as_str());
         return Err(client_v1_errors::client_not_active(log));
     }

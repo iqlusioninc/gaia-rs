@@ -114,6 +114,22 @@ func TestTransferPackets(t *testing.T) {
 		require.NoError(t, err)
 		receive(object("memo", string(quoted), ""))
 	}
+	// Forwards over clients that return any status, which Go uses as a format
+	for i, status := range []string{"Frozen", "", "odd", "%s", "100%", "%%", "%[1]d %d", "%*.*f", "%5.3x%", "a%-", "%99999999999d", "é%é", "\"<>&\n"} {
+		answer, err := json.Marshal(map[string]any{"status": status, "timestamp": 1})
+		require.NoError(t, err)
+		code := Contract{response: fine, answer: `{"ok":"` + base64.StdEncoding.EncodeToString(answer) + `"}`}.code()
+		client, link, id := fmt.Sprintf("08-wasm-%d", i+1), fmt.Sprintf("connection-%d", i+1), fmt.Sprintf("channel-%d", i+1)
+		r.after("store a client with the status "+status, ibcwasm.NewMsgStoreCode(gov, code), func(ctx sdk.Context) {
+			app.IBCKeeper.ClientKeeper.SetClientState(ctx, client, &ibcwasm.ClientState{Data: []byte("data"), Checksum: checksumOf(code), LatestHeight: height})
+			app.IBCKeeper.ConnectionKeeper.SetConnection(ctx, link, connection.NewConnectionEnd(connection.OPEN, client, connection.NewCounterparty("07-tendermint-5", "connection-7", commitment.NewMerklePrefix([]byte("ibc"))), connection.GetCompatibleVersions(), 0))
+			app.IBCKeeper.ChannelKeeper.SetChannel(ctx, "transfer", id, channel.NewChannel(channel.OPEN, channel.UNORDERED, channel.NewCounterparty("transfer", "channel-9"), []string{link}, "ics20-1"))
+			app.IBCKeeper.ChannelKeeper.SetNextSequenceSend(ctx, "transfer", id, 1)
+		})
+		memo, err := json.Marshal(`{"forward":{"receiver":"b","port":"transfer","channel":"` + id + `"}}`)
+		require.NoError(t, err)
+		receive(object("memo", string(memo), ""))
+	}
 	// Contracts that hear of a packet, among them some for which Go panics
 	codes := [][]byte{asker("ibc_destination_callback"), Contract{response: `{"error":"no"}`, migrate: "ibc_destination_callback"}.code(), Contract{response: fine, migrate: "ibc_destination_callback", crashes: true}.code()}
 	for _, response := range oddCallbacks {
