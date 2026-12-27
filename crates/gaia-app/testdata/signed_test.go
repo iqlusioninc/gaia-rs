@@ -283,7 +283,7 @@ func (r signedRecorder) check(c *Case) {
 	require.NoError(r.t, err)
 	c.Gas, c.Wanted, c.Data = uint64(res.GasUsed), uint64(res.GasWanted), res.Data
 	if res.Code != 0 {
-		text, _, _ := strings.Cut(res.Log, "\nstack:")
+		text, _, _ := strings.Cut(strings.ReplaceAll(res.Log, "\u00a0", " "), "\nstack:")
 		c.Error = []any{res.Codespace, res.Code, text}
 	}
 	// Go has them after some errors as well.

@@ -251,6 +251,10 @@ fn min_gas_price(ctx: &mut Context<'_>) -> Result<LegacyDec> {
 
 /// `GetTxPriority`. Only the mempool uses the priority, but it can panic.
 fn check_priority(fee: &Coin, gas_limit: u64, price: &LegacyDec) -> Result<()> {
+    // Only when simulating.
+    if gas_limit == 0 {
+        return Ok(());
+    }
     if price.is_zero() {
         return match fee.amount.to_i64() {
             Some(_) => Ok(()),
@@ -411,6 +415,11 @@ fn deduct_fee(ctx: &mut Context<'_>, tx: &Tx) -> Result<()> {
     let paid = Coins(given);
     let payer = payer(ctx, tx, &paid)?;
     if paid.iter().any(|coin| !coin.is_zero()) {
+        if !paid.is_valid() {
+            return Err(errors::insufficient_fee(format!(
+                "invalid fee amount: {paid}"
+            )));
+        }
         x_bank::send_from_account_to_module(ctx, &payer, "fee_collector", &paid).map_err(|e| {
             if e.is_panic() || (e.codespace == "sdk" && e.code == 11) {
                 return e;

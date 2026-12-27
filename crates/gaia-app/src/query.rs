@@ -398,7 +398,7 @@ fn simulate(checks: &Checks, request: &RequestQuery) -> ResponseQuery {
     let answer = SimulateRequest::decode(&*request.data)
         .map_err(|e| QueryError::Decode(e.to_string()))
         .and_then(|request| {
-            let empty = || grpc_query::invalid_arg("empty txBytes is not allowed");
+            let empty = || grpc_query::error::invalid_arg("empty txBytes is not allowed");
             request.tx_bytes.or(request.tx).ok_or_else(empty)
         });
     let result = match answer.map(|tx| checks.simulate(&tx)) {
@@ -617,8 +617,8 @@ mod tests {
             (params, 3, false, "sdk", 26),
             (params, 1, true, "sdk", 18),
             ("/cosmos.other.v1.Query/Params", 0, false, CODESPACE, 1),
-            // No block was committed since the start.
-            (SIMULATE, 0, false, "sdk", 6),
+            // Not a request.
+            (SIMULATE, 0, false, "sdk", 18),
         ] {
             let answer = ask(&app, path, b"a", height, prove);
             assert_eq!(
@@ -629,5 +629,8 @@ mod tests {
         }
         let answer = ask(&app, "/store/bank/key", b"", 0, false);
         assert_eq!((&*answer.codespace, answer.code), ("store", 3));
+        // No block was committed since the start.
+        let answer = ask(&app, SIMULATE, &[0x12, 1, 0], 0, false);
+        assert_eq!((&*answer.codespace, answer.code), (CODESPACE, 1));
     }
 }

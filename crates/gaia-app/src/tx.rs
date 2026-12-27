@@ -50,14 +50,22 @@ impl BlockGas {
 
 /// Runs `f` until it returns, runs out of gas or panics (in Go). The `bool`
 /// is whether it returned.
+///
+/// `simulated` is the gas limit of a transaction whose ante handler is
+/// simulated: what recovers there does not see that a block limits the gas.
 fn catch<T>(
     ctx: &mut Context<'_>,
+    simulated: Option<u64>,
     f: impl FnOnce(&mut Context<'_>) -> Result<T>,
 ) -> (Result<T>, bool) {
     match unwind::scope(|| f(ctx)) {
         (_, Some(Unwind::OutOfGas)) => {
-            let wanted = ctx.gas.limit().unwrap_or(0);
-            let (location, used) = wasm::settle_out_of_gas(&mut ctx.gas);
+            let mut wanted = ctx.gas.limit().unwrap_or(0);
+            let (location, mut used) = wasm::settle_out_of_gas(&mut ctx.gas);
+            if let Some(limit) = simulated {
+                (wanted, used) = (limit, 0);
+                ctx.gas = GasMeter::infinite();
+            }
             let error = errors::out_of_gas(format!(
                 "out of gas in location: {location}; gasWanted: {wanted}, gasUsed: {used}"
             ));
@@ -129,6 +137,9 @@ pub(crate) fn simulate(ctx: &mut Context<'_>, contracts: &Contracts, tx: &[u8]) 
     let mut result = run_alone(ctx, contracts, tx);
     discard_to(ctx, depth);
     ctx.mode = mode;
+    if result.code != 0 {
+        result.events.clear();
+    }
     for attribute in (result.events.iter_mut()).flat_map(|event| &mut event.attributes) {
         attribute.index = false;
     }
@@ -242,7 +253,7 @@ fn run_phases(
     let branch = ctx.branch();
     let (messages, returned) = if runs_messages(ctx.mode) {
         let router = Router::new(contracts, index, block_gas.consumed);
-        catch(ctx, |ctx| run_messages(ctx, router, tx.gogo_msgs()))
+        catch(ctx, None, |ctx| run_messages(ctx, router, tx.gogo_msgs()))
     } else {
         // Whether the messages succeed is not checked.
         (Ok((vec![], vec![])), true)
@@ -250,7 +261,7 @@ fn run_phases(
     ctx.events.take();
     let result = if returned {
         // The post handler also runs after a message that failed.
-        let (paid, _) = catch(ctx, |ctx| feemarket::pay_fee(ctx, &tx));
+        let (paid, _) = catch(ctx, None, |ctx| feemarket::pay_fee(ctx, &tx));
         match (messages, paid) {
             (Ok((data, mut events)), Ok(())) => {
                 events.append(&mut ctx.events.take());
@@ -370,7 +381,8 @@ fn prepare(
 }
 
 /// Runs the ante handler on a branch, and returns the gas limit and the
-/// transaction's index, which a simulation does not have. After an error, `ctx.gas` is the meter that Go reports.
+/// transaction's index, which a simulation does not have. After an error,
+/// `ctx.gas` is the meter that Go reports.
 fn run_ante(
     ctx: &mut Context<'_>,
     contracts: &Contracts,
@@ -381,7 +393,9 @@ fn run_ante(
     let depth = ctx.multistore().depth();
     let branch = ctx.branch();
     let mut failed = None;
-    let (result, returned) = catch(ctx, |ctx| {
+    let limit = tx.auth_info.fee.as_ref().map_or(0, |fee| fee.gas_limit);
+    let simulated = (ctx.mode == ExecMode::Simulate).then_some(limit);
+    let (result, returned) = catch(ctx, simulated, |ctx| {
         ante(ctx, contracts, tx).map_err(|fail| match fail {
             Fail::Panic(log) => sdk::error::go_panic(log),
             Fail::Err(error) => error,
