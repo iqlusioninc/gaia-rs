@@ -1,6 +1,8 @@
 //! The version 2 of IBC, whose packets go between clients without channels.
 //! In Gaia only transfers use it.
 
+pub(crate) mod queries;
+
 use std::sync::LazyLock;
 
 use celestia_proto::ibc::core::channel::v1::{Packet as PacketV1, ResponseResultType};
@@ -321,6 +323,10 @@ fn packet_key(client: &str, kind: u8, sequence: u64) -> Vec<u8> {
     [client.as_bytes(), &[kind], &sequence.to_be_bytes()].concat()
 }
 
+fn next_sequence_key(client: &str) -> Vec<u8> {
+    format!("nextSequenceSend/{client}").into_bytes()
+}
+
 /// `CommitPacket`.
 fn commit(packet: &Packet) -> [u8; 32] {
     let hash = |bytes: &[u8]| <[u8; 32]>::from(Sha256::digest(bytes));
@@ -472,7 +478,7 @@ fn send(ctx: &mut Context<'_>, contracts: &Contracts, msg: &MsgSendPacket) -> Re
     let (id, timeout) = (msg.source_client.as_str(), msg.timeout_timestamp);
     let counterparty = counterparty(ctx, id)?;
     check_timeout(timeout, ctx.header.time.seconds)?;
-    let key = format!("nextSequenceSend/{id}").into_bytes();
+    let key = next_sequence_key(id);
     let sequence = match ctx.get(STORE, &key)? {
         Some(bytes) if !bytes.is_empty() => u64::from_be_bytes(
             bytes
