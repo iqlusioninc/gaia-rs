@@ -29,6 +29,7 @@ panic = "warn"
 # `x_auth::set_module_accounts`, whole errors of failed proposals, the proof
 # checks of ibc-go v10, and queries for chains other than Celestia.
 [workspace.dependencies]
+abci-server = { git = "https://github.com/zmanian/celestia-rs", rev = "a78aa57d54534d66be17c011273e66e39fab2835" }
 celestia-core-proto = { git = "https://github.com/zmanian/celestia-rs", rev = "a78aa57d54534d66be17c011273e66e39fab2835" }
 celestia-proto = { git = "https://github.com/zmanian/celestia-rs", rev = "a78aa57d54534d66be17c011273e66e39fab2835" }
 gojson = { git = "https://github.com/zmanian/celestia-rs", rev = "a78aa57d54534d66be17c011273e66e39fab2835" }
@@ -84,5 +85,6 @@ serde_json = "1"
 sha2 = "0.10"
 stacker = "0.1.21"
 tempfile = "3"
+tokio = { version = "1", features = ["net", "rt-multi-thread"] }
 wasmer = { version = "=7.6.0", default-features = false, features = ["singlepass"] }
 wat = "1"
