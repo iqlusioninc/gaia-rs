@@ -18,5 +18,4 @@ cosmos-sdk-proofs.workspace = true
 ctypes.workspace = true
 hex.workspace = true
 light.workspace = true
-multistore.workspace = true
 serde_json.workspace = true

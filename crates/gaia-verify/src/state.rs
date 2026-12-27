@@ -4,8 +4,8 @@
 //! the Merkle root of the root hashes of every IAVL store.
 
 use anyhow::{Context as _, Result, anyhow, ensure};
+use cosmos_sdk_proofs::commit::{CommitId, StoreInfo, commit_info_hash};
 use cosmos_sdk_proofs::{CommitmentOp, ProofOp, StoreProof};
-use multistore::{CommitId, StoreInfo};
 
 use crate::source::{Source, bytes, int};
 
@@ -138,7 +138,7 @@ pub fn store_roots(
             }),
         });
     }
-    let rebuilt = multistore::commit_info_hash(&infos).map_err(|e| anyhow!("app hash: {e}"))?;
+    let rebuilt = commit_info_hash(&infos).map_err(|e| anyhow!("app hash: {e}"))?;
     ensure!(
         rebuilt == app_hash,
         "the app hash rebuilt from {} stores is {}, not {}",

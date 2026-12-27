@@ -24,8 +24,10 @@ join the P2P network or validate. Do not use it to secure funds.
   the first block that needs something not implemented.
 - **`gaia_verify::state::get`** reads one key with a proof that it is present
   or absent. The shared [Cosmos SDK proof library](https://github.com/iqlusioninc/cosmos-sdk-rs)
-  checks the IAVL operation and its multistore commitment. Gaia checks the
-  response height, signed header and complete set of application stores.
+  checks the IAVL operation and its multistore commitment. Gaia chooses the
+  complete store list and checks the response height and signed header.
+  The verifier rebuilds the app hash from those roots without mounting
+  IAVL trees or opening an application database.
 
 `follow` checks transaction results against what the validators signed;
 `replay` recomputes them. See the [roadmap](docs/roadmap.md) for what is missing.

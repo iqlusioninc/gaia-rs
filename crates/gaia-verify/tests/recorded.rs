@@ -203,6 +203,24 @@ fn rebuilds_the_app_hash_from_the_v29_stores() {
 }
 
 #[test]
+fn store_inventory_hashes_in_name_order_but_returns_request_order() {
+    let source = Recorded::load();
+    let hash = app_hash();
+    let mut names = state::STORES_V29;
+    names.reverse();
+    let roots = state::store_roots(&source, &names, HEIGHT, &hash).unwrap();
+    for (info, name) in roots.iter().zip(names) {
+        assert_eq!(info.name, name);
+        assert_eq!(info.commit_id.unwrap().version, HEIGHT);
+    }
+    let repeated = state::store_roots(&source, &["bank", "bank"], HEIGHT, &hash);
+    assert_eq!(
+        repeated.unwrap_err().to_string(),
+        "app hash: duplicate store name: bank"
+    );
+}
+
+#[test]
 fn proves_present_and_absent_keys() {
     let app_hash = app_hash();
     let get = |source: &Recorded, key: &[u8]| state::get(source, "bank", key, HEIGHT, &app_hash);

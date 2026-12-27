@@ -29,7 +29,7 @@ panic = "warn"
 # `x_auth::set_module_accounts`, whole errors of failed proposals, the proof
 # checks of ibc-go v10, and queries for chains other than Celestia.
 [workspace.dependencies]
-cosmos-sdk-proofs = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "3d1a2a11af7751cf599cf4385926e82f3e33fdb8" }
+cosmos-sdk-proofs = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "b5388d37a1faab782e11ee6dbfabb83708afa502" }
 celestia-core-proto = { git = "https://github.com/zmanian/celestia-rs", rev = "a78aa57d54534d66be17c011273e66e39fab2835" }
 celestia-proto = { git = "https://github.com/zmanian/celestia-rs", rev = "a78aa57d54534d66be17c011273e66e39fab2835" }
 gojson = { git = "https://github.com/zmanian/celestia-rs", rev = "a78aa57d54534d66be17c011273e66e39fab2835" }
@@ -41,7 +41,6 @@ protobuf-wkt = { git = "https://github.com/zmanian/celestia-rs", rev = "a78aa57d
 ctypes = { git = "https://github.com/zmanian/celestia-rs", rev = "a78aa57d54534d66be17c011273e66e39fab2835" }
 iavl = { git = "https://github.com/zmanian/celestia-rs", rev = "a78aa57d54534d66be17c011273e66e39fab2835" }
 grpc-query = { git = "https://github.com/zmanian/celestia-rs", rev = "a78aa57d54534d66be17c011273e66e39fab2835", default-features = false }
-ics23-proofs = { git = "https://github.com/zmanian/celestia-rs", rev = "a78aa57d54534d66be17c011273e66e39fab2835" }
 kvdb = { git = "https://github.com/zmanian/celestia-rs", rev = "a78aa57d54534d66be17c011273e66e39fab2835", features = ["rocksdb"] }
 light = { git = "https://github.com/zmanian/celestia-rs", rev = "a78aa57d54534d66be17c011273e66e39fab2835" }
 multistore = { git = "https://github.com/zmanian/celestia-rs", rev = "a78aa57d54534d66be17c011273e66e39fab2835" }
