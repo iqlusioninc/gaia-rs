@@ -8,7 +8,6 @@ use sdk::coins::Coins;
 use sdk::error::sdk as errors;
 use sdk::{Context, SdkError};
 use serde::Serialize;
-use sha2::{Digest, Sha256};
 use x_auth::Account;
 
 use super::administer::{
@@ -563,12 +562,7 @@ pub(super) fn predictable_address(
 
 /// `address.Module`, for x/wasm.
 fn module_address(key: &[u8]) -> Vec<u8> {
-    Sha256::new()
-        .chain_update(Sha256::digest(b"module"))
-        .chain_update(b"wasm\0")
-        .chain_update(key)
-        .finalize()
-        .to_vec()
+    sdk::address::module_with_key("wasm", key).to_vec()
 }
 
 /// `mustAutoIncrementID`.

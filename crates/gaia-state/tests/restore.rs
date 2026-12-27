@@ -422,3 +422,24 @@ fn loading_code_checks_the_file_again_after_restore() {
         assert!(gaia_state::read_code(state, "wasm", &digest).is_err());
     }
 }
+
+#[test]
+fn sdk_adapter_rejects_incompatible_dump_formats_before_opening_the_input() {
+    use cosmos_sdk_version::{CelestiaSdk, SdkVersion};
+
+    let parent = tempfile::tempdir().unwrap();
+    let state = parent.path().join("state");
+    let err = gaia_state::restore_for_sdk(
+        SdkVersion::Celestia(CelestiaSdk::V0_46),
+        &parent.path().join("absent"),
+        4,
+        &[0; 32],
+        &STORES,
+        &state,
+        gaia_state::store_options(),
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("unexpected snapshot format 3"));
+    assert!(!state.exists());
+    assert_eq!(gaia_state::SDK_VERSION, SdkVersion::UpstreamV0_53_9);
+}
