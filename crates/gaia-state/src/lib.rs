@@ -7,8 +7,6 @@
 //! - `wasm/<sha256>`: the CosmWasm contracts' code;
 //! - `08-wasm/<sha256>`: the IBC light clients' code.
 
-mod stream;
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Read;
@@ -16,13 +14,16 @@ use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
-use flate2::read::GzDecoder;
+use flate2::bufread::GzDecoder;
 use kvdb::{DbOptions, KvBackend};
 use multistore::{CommitId, PruningOptions, Store, StoreKind, StoreOptions};
 use sha2::{Digest as _, Sha256};
 use snapshots::proto::snapshot_item::Item;
 
-pub use stream::DESCRIPTOR_FILE;
+pub use snapshots::DUMP_DESCRIPTOR_FILE as DESCRIPTOR_FILE;
+
+/// Maximum bytes emitted by the SDK dump's zlib stream.
+const DECODED_BYTES_MAX: u64 = 256 << 30;
 
 /// Snapshot extensions that carry code, by the name of their module's store.
 const CODE_EXTENSIONS: [&str; 2] = ["08-wasm", "wasm"];
@@ -58,23 +59,48 @@ pub fn restore(
     stores: &[&str],
     state: &Path,
 ) -> Result<Restored> {
-    ensure!(!state.exists(), "{} already exists", state.display());
-    let mut partial = state.as_os_str().to_owned();
-    partial.push(".partial");
-    let partial = Path::new(&partial);
-    // Create it, rather than reuse it: what is in there is not ours.
-    fs::create_dir(partial).with_context(|| format!("create {}", partial.display()))?;
-    let restored = restore_into(snapshot, height, app_hash, stores, partial);
-    match restored {
-        Ok(restored) => {
-            fs::rename(partial, state)?;
-            Ok(restored)
-        }
-        Err(e) => {
-            fs::remove_dir_all(partial).with_context(|| format!("clean up after: {e:#}"))?;
-            Err(e)
-        }
+    ensure!(!state.try_exists()?, "{} already exists", state.display());
+    ensure!(height > 0, "invalid snapshot height");
+    ensure!(app_hash.len() == 32, "invalid app hash");
+    let parent = state.parent().context("state directory needs a parent")?;
+    let parent = if parent.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        parent
+    };
+    let mut temp = tempfile::Builder::new();
+    temp.prefix(".gaia-restore-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        temp.permissions(fs::Permissions::from_mode(0o700));
     }
+    let staging = temp.tempdir_in(parent)?;
+    let result = restore_into(snapshot, height, app_hash, stores, staging.path())?;
+    publish(staging.path(), state)?;
+    drop(staging.keep());
+    Ok(result)
+}
+
+// Preserve an output directory created while the import was running, even
+// if it is still empty when we go to publish the verified state.
+#[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
+fn publish(from: &Path, to: &Path) -> Result<()> {
+    use rustix::fs::{CWD, RenameFlags, renameat_with};
+    renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE)
+        .with_context(|| format!("publish state in {}", to.display()))?;
+    Ok(())
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
+fn publish(from: &Path, to: &Path) -> Result<()> {
+    ensure!(
+        !to.try_exists()?,
+        "{} appeared during restore",
+        to.display()
+    );
+    fs::rename(from, to)?;
+    Ok(())
 }
 
 fn restore_into(
@@ -84,7 +110,8 @@ fn restore_into(
     stores: &[&str],
     dir: &Path,
 ) -> Result<Restored> {
-    let mut items = stream::Items::open(snapshot, height)?;
+    let mut items =
+        snapshots::SnapshotItems::open_dump(snapshot, u64::try_from(height)?, DECODED_BYTES_MAX)?;
     let mut store = mount(dir, stores)?;
     let mut restorer = store.restore(height)?;
     let mut nodes: BTreeMap<String, u64> = BTreeMap::new();
@@ -92,7 +119,7 @@ fn restore_into(
     // The store or extension that the next items belong to.
     let mut current: Option<String> = None;
 
-    while let Some(item) = items.next()? {
+    while let Some(item) = items.next_item()? {
         match item {
             Item::Store(s) => {
                 ensure!(codes.is_empty(), "store {} after an extension", s.name);
@@ -128,8 +155,8 @@ fn restore_into(
                 let codes = codes.get_mut(name).context("payload in a store")?;
                 let code = gunzip(&p.payload)?;
                 let hash: [u8; 32] = Sha256::digest(&code).into();
+                ensure!(codes.insert(hash), "duplicate {name} code");
                 fs::write(dir.join(name).join(hex::encode(hash)), &code)?;
-                codes.insert(hash);
             }
         }
     }
@@ -160,10 +187,14 @@ fn restore_into(
 
 fn gunzip(payload: &[u8]) -> Result<Vec<u8>> {
     let mut code = Vec::new();
-    GzDecoder::new(payload)
+    let mut decoder = GzDecoder::new(payload);
+    decoder
+        .by_ref()
         .take(CODE_BYTES_MAX + 1)
         .read_to_end(&mut code)?;
     ensure!(code.len() as u64 <= CODE_BYTES_MAX, "code is too large");
+    ensure!(!code.is_empty(), "empty code");
+    ensure!(decoder.into_inner().is_empty(), "extra bytes after code");
     Ok(code)
 }
 
@@ -222,4 +253,26 @@ pub fn open(state: &Path, stores: &[&str]) -> Result<Store> {
     let mut store = mount(state, stores)?;
     store.load_latest_version()?;
     Ok(store)
+}
+
+#[cfg(all(
+    test,
+    any(target_os = "linux", target_os = "android", target_vendor = "apple")
+))]
+mod publish_tests {
+    use super::*;
+
+    #[test]
+    fn preserves_a_new_empty_destination() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let source = tmp.path().join("staging");
+        let destination = tmp.path().join("state");
+        fs::create_dir(&source)?;
+        fs::write(source.join("marker"), [])?;
+        fs::create_dir(&destination)?;
+        assert!(publish(&source, &destination).is_err());
+        assert!(source.join("marker").is_file());
+        assert!(fs::read_dir(destination)?.next().is_none());
+        Ok(())
+    }
 }
