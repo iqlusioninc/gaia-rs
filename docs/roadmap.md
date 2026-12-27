@@ -20,8 +20,10 @@ long range of blocks. This decides whether the later stages are worth doing.
 It can run behind CometBFT (`gaia-rs serve`), but only to follow the chain. A
 CometBFT v0.38.27 node gave it blocks 34394001 to 34394300, which it had from
 another node, and accepted every app hash. It also checks transactions for the
-mempool, and answers queries. A node can get its state from the snapshot of
-another one. Simulations, taking snapshots and proposals are missing.
+mempool, and answers the queries of all modules. A node can get its state from
+the snapshot of another one. It selects the transactions of a proposal as Gaia
+does, but no validator has run with it. Simulations and taking snapshots are
+missing.
 
 1. Restore a Gaia state-sync snapshot and match the app hash. **Done**
    (`gaia-state`).
@@ -32,7 +34,7 @@ another one. Simulations, taking snapshots and proposals are missing.
    occurs in them.
 3. Execute transactions, one module at a time. **Started** (`gaia-app`): the
    ante and post handlers, and the messages listed in `router.rs`. Blocks
-   34394008 to 34525390 give mainnet's app hashes, gas, results and events.
+   34394008 to 34531390 give mainnet's app hashes, gas, results and events.
    Among their transactions are sends, delegations, reward withdrawals, authz,
    fee grants, IBC client updates (two of them of a client in CosmWasm),
    transfers received, sent, forwarded and acknowledged, contracts stored,
@@ -91,6 +93,8 @@ another one. Simulations, taking snapshots and proposals are missing.
    And with about 1,600 queries that a contract makes, of every kind that Gaia
    answers or refuses, also with wrong types or names or in broken JSON, and with
    388 queries of a light client.
+   And with 2,451 queries from outside, of the modules that Celestia does not have
+   or has in other versions.
    And with about 1,700 responses of contracts, most of them with JSON that
    cosmwasm-std would not write, and every registered message sent by a contract.
    One contract opens more iterators than wasmvm lets it.

@@ -24,6 +24,7 @@ mod liquid;
 mod mint;
 mod multisend;
 mod params;
+mod proposal;
 mod query;
 mod ratelimit;
 mod router;
@@ -271,6 +272,28 @@ impl App {
         }
         ctx.write(branch);
         Ok(response)
+    }
+}
+
+impl App {
+    /// `PrepareProposal`: which of `txs` a block has room for, if `CometBFT`
+    /// allows `max_tx_bytes`. The consensus parameters limit their gas.
+    pub fn prepare_proposal(
+        &mut self,
+        max_tx_bytes: i64,
+        txs: Vec<Vec<u8>>,
+    ) -> Result<Vec<Vec<u8>>> {
+        let ctx = &mut Context::new(
+            &mut self.stores,
+            Header::default(),
+            ExecMode::PrepareProposal,
+        );
+        let max_gas = consensus_params(ctx)?
+            .block
+            .map_or(0, |block| block.max_gas);
+        // Go converts them like this. No limit (-1) becomes the largest one.
+        let [max_bytes, max_gas] = [max_tx_bytes, max_gas].map(i64::cast_unsigned);
+        Ok(proposal::select(txs, max_bytes, max_gas))
     }
 }
 

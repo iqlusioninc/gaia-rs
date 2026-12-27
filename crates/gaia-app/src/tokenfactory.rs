@@ -1,6 +1,8 @@
 //! `x/tokenfactory`: tokens that anyone can create, and their admins mint and
 //! burn.
 
+pub(crate) mod queries;
+
 use std::collections::HashSet;
 
 use celestia_proto::cosmos::bank::v1beta1::{DenomUnit, Metadata};
@@ -403,12 +405,7 @@ pub(crate) fn answer(ctx: &mut Context<'_>, query: &[u8]) -> Result<Option<Vec<u
             metadata: metadata.map(Into::into),
         }
     } else if let Some(query) = query.denoms_by_creator {
-        let prefix = format!("creator|{}|", query.creator.unwrap_or_default());
-        let mut denoms = vec![];
-        let mut stored = ctx.prefix_iter(STORE, prefix.as_bytes())?;
-        while let Some((key, _)) = stored.next(ctx)? {
-            denoms.push(gostr::from_go_bytes(&key[prefix.len()..]).into_owned());
-        }
+        let denoms = queries::denoms_by(ctx, &query.creator.unwrap_or_default())?;
         Answer::Denoms { denoms }
     } else if query.params.is_some() {
         let fee = get_params(ctx)?.denom_creation_fee.into_iter();
