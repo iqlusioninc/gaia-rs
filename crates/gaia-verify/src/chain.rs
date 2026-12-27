@@ -2,7 +2,9 @@
 
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
 pub use ctypes::Time;
-use ctypes::{BLOCK_PART_SIZE_BYTES, BlockId, Header, LightBlock, SignedHeader, ValidatorSet};
+use ctypes::{
+    BLOCK_PART_SIZE_BYTES, Block, BlockId, Header, LightBlock, SignedHeader, ValidatorSet,
+};
 pub use light::verifier::now;
 
 use crate::CHAIN_ID;
@@ -31,7 +33,7 @@ impl Default for Config {
 }
 
 /// What [`Follower::advance`] verified.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct Verified {
     /// The block's height.
     pub height: i64,
@@ -39,8 +41,10 @@ pub struct Verified {
     pub hash: Vec<u8>,
     /// The app hash of the state after block `height - 1`.
     pub app_hash: Vec<u8>,
-    /// Transactions in the block.
-    pub txs: usize,
+    /// The block.
+    pub block: Block,
+    /// The validators that signed the block's last commit, in its order.
+    pub last_validators: ValidatorSet,
 }
 
 /// Follows the chain, one verified block at a time.
@@ -48,6 +52,8 @@ pub struct Verified {
 pub struct Follower {
     config: Config,
     trusted: SignedHeader,
+    /// The validators of the trusted header.
+    validators: ValidatorSet,
     /// The last consensus hash whose params were checked.
     consensus_hash: Vec<u8>,
 }
@@ -90,6 +96,7 @@ impl Follower {
         Ok(Self {
             config,
             trusted,
+            validators,
             consensus_hash: Vec::new(),
         })
     }
@@ -129,7 +136,7 @@ impl Follower {
         let head = header(&next)?;
         let signed_id = &next.commit.as_ref().context("no commit")?.block_id;
 
-        let txs = check_block(source, height, signed_id)?;
+        let block = check_block(source, height, signed_id)?;
 
         let results = source::tx_results(source, height - 1)?;
         ensure!(
@@ -151,7 +158,8 @@ impl Follower {
             height,
             hash: signed_id.hash.clone(),
             app_hash: head.app_hash.clone(),
-            txs,
+            block,
+            last_validators: std::mem::replace(&mut self.validators, validators),
         };
         self.trusted = next;
         Ok(verified)
@@ -159,8 +167,7 @@ impl Follower {
 }
 
 /// Checks the block at `height` against the ID its validators signed.
-/// Returns its number of transactions.
-fn check_block(source: &dyn Source, height: i64, signed_id: &BlockId) -> Result<usize> {
+fn check_block(source: &dyn Source, height: i64, signed_id: &BlockId) -> Result<Block> {
     let (reported_id, mut block) = source::block(source, height)?;
     if reported_id != *signed_id {
         bail!("server reports another ID for block {height} than its commit signs");
@@ -181,5 +188,5 @@ fn check_block(source: &dyn Source, height: i64, signed_id: &BlockId) -> Result<
         block.hash().as_deref() == Some(signed_id.hash.as_slice()),
         "block {height} does not have the signed hash"
     );
-    Ok(block.data.txs.len())
+    Ok(block)
 }

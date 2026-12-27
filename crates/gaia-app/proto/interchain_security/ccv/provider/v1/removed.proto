@@ -1,0 +1,187 @@
+// Messages and proposals of the interchain security that Gaia had until v29. It
+// still knows their fields, as x/legacy/ics/descriptor.go of v29.2.1 has them,
+// but does not keep what they contain.
+syntax = "proto3";
+package interchain_security.ccv.provider.v1;
+
+message MsgAssignConsumerKey {
+  bytes f1 = 1;
+  bytes f2 = 2;
+  bytes f3 = 3;
+  bytes f4 = 4;
+  bytes f5 = 5;
+}
+
+message MsgConsumerAddition {
+  bytes f1 = 1;
+  bytes f2 = 2;
+  bytes f3 = 3;
+  bytes f4 = 4;
+  bytes f5 = 5;
+  bytes f6 = 6;
+  bytes f7 = 7;
+  bytes f8 = 8;
+  bytes f9 = 9;
+  int64 f10 = 10;
+  int64 f11 = 11;
+  bytes f12 = 12;
+  uint32 f13 = 13;
+  uint32 f14 = 14;
+  uint32 f15 = 15;
+  bytes f16 = 16;
+  bytes f17 = 17;
+  bytes f18 = 18;
+  uint64 f19 = 19;
+  bool f20 = 20;
+}
+
+message MsgConsumerRemoval {
+  bytes f1 = 1;
+  bytes f2 = 2;
+  bytes f3 = 3;
+}
+
+message MsgConsumerModification {
+  bytes f1 = 1;
+  bytes f2 = 2;
+  bytes f3 = 3;
+  uint32 f4 = 4;
+  uint32 f5 = 5;
+  uint32 f6 = 6;
+  bytes f7 = 7;
+  bytes f8 = 8;
+  bytes f9 = 9;
+  uint64 f10 = 10;
+  bool f11 = 11;
+}
+
+message MsgCreateConsumer {
+  bytes f1 = 1;
+  bytes f2 = 2;
+  bytes f3 = 3;
+  bytes f4 = 4;
+  bytes f5 = 5;
+  bytes f6 = 6;
+  bytes f7 = 7;
+}
+
+message MsgUpdateConsumer {
+  bytes f1 = 1;
+  bytes f2 = 2;
+  bytes f3 = 3;
+  bytes f4 = 4;
+  bytes f5 = 5;
+  bytes f6 = 6;
+  bytes f7 = 7;
+  bytes f8 = 8;
+  bytes f9 = 9;
+}
+
+message MsgRemoveConsumer {
+  bytes f1 = 1;
+  bytes f2 = 2;
+}
+
+message MsgChangeRewardDenoms {
+  bytes f1 = 1;
+  bytes f2 = 2;
+  bytes f3 = 3;
+}
+
+message MsgUpdateParams {
+  bytes f1 = 1;
+  bytes f2 = 2;
+}
+
+message MsgSubmitConsumerMisbehaviour {
+  bytes f1 = 1;
+  bytes f2 = 2;
+  bytes f3 = 3;
+}
+
+message MsgSubmitConsumerDoubleVoting {
+  bytes f1 = 1;
+  bytes f2 = 2;
+  bytes f3 = 3;
+  bytes f4 = 4;
+}
+
+message MsgOptIn {
+  bytes f1 = 1;
+  bytes f2 = 2;
+  bytes f3 = 3;
+  bytes f4 = 4;
+  bytes f5 = 5;
+}
+
+message MsgOptOut {
+  bytes f1 = 1;
+  bytes f2 = 2;
+  bytes f3 = 3;
+  bytes f4 = 4;
+}
+
+message MsgSetConsumerCommissionRate {
+  bytes f1 = 1;
+  bytes f2 = 2;
+  bytes f3 = 3;
+  bytes f4 = 4;
+  bytes f5 = 5;
+}
+
+message ConsumerAdditionProposal {
+  bytes f1 = 1;
+  bytes f2 = 2;
+  bytes f3 = 3;
+  bytes f4 = 4;
+  bytes f5 = 5;
+  bytes f6 = 6;
+  bytes f7 = 7;
+  bytes f8 = 8;
+  bytes f9 = 9;
+  bytes f10 = 10;
+  bytes f11 = 11;
+  int64 f12 = 12;
+  int64 f13 = 13;
+  bytes f14 = 14;
+  uint32 f15 = 15;
+  uint32 f16 = 16;
+  uint32 f17 = 17;
+  bytes f18 = 18;
+  bytes f19 = 19;
+  uint64 f20 = 20;
+  bool f21 = 21;
+}
+
+message ConsumerRemovalProposal {
+  bytes f1 = 1;
+  bytes f2 = 2;
+  bytes f3 = 3;
+  bytes f4 = 4;
+}
+
+message ConsumerModificationProposal {
+  bytes f1 = 1;
+  bytes f2 = 2;
+  bytes f3 = 3;
+  uint32 f4 = 4;
+  uint32 f5 = 5;
+  uint32 f6 = 6;
+  bytes f7 = 7;
+  bytes f8 = 8;
+  uint64 f9 = 9;
+  bool f10 = 10;
+}
+
+message ChangeRewardDenomsProposal {
+  bytes f1 = 1;
+  bytes f2 = 2;
+  bytes f3 = 3;
+  bytes f4 = 4;
+}
+
+message EquivocationProposal {
+  bytes f1 = 1;
+  bytes f2 = 2;
+  bytes f3 = 3;
+}

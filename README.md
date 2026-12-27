@@ -3,8 +3,9 @@
 A Rust implementation of the Cosmos Hub, built on the crates of
 [celestia-rs](https://github.com/celestiaorg/celestia-rs).
 
-**Status: early.** Today this is a *verifying follower*. It reads blocks from
-an untrusted RPC server and checks them. It does **not** execute transactions,
+**Status: early.** Today this verifies blocks read from an untrusted RPC server,
+restores the Hub's state from a snapshot, and executes blocks with the more
+common transactions, including calls of CosmWasm contracts. It does **not**
 join the P2P network or validate. Do not use it to secure funds.
 
 ## What works
@@ -15,11 +16,17 @@ join the P2P network or validate. Do not use it to secure funds.
   consensus params.
 - **`stores`** proves the root of each of Gaia v29's 25 stores and rebuilds the
   app hash from them.
+- **`restore`** imports a cosmos-sdk state-sync snapshot, including the
+  CosmWasm code, into a local database. It keeps the state only if its app hash
+  is the one in a verified header.
+- **`replay`** executes the blocks after a restored state and saves each one
+  only if the next header has its app hash and transaction results. It stops at
+  the first block that needs something not implemented.
 - **`gaia_verify::state::get`** reads one key with a proof that it is present
   or absent.
 
-Transaction results are checked against what the validators signed, not
-recomputed. That needs the state machine; see the [roadmap](docs/roadmap.md).
+`follow` checks transaction results against what the validators signed;
+`replay` recomputes them. See the [roadmap](docs/roadmap.md) for what is missing.
 
 ## Use
 
@@ -33,6 +40,26 @@ target/release/gaia-rs stores --rpc https://cosmos-rpc.publicnode.com \
   --trust-height <recent height> --trust-hash <header hash>
 ```
 
+To restore a state, first write a snapshot that a Go node has to a directory:
+
+```sh
+gaiad snapshots list
+gaiad snapshots dump <height> 3 --output snapshot.tar.gz
+mkdir snapshot && tar -xzf snapshot.tar.gz -C snapshot
+target/release/gaia-rs restore --rpc <url> --trust-height <height> \
+  --trust-hash <header hash> --snapshot snapshot --state state
+```
+
+Then execute the blocks after it. This changes the state:
+
+```sh
+target/release/gaia-rs replay --rpc <url> --trust-height <height> \
+  --trust-hash <header hash> --state state --blocks 100
+```
+
+The RPC server must still have the snapshot's height, and the height must be
+less than 14 days old. Building needs `libclang` (for RocksDB).
+
 HTTPS requests use the system `curl`. The local clock must be right to within
 10 seconds (`--max-clock-drift-secs`).
 
@@ -42,8 +69,9 @@ HTTPS requests use the system `curl`. The local clock must be right to within
 cargo test
 ```
 
-The tests replay recorded mainnet answers, as served and tampered with.
-`scripts/record-fixture.py` makes a new recording.
+The tests replay recorded mainnet answers and restore small generated
+snapshots, both intact and tampered with. `scripts/record-fixture.py` makes a
+new recording.
 
 ## License
 
