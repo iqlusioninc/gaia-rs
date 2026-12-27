@@ -737,7 +737,7 @@ dependencies = [
 [[package]]
 name = "cosmos-sdk-proofs"
 version = "0.1.0"
-source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=ce0395cee7b573ea48363dba9998b832a9bf16a9#ce0395cee7b573ea48363dba9998b832a9bf16a9"
+source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=3d1a2a11af7751cf599cf4385926e82f3e33fdb8#3d1a2a11af7751cf599cf4385926e82f3e33fdb8"
 dependencies = [
  "ics23",
  "prost 0.13.5",

@@ -29,7 +29,7 @@ panic = "warn"
 # `x_auth::set_module_accounts`, whole errors of failed proposals, the proof
 # checks of ibc-go v10, and queries for chains other than Celestia.
 [workspace.dependencies]
-cosmos-sdk-proofs = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "ce0395cee7b573ea48363dba9998b832a9bf16a9" }
+cosmos-sdk-proofs = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "3d1a2a11af7751cf599cf4385926e82f3e33fdb8" }
 celestia-core-proto = { git = "https://github.com/zmanian/celestia-rs", rev = "a78aa57d54534d66be17c011273e66e39fab2835" }
 celestia-proto = { git = "https://github.com/zmanian/celestia-rs", rev = "a78aa57d54534d66be17c011273e66e39fab2835" }
 gojson = { git = "https://github.com/zmanian/celestia-rs", rev = "a78aa57d54534d66be17c011273e66e39fab2835" }
