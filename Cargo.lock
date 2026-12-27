@@ -750,11 +750,23 @@ dependencies = [
 [[package]]
 name = "cosmos-sdk-proofs"
 version = "0.1.0"
-source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=1b67f060b30f3bc439a04b4f634434940bd32c33#1b67f060b30f3bc439a04b4f634434940bd32c33"
+source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=0e4fe4ddfb247fcc79b5d1654dc54ae76187f292#0e4fe4ddfb247fcc79b5d1654dc54ae76187f292"
 dependencies = [
  "ics23",
  "prost 0.13.5",
  "sha2 0.10.9",
+]
+
+[[package]]
+name = "cosmos-sdk-query"
+version = "0.1.0"
+source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=0e4fe4ddfb247fcc79b5d1654dc54ae76187f292#0e4fe4ddfb247fcc79b5d1654dc54ae76187f292"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "cosmos-sdk-proofs",
+ "hex",
+ "serde_json",
 ]
 
 [[package]]
@@ -1676,7 +1688,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
- "cosmos-sdk-proofs",
+ "cosmos-sdk-query",
  "ctypes",
  "hex",
  "light",

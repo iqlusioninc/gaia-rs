@@ -31,7 +31,8 @@ panic = "warn"
 # Shared SDK validation and the checked snapshot reader are carried in
 # zmanian/celestia-rs#1 on top of the program registry branch.
 [workspace.dependencies]
-cosmos-sdk-proofs = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "1b67f060b30f3bc439a04b4f634434940bd32c33" }
+cosmos-sdk-proofs = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "0e4fe4ddfb247fcc79b5d1654dc54ae76187f292" }
+cosmos-sdk-query = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "0e4fe4ddfb247fcc79b5d1654dc54ae76187f292" }
 abci-server = { git = "https://github.com/zmanian/celestia-rs", rev = "40d5dc0bdcaaa6c6dc1b8978b48371158d4f0df4" }
 celestia-core-proto = { git = "https://github.com/zmanian/celestia-rs", rev = "40d5dc0bdcaaa6c6dc1b8978b48371158d4f0df4" }
 celestia-proto = { git = "https://github.com/zmanian/celestia-rs", rev = "40d5dc0bdcaaa6c6dc1b8978b48371158d4f0df4" }

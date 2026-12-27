@@ -14,7 +14,7 @@ workspace = true
 [dependencies]
 anyhow.workspace = true
 base64.workspace = true
-cosmos-sdk-proofs.workspace = true
+cosmos-sdk-query.workspace = true
 ctypes.workspace = true
 hex.workspace = true
 light.workspace = true

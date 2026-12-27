@@ -18,11 +18,7 @@ const VALIDATORS_PER_PAGE: usize = 100;
 /// Pages read before giving up: 10,000 validators.
 const VALIDATOR_PAGES_MAX: usize = 100;
 
-/// Answers GET requests on a CometBFT RPC server.
-pub trait Source {
-    /// The JSON-RPC `result` of `path`, such as `/block?height=5`.
-    fn get(&self, path: &str) -> Result<Value>;
-}
+pub use cosmos_sdk_query::Source;
 
 /// A CometBFT RPC server.
 #[derive(Debug)]
