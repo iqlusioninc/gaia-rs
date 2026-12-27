@@ -20,8 +20,10 @@ long range of blocks. This decides whether the later stages are worth doing.
 It can run behind CometBFT (`gaia-rs serve`), but only to follow the chain. A
 CometBFT v0.38.27 node gave it blocks 34394001 to 34394300, which it had from
 another node, and accepted every app hash. It also checks transactions for the
-mempool, and answers the queries of all modules. Simulations, snapshots for
-state sync and proposals are missing.
+mempool, and answers the queries of all modules. A node can get its state from
+the snapshot of another one. It selects the transactions of a proposal as Gaia
+does, but no validator has run with it. Simulations and taking snapshots are
+missing.
 
 1. Restore a Gaia state-sync snapshot and match the app hash. **Done**
    (`gaia-state`).
@@ -32,7 +34,7 @@ state sync and proposals are missing.
    occurs in them.
 3. Execute transactions, one module at a time. **Started** (`gaia-app`): the
    ante and post handlers, and the messages listed in `router.rs`. Blocks
-   34394008 to 34525390 give mainnet's app hashes, gas, results and events.
+   34394008 to 34531390 give mainnet's app hashes, gas, results and events.
    Among their transactions are sends, delegations, reward withdrawals, authz,
    fee grants, IBC client updates (two of them of a client in CosmWasm),
    transfers received, sent, forwarded and acknowledged, contracts stored,
