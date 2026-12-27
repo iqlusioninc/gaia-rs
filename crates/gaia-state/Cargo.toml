@@ -21,6 +21,7 @@ multistore.workspace = true
 prost.workspace = true
 sha2.workspace = true
 snapshots.workspace = true
-
-[dev-dependencies]
 tempfile.workspace = true
+
+[target.'cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))'.dependencies]
+rustix = { version = "1", features = ["fs"] }
