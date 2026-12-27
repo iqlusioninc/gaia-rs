@@ -88,8 +88,8 @@ enum Command {
         blocks: u64,
     },
     /// Execute the blocks of a CometBFT v0.38 node, which connects over the
-    /// ABCI socket (Gaia v29). The node must start at the state's height. It
-    /// cannot validate, and gets no answers to queries.
+    /// ABCI socket (Gaia v29). The node must start at the state's height, or
+    /// get the state from the snapshot of another one. It cannot validate.
     Serve {
         /// Directory of the state. It is changed.
         #[arg(long)]
@@ -100,6 +100,8 @@ enum Command {
         listen: SocketAddr,
         #[arg(long, default_value = "cosmoshub-4")]
         chain_id: String,
+        #[command(flatten)]
+        snapshots: serve::SnapshotOptions,
     },
 }
 
@@ -341,6 +343,7 @@ fn main() -> Result<()> {
             state,
             listen,
             chain_id,
-        } => serve::serve(&state, &chain_id, listen),
+            snapshots,
+        } => serve::serve(&state, &chain_id, listen, snapshots),
     }
 }

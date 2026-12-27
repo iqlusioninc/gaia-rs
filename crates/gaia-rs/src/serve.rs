@@ -2,7 +2,9 @@
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::thread::JoinHandle;
 use std::time::Instant;
 
 use abci_server::Application;
@@ -24,8 +26,13 @@ use gaia_verify::state::STORES_V29;
 const STACK_SIZE: usize = 8 << 20;
 
 /// Serves the state in `dir` until the listener fails.
-pub(crate) fn serve(dir: &Path, chain_id: &str, listen: SocketAddr) -> Result<()> {
-    let node = Node::open(dir, chain_id)?;
+pub(crate) fn serve(
+    dir: &Path,
+    chain_id: &str,
+    listen: SocketAddr,
+    snapshots: SnapshotOptions,
+) -> Result<()> {
+    let node = Node::open(dir, chain_id, snapshots)?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_io()
         .thread_stack_size(STACK_SIZE)
@@ -39,6 +46,18 @@ pub(crate) fn serve(dir: &Path, chain_id: &str, listen: SocketAddr) -> Result<()
     })
 }
 
+/// Which snapshots of the state are made for other nodes.
+#[derive(Debug, Clone, Copy, Default, clap::Args)]
+pub(crate) struct SnapshotOptions {
+    /// Make a snapshot for other nodes at each multiple of this height, or none
+    /// if it is 0. Gaia's default is 1000.
+    #[arg(long = "snapshot-interval", default_value_t = 0)]
+    interval: u64,
+    /// How many snapshots to keep, or 0 for all.
+    #[arg(long = "snapshot-keep-recent", default_value_t = 2)]
+    keep_recent: usize,
+}
+
 struct Node {
     dir: PathBuf,
     chain_id: String,
@@ -48,6 +67,9 @@ struct Node {
     queries: Queries,
     /// The snapshot that is being received, and its app hash.
     incoming: Mutex<Option<(Incoming, Vec<u8>)>>,
+    snapshots: SnapshotOptions,
+    /// For reading the kept snapshots, or for deleting some.
+    kept: Arc<RwLock<()>>,
 }
 
 struct State {
@@ -55,10 +77,17 @@ struct State {
     app: Option<App>,
     /// The block that was executed but not committed, and its result.
     executed: Option<(RequestFinalizeBlock, ResponseFinalizeBlock)>,
+    making: Option<Making>,
+}
+
+/// A thread that makes a snapshot, or did.
+struct Making {
+    thread: JoinHandle<()>,
+    cancel: Arc<AtomicBool>,
 }
 
 impl Node {
-    fn open(dir: &Path, chain_id: &str) -> Result<Self> {
+    fn open(dir: &Path, chain_id: &str, snapshots: SnapshotOptions) -> Result<Self> {
         let app = App::open(dir, &STORES_V29)?;
         println!("the state is at height {}", app.height());
         Ok(Self {
@@ -66,11 +95,57 @@ impl Node {
             chain_id: chain_id.to_owned(),
             queries: Queries::new(dir),
             incoming: Mutex::default(),
+            snapshots,
+            kept: Arc::default(),
             state: Mutex::new(State {
                 app: Some(app),
                 executed: None,
+                making: None,
             }),
         })
+    }
+
+    /// Starts to make a snapshot after a commit, if it is time for one. Blocks
+    /// do not wait for it.
+    fn make_snapshot(&self, making: &mut Option<Making>, app: &App) -> Result<()> {
+        let height = u64::try_from(app.height())?;
+        let SnapshotOptions {
+            interval,
+            keep_recent,
+        } = self.snapshots;
+        if interval == 0 || !height.is_multiple_of(interval) {
+            return Ok(());
+        }
+        ensure!(
+            making.as_ref().is_none_or(|last| last.thread.is_finished()),
+            "the last one is not complete"
+        );
+        let source = app.snapshot_source()?;
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (dir, kept, stop) = (self.dir.clone(), self.kept.clone(), cancel.clone());
+        let make = move || {
+            let started = Instant::now();
+            let made = source.make(&dir, &stop)?;
+            println!(
+                "made a snapshot of {height} in {} chunks in {:.1?}",
+                made.chunks,
+                started.elapsed()
+            );
+            if keep_recent > 0 {
+                let _alone = kept.write().unwrap_or_else(PoisonError::into_inner);
+                gaia_state::prune_snapshots(&dir, keep_recent)?;
+            }
+            Ok(())
+        };
+        let thread = std::thread::Builder::new()
+            .name(format!("snapshot-{height}"))
+            .spawn(move || {
+                make().unwrap_or_else(|e: anyhow::Error| {
+                    eprintln!("the snapshot of {height} failed: {e:#}");
+                });
+            })?;
+        *making = Some(Making { thread, cancel });
+        Ok(())
     }
 
     /// Only holds the state while it looks for what the query needs.
@@ -84,6 +159,7 @@ impl Node {
     /// Handles the requests of state sync, and gives back others. Queries and
     /// blocks do not wait for it.
     fn sync(&self, request: Request) -> Result<Result<Response, Request>> {
+        let kept = self.kept.read().unwrap_or_else(PoisonError::into_inner);
         Ok(Ok(match request {
             Request::ListSnapshots(_) => Response::ListSnapshots(ResponseListSnapshots {
                 snapshots: gaia_state::snapshots(&self.dir)?
@@ -109,10 +185,14 @@ impl Node {
                     chunk: chunk.unwrap_or_default(),
                 })
             }
-            Request::OfferSnapshot(offer) => Response::OfferSnapshot(ResponseOfferSnapshot {
-                result: self.offer(offer)?.into(),
-            }),
+            Request::OfferSnapshot(offer) => {
+                drop(kept);
+                Response::OfferSnapshot(ResponseOfferSnapshot {
+                    result: self.offer(offer)?.into(),
+                })
+            }
             Request::ApplySnapshotChunk(chunk) => {
+                drop(kept);
                 Response::ApplySnapshotChunk(self.receive(&chunk)?)
             }
             other => return Ok(Err(other)),
@@ -247,6 +327,9 @@ impl Node {
                 // opened again, and CometBFT has the block executed again.
                 let mut app = state.app.take().context("no state")?;
                 app.commit()?;
+                if let Err(e) = self.make_snapshot(&mut state.making, &app) {
+                    eprintln!("no snapshot of {}: {e:#}", app.height());
+                }
                 state.app = Some(app);
                 // Keeps all blocks, as Go does by default (`min-retain-blocks`).
                 Response::Commit(ResponseCommit { retain_height: 0 })
@@ -299,7 +382,15 @@ impl State {
     fn app(&mut self, dir: &Path) -> Result<&mut App> {
         let app = match self.app.take() {
             Some(app) => app,
-            None => App::open(dir, &STORES_V29)?,
+            None => {
+                // It has the database open, which only works once.
+                if let Some(making) = self.making.take() {
+                    making.cancel.store(true, Ordering::Relaxed);
+                    // Its panic, if there was one, was printed.
+                    let _ = making.thread.join();
+                }
+                App::open(dir, &STORES_V29)?
+            }
         };
         Ok(self.app.insert(app))
     }
@@ -396,7 +487,7 @@ mod tests {
     #[test]
     fn refuses_what_it_cannot_do() {
         let dir = tempfile::tempdir().unwrap();
-        let node = Node::open(dir.path(), "test").unwrap();
+        let node = Node::open(dir.path(), "test", SnapshotOptions::default()).unwrap();
         for request in [
             Request::InitChain(RequestInitChain::default()),
             Request::ExtendVote(RequestExtendVote::default()),
@@ -438,7 +529,7 @@ mod tests {
     #[test]
     fn keeps_the_state_after_an_error() {
         let dir = tempfile::tempdir().unwrap();
-        let node = Node::open(dir.path(), "test").unwrap();
+        let node = Node::open(dir.path(), "test", SnapshotOptions::default()).unwrap();
         let commit = || node.handle(Request::Commit(RequestCommit {}));
         assert_eq!(error(commit()), "no block to commit");
         assert!(error(node.handle(block(5))).contains("does not follow the state at 0"));
@@ -456,7 +547,7 @@ mod tests {
     #[test]
     fn drops_the_state_if_a_commit_fails() {
         let dir = tempfile::tempdir().unwrap();
-        let node = Node::open(dir.path(), "test").unwrap();
+        let node = Node::open(dir.path(), "test", SnapshotOptions::default()).unwrap();
         // The app has not executed it, so that its commit fails.
         let executed = (
             RequestFinalizeBlock::default(),
