@@ -299,7 +299,8 @@ func (r signedRecorder) finalize(c *Case) {
 	c.Gas, c.Wanted = info.GasUsed, info.GasWanted
 	if err != nil {
 		space, code, _ := errorsmod.ABCIInfo(err, true)
-		text := err.Error()
+		// protobuf-go has either kind of space here, depending on the build.
+		text := strings.ReplaceAll(err.Error(), "\u00a0", " ")
 		if code == 111222 {
 			text, _, _ = strings.Cut(text, "\nstack:")
 		}
