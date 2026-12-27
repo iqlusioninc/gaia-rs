@@ -1119,8 +1119,7 @@ pub(crate) fn recv_packet(
         Module::Contracts => router.receive_packet(ctx, &packet, &x_auth::bech32(&relayer)?)?,
         Module::Host => Some(interchain::host::receive_packet(ctx, *router, &packet)?),
         Module::Transfer => ratelimit::receive_packet(ctx, *router, &packet)?,
-        // The other side of its channels never sends any.
-        Module::Controller => return Err(unsupported("a packet for the controller of an account")),
+        Module::Controller => Some(interchain::refuse_packet(ctx, &packet)),
     };
     if ack.as_ref().is_none_or(|ack| ack.success) {
         ctx.write(branch);

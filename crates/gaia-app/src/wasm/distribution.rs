@@ -3,6 +3,7 @@
 use cosmwasm_std::DistributionQuery;
 use sdk::Context;
 use sdk::dec_coins::DecCoins;
+use sdk::error::go_panic;
 use serde::Serialize;
 use x_distribution::{keeper, store};
 use x_staking::types::{Delegation, Validator};
@@ -82,13 +83,7 @@ pub(super) fn answer(ctx: &mut Context<'_>, query: DistributionQuery) -> Result<
             let mut stored = ctx.prefix_iter(x_staking::STORE_KEY, &prefix)?;
             while let Some((_, delegation)) = stored.next(ctx)? {
                 let delegation = Delegation::decode(&delegation)?;
-                let reward = delegation_rewards(ctx, &delegation).map_err(|e| {
-                    if ctx.gas.first_out_of_gas().is_some() {
-                        return e;
-                    }
-                    // Go panics.
-                    unsupported(&format!("rewards of a contract ({})", e.log))
-                })?;
+                let reward = delegation_rewards(ctx, &delegation).map_err(|e| go_panic(e.log))?;
                 total = total.add(&reward)?;
                 all.push(DelegatorReward {
                     reward: json(&reward),

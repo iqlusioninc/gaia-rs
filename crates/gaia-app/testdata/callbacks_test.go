@@ -107,8 +107,9 @@ func TestCallbacks(t *testing.T) {
 	}
 	connected := false
 	proof := []byte("proof")
+	kind := icatypes.EXECUTE_TX
 	try := func(name string, owner int, memo string) {
-		by, data := owners[owner], icatypes.InterchainAccountPacketData{Type: icatypes.EXECUTE_TX, Data: []byte("data"), Memo: memo}
+		by, data := owners[owner], icatypes.InterchainAccountPacketData{Type: kind, Data: []byte("data"), Memo: memo}
 		port, id := "icacontroller-"+by, fmt.Sprintf("channel-%d", owner)
 		name = fmt.Sprintf("%s by %d with %s", name, owner, memo)
 		if len(name) > 300 {
@@ -157,5 +158,18 @@ func TestCallbacks(t *testing.T) {
 		}
 	}
 	try("little gas", 4, callback(owners[4], `,"gas_limit":"60000"`))
+	// Types that Go does not know are sent too.
+	for _, other := range []icatypes.Type{0, 2, -1, 2147483647, -2147483648} {
+		kind = other
+		try(fmt.Sprintf("type %d", other), 0, "<é>")
+		try(fmt.Sprintf("type %d", other), 1, callback(owners[1], ""))
+	}
+	// The other chain should not send any packets.
+	for i, data := range []string{"", "data", `{"type":"TYPE_EXECUTE_TX","data":"YQ==","memo":""}`, `{"type":"TYPE_EXECUTE_TX","data":"YQ==","memo":"{\"dest_callback\":{\"address\":\"` + owners[1] + `\"}}"}`} {
+		packet := channel.NewPacket([]byte(data), uint64(i+1), "icahost", "channel-9", "icacontroller-"+owners[1], "channel-1", clientv1.ZeroHeight(), uint64(now)*1e9+100)
+		for range 2 {
+			r.after(fmt.Sprintf("receive %q", data), channel.NewMsgRecvPacket(packet, proof, height, user), nothing)
+		}
+	}
 	r.save()
 }

@@ -22,11 +22,13 @@ use celestia_proto::ibc::core::connection::v1::ConnectionEnd;
 use cosmwasm_std::Binary;
 use prost::Message;
 use sdk::error::{go_panic, sdk as errors};
+use sdk::event::event;
 use sdk::{Context, Result, SdkError};
 use serde::{Deserialize, Serialize};
 use x_ibc::errors::{
     channel as channel_errors, connection as connection_errors, ibc as ibc_errors,
 };
+use x_ibc::router::Acknowledgement;
 use x_ibc::{channel, connection, host as identifiers};
 use x_icahost::host::{metadata_from_version, metadata_json};
 
@@ -217,23 +219,41 @@ pub(crate) fn send(
     })
 }
 
-/// `InterchainAccountPacketData.GetBytes`.
+/// `InterchainAccountPacketData.GetBytes`. Go sends types that it does not know
+/// as numbers.
 fn encode_data(data: &InterchainAccountPacketData) -> Result<Vec<u8>> {
     #[derive(Serialize)]
     struct Data<'a> {
-        r#type: &'a str,
+        r#type: serde_json::Value,
         data: Binary,
         memo: &'a str,
     }
-    if data.r#type != EXECUTE {
-        return Err(unsupported("an unknown type of interchain account packet"));
-    }
+    let kind = data.r#type;
     wasm::go_json(&Data {
-        r#type: "TYPE_EXECUTE_TX",
+        r#type: if kind == EXECUTE {
+            "TYPE_EXECUTE_TX".into()
+        } else {
+            kind.into()
+        },
         data: Binary::from(&*data.data),
         memo: &data.memo,
     })
     .map_err(|failure| failure.error)
+}
+
+/// The controller's `OnRecvPacket`: only the other chain runs messages.
+pub(crate) fn refuse_packet(ctx: &mut Context<'_>, packet: &Packet) -> Acknowledgement {
+    let error = error(5, "cannot receive packet on controller chain");
+    ctx.events.emit(event(
+        "ics27_packet",
+        [
+            ("module", "interchainaccounts".to_owned()),
+            ("controller_channel_id", packet.destination_channel.clone()),
+            ("success", "false".to_owned()),
+            ("error", error.log.clone()),
+        ],
+    ));
+    Acknowledgement::error(&error)
 }
 
 /// Does something with a packet as the callbacks middleware has it. That reads

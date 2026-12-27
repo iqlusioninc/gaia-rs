@@ -25,6 +25,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/encoding/protowire"
 
+	"cosmossdk.io/math"
+
 	wasmtypes "github.com/CosmWasm/wasmd/x/wasm/types"
 
 	codectypes "github.com/cosmos/cosmos-sdk/codec/types"
@@ -32,6 +34,7 @@ import (
 	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
 	bank "github.com/cosmos/cosmos-sdk/x/bank/types"
 	govv1 "github.com/cosmos/cosmos-sdk/x/gov/types/v1"
+	staking "github.com/cosmos/cosmos-sdk/x/staking/types"
 
 	channel "github.com/cosmos/ibc-go/v10/modules/core/04-channel/types"
 
@@ -434,5 +437,17 @@ func TestAsks(t *testing.T) {
 			left--
 		}
 	}
+
+	// A delegation to a validator that does not exist
+	lost := module("lost").String()
+	r.after("delegate to nobody", &wasmtypes.MsgExecuteContract{Sender: user, Contract: contracts[0], Msg: []byte("{}")}, func(ctx sdk.Context) {
+		require.NoError(t, app.StakingKeeper.SetDelegation(ctx, staking.NewDelegation(lost, unknown, math.LegacyOneDec())))
+	})
+	for _, query := range []string{"delegator_withdraw_address", "delegation_total_rewards", "delegator_validators"} {
+		ask(`{"distribution":{"` + query + `":{"delegator_address":"` + lost + `"}}}`)
+	}
+	ask(`{"staking":{"all_delegations":{"delegator":"` + lost + `"}}}`)
+	ask(`{"staking":{"delegation":{"delegator":"` + lost + `","validator":"` + unknown + `"}}}`)
+	ask(`{"distribution":{"delegation_rewards":{"delegator_address":"` + lost + `","validator_address":"` + unknown + `"}}}`)
 	r.save()
 }
