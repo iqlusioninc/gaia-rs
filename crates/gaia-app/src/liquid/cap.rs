@@ -93,7 +93,7 @@ pub(super) fn decrease_total(ctx: &mut Context<'_>, tokens: &Int) -> Result<()> 
     set_total(ctx, &total.checked_sub(tokens).map_err(math_err)?)
 }
 
-fn validator(ctx: &mut Context<'_>, operator: &[u8]) -> Result<LiquidValidator> {
+pub(super) fn validator(ctx: &mut Context<'_>, operator: &[u8]) -> Result<LiquidValidator> {
     let bytes = ctx
         .get(STORE, &address_key(LIQUID_VALIDATOR, operator))?
         .ok_or_else(error::no_validator)?;

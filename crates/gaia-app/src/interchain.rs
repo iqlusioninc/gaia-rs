@@ -1,5 +1,6 @@
 //! Interchain accounts (ICS-27) that accounts of this chain control on others.
 
+pub(crate) mod accounts;
 pub(crate) mod host;
 mod json;
 pub(crate) mod queries;
@@ -352,12 +353,16 @@ pub(crate) fn update_params(
     Ok(MsgUpdateParamsResponse {})
 }
 
-fn check_enabled(ctx: &mut Context<'_>) -> Result<()> {
+/// `GetParams`.
+fn params(ctx: &mut Context<'_>) -> Result<Params> {
     let params = ctx
         .get(STORE, PARAMS)?
         .ok_or_else(|| go_panic("ica/controller params are not set in store"))?;
-    let params = Params::decode(params.as_slice()).map_err(|e| go_panic(e.to_string()))?;
-    if !params.controller_enabled {
+    Params::decode(params.as_slice()).map_err(|e| go_panic(e.to_string()))
+}
+
+fn check_enabled(ctx: &mut Context<'_>) -> Result<()> {
+    if !params(ctx)?.controller_enabled {
         let log = "controller submodule is disabled";
         return Err(SdkError::new(STORE, 2, log.to_owned()));
     }

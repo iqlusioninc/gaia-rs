@@ -6,7 +6,7 @@ A Rust implementation of the Cosmos Hub, built on the crates of
 **Status: early.** Today this verifies blocks read from an untrusted RPC server,
 restores the Hub's state from a snapshot, and executes blocks with the more
 common transactions, including calls of CosmWasm contracts. It does **not**
-join the P2P network or validate. Do not use it to secure funds.
+join the P2P network by itself, or validate. Do not use it to secure funds.
 
 ## What works
 
@@ -22,6 +22,12 @@ join the P2P network or validate. Do not use it to secure funds.
 - **`replay`** executes the blocks after a restored state and saves each one
   only if the next header has its app hash and transaction results. It stops at
   the first block that needs something not implemented.
+- **`serve`** executes the blocks of a CometBFT v0.38 node, which gets them from
+  the P2P network, after a restored state. It checks the transactions that
+  the node takes, and answers queries of the state, other than simulations. An
+  empty node can get its state from others (state sync). It selects the
+  transactions of blocks to propose as Gaia does. Do not validate with it: that
+  is not tested.
 - **`gaia_verify::state::get`** reads one key with a proof that it is present
   or absent. The shared [Cosmos SDK proof library](https://github.com/iqlusioninc/cosmos-sdk-rs)
   checks the IAVL operation and its multistore commitment. Gaia chooses the
@@ -60,6 +66,25 @@ Then execute the blocks after it. This changes the state:
 target/release/gaia-rs replay --rpc <url> --trust-height <height> \
   --trust-hash <header hash> --state state --blocks 100
 ```
+
+Or let a CometBFT node execute new blocks with it. In the home directory of a
+Go node that has no blocks, set `rpc_servers`, `trust_height` and `trust_hash`
+under `[statesync]` in `config.toml`, but leave it disabled, and set
+`type = "nop"` under `[mempool]`. The height is that of the state:
+
+```sh
+gaiad comet bootstrap-state --height <height> --home <home>
+target/release/gaia-rs serve --state state
+cometbft node --home <home> --proxy_app tcp://127.0.0.1:26658
+```
+
+A node can also get its state from other nodes. Leave out the restore and
+`bootstrap-state`, enable `[statesync]` instead, and start `serve` with
+`--state` naming an empty directory. The node then has that snapshot for others.
+gaia-rs does not take snapshots of later states.
+
+Keep a copy of the state. CometBFT only finds that an app hash is wrong with the
+next block, when the state is already saved.
 
 The RPC server must still have the snapshot's height, and the height must be
 less than 14 days old. Building needs `libclang` (for RocksDB).

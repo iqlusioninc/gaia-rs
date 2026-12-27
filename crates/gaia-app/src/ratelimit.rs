@@ -1,6 +1,8 @@
 //! ibc-apps `x/ratelimit`: quotas for IBC transfers, reset by hourly epochs.
 //! Governance sets them.
 
+pub(crate) mod queries;
+
 use celestia_proto::ibc::core::channel::v1::Packet;
 use math::Int;
 use prost::{Message, Name};
