@@ -8,13 +8,13 @@ use std::time::Instant;
 use abci_server::Application;
 use anyhow::{Context as _, Result, anyhow, ensure};
 use celestia_core_proto::abci::{
-    CheckTxType, RequestFinalizeBlock, ResponseApplySnapshotChunk, ResponseCommit, ResponseEcho,
-    ResponseException, ResponseFinalizeBlock, ResponseInfo, ResponseListSnapshots,
+    CheckTxType, RequestFinalizeBlock, RequestQuery, ResponseApplySnapshotChunk, ResponseCommit,
+    ResponseEcho, ResponseException, ResponseFinalizeBlock, ResponseInfo, ResponseListSnapshots,
     ResponseLoadSnapshotChunk, ResponseOfferSnapshot, ResponseProcessProposal, ResponseQuery,
     request::Value as Request, response::Value as Response, response_apply_snapshot_chunk,
     response_offer_snapshot, response_process_proposal,
 };
-use gaia_app::{App, CODESPACE};
+use gaia_app::{App, Queries};
 use gaia_verify::state::STORES_V29;
 
 /// Of the threads that execute blocks: as much as the main thread, which
@@ -43,6 +43,7 @@ struct Node {
     // CometBFT has a connection for consensus, and others for queries,
     // transactions and snapshots.
     state: Mutex<State>,
+    queries: Queries,
 }
 
 struct State {
@@ -59,6 +60,7 @@ impl Node {
         Ok(Self {
             dir: dir.to_owned(),
             chain_id: chain_id.to_owned(),
+            queries: Queries::new(dir),
             state: Mutex::new(State {
                 app: Some(app),
                 executed: None,
@@ -66,7 +68,18 @@ impl Node {
         })
     }
 
+    /// Only holds the state while it looks for what the query needs.
+    fn query(&self, request: RequestQuery) -> Result<ResponseQuery> {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let query = state.app(&self.dir)?.prepare_query(&self.chain_id, request);
+        drop(state);
+        Ok(query.answer(&self.queries))
+    }
+
     fn try_handle(&self, request: Request) -> Result<Response> {
+        if let Request::Query(request) = request {
+            return self.query(request).map(Response::Query);
+        }
         // Nothing that panicked halfway is used: see `finalize`.
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         Ok(match request {
@@ -108,12 +121,6 @@ impl Node {
                 let again = kind == CheckTxType::Recheck;
                 Response::CheckTx(state.app(&self.dir)?.check_tx(&check.tx, again)?)
             }
-            Request::Query(_) => Response::Query(ResponseQuery {
-                code: 1,
-                codespace: CODESPACE.into(),
-                log: "queries are not implemented".into(),
-                ..ResponseQuery::default()
-            }),
             Request::ListSnapshots(_) => Response::ListSnapshots(ResponseListSnapshots::default()),
             Request::LoadSnapshotChunk(_) => {
                 Response::LoadSnapshotChunk(ResponseLoadSnapshotChunk::default())
@@ -229,7 +236,7 @@ impl State {
 mod tests {
     use celestia_core_proto::abci::{
         RequestCheckTx, RequestCommit, RequestInfo, RequestInitChain, RequestPrepareProposal,
-        RequestProcessProposal, RequestQuery,
+        RequestProcessProposal,
     };
     use protobuf_wkt::Timestamp;
 
@@ -265,10 +272,24 @@ mod tests {
             panic!("another answer")
         };
         assert_ne!(answer.code, 0);
-        let Response::Query(answer) = node.handle(Request::Query(RequestQuery::default())) else {
-            panic!("another answer")
+        let ask = |path: &str| {
+            let path = path.to_owned();
+            let request = RequestQuery {
+                path,
+                ..RequestQuery::default()
+            };
+            let Response::Query(answer) = node.handle(Request::Query(request)) else {
+                panic!("another answer")
+            };
+            (answer.codespace, answer.code)
         };
-        assert_ne!(answer.code, 0);
+        assert_eq!(ask("/app/simulate"), ("gaia-rs".to_owned(), 1));
+        assert_eq!(ask("/app/version"), ("sdk".to_owned(), 0));
+        // There is no block yet.
+        assert_eq!(
+            ask("/cosmos.bank.v1beta1.Query/Params"),
+            ("sdk".to_owned(), 26)
+        );
         let request = Request::ProcessProposal(RequestProcessProposal::default());
         let Response::ProcessProposal(answer) = node.handle(request) else {
             panic!("another answer")
