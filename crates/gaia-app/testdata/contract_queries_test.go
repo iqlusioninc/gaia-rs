@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/cosmos/gogoproto/proto"
@@ -29,8 +30,9 @@ import (
 
 // asker assembles a contract that makes the query that it is executed with, or
 // migrated if the entry point is "migrate", and stores the answer. As
-// "ibc_source_callback" it stores its message instead.
-func asker(entry string) []byte {
+// "ibc_source_callback" it stores its message instead. It can also make a query
+// that it has itself.
+func asker(entry string, query ...string) []byte {
 	const i = 0x7f
 	kind := func(parameters int, results int) []byte {
 		return join([]byte{0x60}, sized(bytes.Repeat([]byte{i}, parameters)), sized(bytes.Repeat([]byte{i}, results)))
@@ -56,6 +58,9 @@ func asker(entry string) []byte {
 		kindOfEntry, message = 3, 1
 	}
 	work := []byte{0x20, message, 0x10, 1, 0x10, 0}
+	if len(query) > 0 {
+		work = append(texts.region(query[0]), 0x10, 1, 0x10, 0)
+	}
 	if entry == "ibc_source_callback" {
 		kindOfEntry, message = 3, 1
 		work = []byte{0x20, message, 0x10, 0}
@@ -234,5 +239,68 @@ func TestAsks(t *testing.T) {
 	ask(`{"bank":{"denom_metadata":null}}`)
 	ask(`{"staking":{"bonded_denom":null}}`)
 	ask(`{"ibc":{"channel":null}}`)
+
+	// What has other types or names than it should
+	for _, request := range []string{
+		`[]`, `"bank"`, `1`, `true`, `{"bank":[]}`, `{"bank":"a"}`, `{"bank":1}`, `{"bank":true}`, `{"stargate":[]}`,
+		`{"bank":{"supply":[]}}`, `{"bank":{"supply":"a"}}`, `{"bank":{"supply":{"denom":1}}}`, `{"bank":{"supply":{"denom":[1]}}}`, `{"bank":{"supply":{"denom":{"a":1}}}}`, `{"bank":{"supply":{"denom":false}}}`,
+		`{"bank":{"supply":{}}}`, `{"bank":{"supply":{"denom":null}}}`, `{"bank":{"supply":{"denom":"abc","other":1}}}`,
+		`{"BANK":{"Supply":{"DENOM":"abc"}}}`, `{"ban\u212a":{"\u017fupply":{"denom":"abc"}}}`, `{"bànk":{}}`, `{"\u0062ank":{"supply":{"denom":"ab\u0063"}}}`,
+		`{"bank":{"supply":{"denom":"abc"},"Supply":{"denom":"stake"}}}`, `{"Bank":{"supply":{"denom":"abc"}},"bank":{"balance":{"address":"` + user + `","denom":"abc"}}}`, `{"bank":{"supply":{"denom":"abc"}},"BANK":null}`,
+		`{"bank":{"supply":{"denom":"abc"}},"BANK":{"supply":{"DENOM":null}}}`, `{"bank":{"supply":{"denom":"abc"},"balance":{"address":"` + user + `","denom":"stake"}}}`, `{"bank":{"supply":{"denom":"abc"}},"wasm":1}`, `{"wasm":1,"bank":2}`, `{"bank":{"supply":{"denom":"abc"}},"ibc":{"port_id":{}},"custom":null}`,
+		`{"custom":null}`, `{"custom":{"ADMIN":{"Denom":"` + one + `"}}}`, `{"custom":{"admin":{"denom":"abc"},"Admin":{"denom":"` + one + `"}}}`,
+		`{"wasm":{"code_info":{"code_id":"1"}}}`, `{"wasm":{"code_info":{"code_id":1.0}}}`, `{"wasm":{"code_info":{"code_id":1e0}}}`, `{"wasm":{"code_info":{"code_id":-1}}}`, `{"wasm":{"code_info":{"code_id":-0}}}`, `{"wasm":{"code_info":{"code_id":18446744073709551615}}}`, `{"wasm":{"code_info":{"code_id":18446744073709551616}}}`, `{"wasm":{"code_info":{}}}`, `{"wasm":{"code_info":{"code_id":null}}}`,
+		`{"bank":{"all_denom_metadata":{"pagination":[]}}}`, `{"bank":{"all_denom_metadata":{"pagination":{}}}}`, `{"bank":{"all_denom_metadata":{"pagination":{"limit":4294967296}}}}`, `{"bank":{"all_denom_metadata":{"pagination":{"limit":-1}}}}`, `{"bank":{"all_denom_metadata":{"pagination":{"reverse":"true"}}}}`, `{"bank":{"all_denom_metadata":{"pagination":{"reverse":true}}}}`, `{"bank":{"all_denom_metadata":{"pagination":{"reverse":0,"key":1}}}}`, `{"bank":{"all_denom_metadata":{"pagination":{"key":{}}}}}`, `{"bank":{"all_denom_metadata":{"pagination":{"key":[97,98,99],"limit":1}}}}`,
+		`{"ibc":{"port_id":[]}}`, `{"ibc":{"port_id":{"a":1}}}`, `{"ibc":{"channel":{}}}`, `{"ibc":{"fee_enabled_channel":{"channel_id":1}}}`, `{"staking":{"bonded_denom":[]}}`, `{"staking":{"bonded_denom":1}}`, `{"staking":{"bonded_denom":{"a":1}}}`, `{"staking":{"all_validators":1}}`, `{"staking":{"validator":{}}}`, `{"staking":{"delegation":{}}}`, `{"distribution":{"delegation_rewards":{}}}`, `{"distribution":{"delegator_validators":{"delegator_address":1}}}`,
+		`{"grpc":{}}`, `{"grpc":{"path":1}}`, `{"stargate":{}}`, `{"grpc":{"path":"/cosmos.gov.v1.Query/Proposal","data":[8,1]}}`, `{"grpc":{"path":"/cosmos.gov.v1.Query/Proposal","data":null}}`,
+		`{"bank":{"supply":{"denom":"abc"}},"other":[[[{"a":1e999}]]]}`, `{"bank":{"supply":{"denom":"abc"}},"other":` + strings.Repeat("[", 9999) + strings.Repeat("]", 9999) + `}`,
+		`{"wasm":{"smart":{}}}`, `{"wasm":{"raw":{}}}`,
+	} {
+		ask(request)
+	}
+	for _, list := range []string{`[]`, `[256]`, `[-1]`, `[1.5]`, `["a"]`, `[null]`, `[[]]`, `[{}]`, `[true]`, `[97,110,115,119,101,114]`} {
+		ask(`{"wasm":{"raw":{"contract_addr":"` + contracts[0] + `","key":` + list + `}}}`)
+	}
+	for _, data := range []string{"Y", "YW", "YW5", "YW5z", "YW5zd2Vy", "YW5zd2Vyc", "YQ", "YQ=", "YQ==", "YQ===", "YQ==YQ==", "YWE=", "YWE=a", "YWE==", "=", "Y=", "YQ=a", "Y Q=", "YW5zd2V-", "YW5zd2V_", "YW5zd2Vyé", "\nYQ==", "YQ\n==\r\n", "YQ=\n=", "YQ=\n", "YQ=\na", "YWE=\n", "YWE=\na", "YW\n5zd2Vy\n", "YW5zd2Vy\nY", "Y\nQ", "YR==", "YQ==\n\nx"} {
+		ask(`{"wasm":{"raw":{"contract_addr":"` + contracts[0] + `","key":` + text(data) + `}}}`)
+	}
+
+	// A contract cannot be executed with these, but it can ask them, and answer
+	// them.
+	code := uint64(1)
+	put := func(name string, wasm []byte) string {
+		code++
+		r.after("store "+name, &wasmtypes.MsgStoreCode{Sender: user, WASMByteCode: wasm}, nothing)
+		r.after("instantiate "+name, &wasmtypes.MsgInstantiateContract{Sender: user, CodeID: code, Label: "a", Msg: []byte("{}")}, nothing)
+		contract := ""
+		app.WasmKeeper.IterateContractInfo(r.ctx, func(address sdk.AccAddress, info wasmtypes.ContractInfo) bool {
+			if info.CodeID == code {
+				contract = address.String()
+			}
+			return false
+		})
+		return contract
+	}
+	const fine = `{"ok":{"messages":[],"attributes":[],"events":[],"data":null}}`
+	const front, end = `{"wasm":{"raw":{"contract_addr":"`, `}}}`
+	raw := front + contracts[0] + `",`
+	for i, request := range []string{
+		``, ` `, `{`, `{"bank":}`, `{"bank":{}} x`, `nul`, `{'a':1}`, `{"a":01}`, "\xff", "{\"a\":\"\x01\"}", `{"a":"\x"}`, `{"a":"\u12"}`, `[1,]`, `{"a" 1}`, `{"a":1,}`, "{\"é\":é}",
+		`{"other":` + strings.Repeat("[", 10000) + strings.Repeat("]", 10000) + `}`,
+		"{\"bank\":{\"supply\":{\"denom\":\"\xff\"}}}", `{"bank":{"supply":{"denom":"\ud800"}}}`, "{\"bank\xff\":{}}",
+		`{"bank":{"supply":{"denom":"abc"}},"bank":{"supply":{"denom":"stake"}}}`, `{"bank":{"supply":{"denom":"abc"}},"bank":{"supply":{}}}`, `{"bank":{"supply":{"denom":"abc"}},"bank":{"supply":null}}`, `{"bank":{"supply":{"denom":"abc"},"supply":1}}`,
+		`{"custom":{"params":{}},"custom":{"admin":{"denom":"abc"}}}`, `{"custom":1,"custom":{"params":{}}}`, `{"custom":{"params":{},"params":null}}`,
+		raw + `"key":"YW5zd2Vy","key":null` + end, raw + `"key":"YW5zd2Vy","key":[null,null,null,null,null,null]` + end, raw + `"key":"YW5zd2Vy","key":[],"key":[null]` + end,
+		raw + `"key":"YW5zd2Vyeg==","key":[97],"key":[null,null,null,null,null,null]` + end, raw + `"key":"YW5zd2Vy","key":null,"key":[null]` + end,
+	} {
+		contract := put(fmt.Sprintf("%d: %.60q", i, request), asker("execute", request))
+		r.after("ask it", &wasmtypes.MsgExecuteContract{Sender: user, Contract: contract, Msg: []byte("{}")}, nothing)
+	}
+	for _, answer := range []string{
+		`{"ok":"YQ=="}`, `{"error":"no"}`, `{"error":""}`, `{"ok":"YQ==","error":""}`, `{"ok":"YQ==","error":"no"}`, `{}`, `null`, `{"ok":null}`, `{"ok":"YQ"}`, `{"ok":1}`, `{"ok":[97,98]}`, `{"OK":"YQ=="}`, `{"Error":"no"}`, `{"error":1}`, `[]`, `{"other":1}`, `x`, ``, `{"ok":"YQ=="}x`, `{"ok":{"a":1}}`, `{"ok":"YQ==","ok":"Yg=="}`,
+	} {
+		contract := put("the answer "+answer, Contract{response: fine, answer: answer}.code())
+		ask(`{"wasm":{"smart":{"contract_addr":"` + contract + `","msg":"e30="}}}`)
+	}
 	r.save()
 }

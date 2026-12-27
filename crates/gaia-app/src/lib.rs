@@ -14,6 +14,7 @@ mod evidence;
 mod feemarket;
 #[cfg(test)]
 mod go_cases;
+mod go_json;
 mod gov;
 mod handshake;
 mod ibc;

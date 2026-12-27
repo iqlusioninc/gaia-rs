@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use x_transfer::relay::acc_address;
 
+use crate::go_json::{self, Struct, object};
 use crate::unsupported;
 
 const STORE: &str = "tokenfactory";
@@ -296,7 +297,7 @@ pub(crate) fn dispatch(ctx: &mut Context<'_>, contract: &[u8], message: Value) -
 }
 
 /// The `TokenFactoryQuery` of the module's bindings. Of several, Go answers the
-/// first. It takes `null` for something that is missing.
+/// first.
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct ContractQuery {
@@ -385,35 +386,40 @@ fn filled<T>(all: Vec<T>) -> Option<Vec<T>> {
     Some(all).filter(|all| !all.is_empty())
 }
 
-fn is_asked(name: &str) -> bool {
-    [
-        "full_denom",
-        "admin",
-        "metadata",
-        "denoms_by_creator",
-        "params",
-    ]
-    .contains(&name)
-}
+/// Go's names of the types of `ContractQuery`.
+static CONTRACT_QUERY: Struct = Struct {
+    name: "types.TokenFactoryQuery",
+    fields: &[
+        (
+            "full_denom",
+            object!(
+                "types.FullDenom",
+                "creator_addr": go_json::Type::String,
+                "subdenom": go_json::Type::String,
+            ),
+        ),
+        (
+            "admin",
+            object!("types.DenomAdmin", "denom": go_json::Type::String),
+        ),
+        (
+            "metadata",
+            object!("types.GetMetadata", "denom": go_json::Type::String),
+        ),
+        (
+            "denoms_by_creator",
+            object!("types.DenomsByCreator", "creator": go_json::Type::String),
+        ),
+        ("params", object!("types.GetParams")),
+    ],
+};
 
 /// Answers a contract's `custom` query. `None` if it asks nothing.
-pub(crate) fn answer(ctx: &mut Context<'_>, query: Value) -> Result<Option<Vec<u8>>> {
-    if query.is_null() {
-        return Ok(None);
-    }
-    // serde also takes a list for a struct.
-    let is_list = query.is_array()
-        || query.as_object().is_some_and(|query| {
-            query
-                .iter()
-                .any(|(name, of)| of.is_array() && is_asked(name))
-        });
-    if is_list {
-        return Err(plain("osmosis query: a list"));
-    }
+pub(crate) fn answer(ctx: &mut Context<'_>, query: &[u8]) -> Result<Option<Vec<u8>>> {
     // The contract sees no more of an error than that there is one.
-    let query: ContractQuery =
-        serde_json::from_value(query).map_err(|e| plain(format!("osmosis query: {e}")))?;
+    let failed = |e: String| plain(format!("osmosis query: {e}"));
+    let query = go_json::read(query, &CONTRACT_QUERY).map_err(failed)?;
+    let query: ContractQuery = serde_json::from_value(query).map_err(|e| failed(e.to_string()))?;
     let answer = if let Some(query) = query.full_denom {
         let creator = query.creator_addr.unwrap_or_default();
         acc_address(&creator)?;

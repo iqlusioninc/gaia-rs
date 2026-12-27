@@ -1,12 +1,20 @@
 //! How Go reads the queries of contracts.
 
-use cosmwasm_std::{QueryRequest, SystemError};
-use serde_json::Value;
+use cosmwasm_std::{Binary, QueryRequest, SystemError};
+use serde_json::{Value, json};
 
+use crate::go_json::{self, Struct, Type, object};
 use crate::unsupported;
 
 /// A query, or why there is none.
-pub(super) type Request = Result<QueryRequest<Value>, SystemError>;
+pub(super) type Request = Result<Query, SystemError>;
+
+pub(super) struct Query {
+    /// A custom one is still in JSON.
+    pub(super) request: QueryRequest<Binary>,
+    /// Whether a raw query has no key, for which Go does not look.
+    pub(super) is_without_key: bool,
+}
 
 /// What a module can be asked.
 struct Kind {
@@ -17,7 +25,7 @@ struct Kind {
 }
 
 /// The fields of Go's `QueryRequest`, in the order in which `HandleQuery` looks
-/// at them. Those without variants are not looked into here.
+/// at them.
 const KINDS: [Kind; 8] = [
     Kind {
         name: "bank",
@@ -78,55 +86,184 @@ const KINDS: [Kind; 8] = [
     },
 ];
 
-/// Go ignores what it does not know. Its errors have the names of its types, so
-/// that what has other types than it should is not supported.
-pub(super) fn parse(request: &[u8]) -> sdk::Result<Request> {
-    let not_supported = |e: serde_json::Error| unsupported(&format!("a contract's query ({e})"));
-    let request: Value = serde_json::from_slice(request).map_err(not_supported)?;
-    if has_unusual_name(&request) {
-        return Err(unsupported("a contract's query with unusual names"));
-    }
-    if let Some(error) = unknown(&request) {
-        return Ok(Err(error));
-    }
-    serde_json::from_value(request)
-        .map(Ok)
-        .map_err(not_supported)
-}
+/// Go's `QueryRequest`.
+static QUERY: Struct = Struct {
+    name: "types.QueryRequest",
+    fields: &[
+        (
+            "bank",
+            object!(
+                "types.BankQuery",
+                "supply": object!("types.SupplyQuery", "denom": Type::String),
+                "balance": object!(
+                    "types.BalanceQuery",
+                    "address": Type::String,
+                    "denom": Type::String,
+                ),
+                "all_balances": object!("types.AllBalancesQuery", "address": Type::String),
+                "denom_metadata": object!("types.DenomMetadataQuery", "denom": Type::String),
+                "all_denom_metadata": object!(
+                    "types.AllDenomMetadataQuery",
+                    "pagination": object!(
+                        "types.PageRequest",
+                        "key": Type::Bytes,
+                        "limit": Type::Uint32,
+                        "reverse": Type::Bool,
+                    ),
+                ),
+            ),
+        ),
+        ("custom", Type::Raw),
+        (
+            "ibc",
+            object!(
+                "types.IBCQuery",
+                "port_id": object!("types.PortIDQuery"),
+                "list_channels": object!("types.ListChannelsQuery", "port_id": Type::String),
+                "channel": object!(
+                    "types.ChannelQuery",
+                    "port_id": Type::String,
+                    "channel_id": Type::String,
+                ),
+                "fee_enabled_channel": object!(
+                    "types.FeeEnabledChannelQuery",
+                    "channel_id": Type::String,
+                    "port_id": Type::String,
+                ),
+            ),
+        ),
+        (
+            "staking",
+            object!(
+                "types.StakingQuery",
+                "all_validators": object!("types.AllValidatorsQuery"),
+                "validator": object!("types.ValidatorQuery", "address": Type::String),
+                "all_delegations": object!(
+                    "types.AllDelegationsQuery",
+                    "delegator": Type::String,
+                ),
+                "delegation": object!(
+                    "types.DelegationQuery",
+                    "delegator": Type::String,
+                    "validator": Type::String,
+                ),
+                "bonded_denom": object!("struct {}"),
+            ),
+        ),
+        (
+            "distribution",
+            object!(
+                "types.DistributionQuery",
+                "delegator_withdraw_address": object!(
+                    "types.DelegatorWithdrawAddressQuery",
+                    "delegator_address": Type::String,
+                ),
+                "delegation_rewards": object!(
+                    "types.DelegationRewardsQuery",
+                    "delegator_address": Type::String,
+                    "validator_address": Type::String,
+                ),
+                "delegation_total_rewards": object!(
+                    "types.DelegationTotalRewardsQuery",
+                    "delegator_address": Type::String,
+                ),
+                "delegator_validators": object!(
+                    "types.DelegatorValidatorsQuery",
+                    "delegator_address": Type::String,
+                ),
+            ),
+        ),
+        (
+            "stargate",
+            object!(
+                "types.StargateQuery",
+                "data": Type::Bytes,
+                "path": Type::String,
+            ),
+        ),
+        (
+            "grpc",
+            object!(
+                "types.GrpcQuery",
+                "data": Type::Bytes,
+                "path": Type::String,
+            ),
+        ),
+        (
+            "wasm",
+            object!(
+                "types.WasmQuery",
+                "smart": object!(
+                    "types.SmartQuery",
+                    "contract_addr": Type::String,
+                    "msg": Type::Bytes,
+                ),
+                "raw": object!(
+                    "types.RawQuery",
+                    "contract_addr": Type::String,
+                    "key": Type::Bytes,
+                ),
+                "contract_info": object!(
+                    "types.ContractInfoQuery",
+                    "contract_addr": Type::String,
+                ),
+                "code_info": object!("types.CodeInfoQuery", "code_id": Type::Uint64),
+            ),
+        ),
+    ],
+};
 
-/// Go also finds a field if its name has other cases.
-fn has_unusual_name(value: &Value) -> bool {
-    let is_unusual = |name: &str| !name.is_ascii() || name.contains(|c: char| c.is_uppercase());
-    match value {
-        Value::Object(fields) => fields
-            .iter()
-            .any(|(name, value)| is_unusual(name) || has_unusual_name(value)),
-        Value::Array(values) => values.iter().any(has_unusual_name),
-        _ => false,
-    }
-}
-
-fn unknown(request: &Value) -> Option<SystemError> {
-    if request.is_null() {
-        return Some(SystemError::Unknown {});
-    }
-    let fields = request.as_object()?;
-    let found = KINDS.iter().find_map(|kind| {
-        // Go keeps a `null` for the custom query only.
-        let query = fields.get(kind.name)?;
-        (kind.name == "custom" || !query.is_null()).then_some((kind, query))
-    });
-    let Some((kind, query)) = found else {
-        return Some(SystemError::Unknown {});
+/// `RustQuery`, up to the question which plugin answers.
+pub(super) fn parse(json: &[u8]) -> sdk::Result<Request> {
+    let request = match go_json::read(json, &QUERY) {
+        Ok(request) => request,
+        Err(error) => {
+            return Ok(Err(SystemError::InvalidRequest {
+                error,
+                request: json.into(),
+            }));
+        }
     };
-    if kind.variants.is_empty() {
-        return None;
+    // Of several, Go answers the first.
+    let found = KINDS.iter().find(|kind| !request[kind.name].is_null());
+    let Some(kind) = found else {
+        return Ok(Err(SystemError::Unknown {}));
+    };
+    let query = &request[kind.name];
+    let mut query = if kind.variants.is_empty() {
+        query.clone()
+    } else {
+        let variant = kind.variants.iter().find(|name| !query[**name].is_null());
+        let Some(variant) = variant else {
+            return Ok(Err(SystemError::UnsupportedRequest {
+                kind: kind.other.into(),
+            }));
+        };
+        json!({ *variant: query[*variant] })
+    };
+    let is_without_key = query["raw"]["key"].is_null();
+    fill_bytes(&mut query);
+    serde_json::from_value(json!({ kind.name: query }))
+        .map(|request| {
+            Ok(Query {
+                request,
+                is_without_key,
+            })
+        })
+        .map_err(|e| unsupported(&format!("a contract's query ({e})")))
+}
+
+/// Makes bytes that are nil empty, for types that do not have both.
+fn fill_bytes(query: &mut Value) {
+    let Value::Object(fields) = query else {
+        return;
+    };
+    for (name, value) in fields {
+        if value.is_null() && ["msg", "key", "data"].contains(&name.as_str()) {
+            *value = "".into();
+        }
+        fill_bytes(value);
     }
-    let query = query.as_object()?;
-    let is_known = |variant: &&str| query.get(*variant).is_some_and(|value| !value.is_null());
-    (!kind.variants.iter().any(is_known)).then(|| SystemError::UnsupportedRequest {
-        kind: kind.other.into(),
-    })
 }
 
 #[cfg(test)]

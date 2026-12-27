@@ -573,7 +573,7 @@ pub(super) fn answer(
     contracts: &Contracts,
     request: Request,
 ) -> super::Result<Vec<u8>> {
-    match request {
+    match request.map(|query| query.request) {
         Ok(QueryRequest::Custom(request)) => verify_bls(&request),
         #[expect(deprecated, reason = "wasmvm still names it so")]
         Ok(QueryRequest::Stargate { path, data }) => {
@@ -588,9 +588,26 @@ pub(super) fn answer(
     }
 }
 
+/// Go also finds a field if its name has other cases.
+fn has_unusual_name(value: &Value) -> bool {
+    let is_unusual = |name: &str| !name.is_ascii() || name.contains(|c: char| c.is_uppercase());
+    match value {
+        Value::Object(fields) => fields
+            .iter()
+            .any(|(name, value)| is_unusual(name) || has_unusual_name(value)),
+        Value::Array(values) => values.iter().any(has_unusual_name),
+        _ => false,
+    }
+}
+
 /// `blsverifier.CustomQuerier`. Contracts see only that there is an error.
-fn verify_bls(query: &Value) -> super::Result<Vec<u8>> {
+fn verify_bls(query: &[u8]) -> super::Result<Vec<u8>> {
     let failed = || sdk::error::internal("a query about BLS signatures failed");
+    let query: Value = serde_json::from_slice(query)
+        .map_err(|e| unsupported(&format!("a light client's query ({e})")))?;
+    if has_unusual_name(&query) {
+        return Err(unsupported("a light client's query with unusual names").into());
+    }
     let variant = |name| match query.get(name) {
         None | Some(Value::Null) => Ok(None),
         Some(Value::Object(fields)) => Ok(Some(fields)),
@@ -691,7 +708,7 @@ pub(crate) mod tests {
     }
 
     fn ask(query: Value) -> super::super::Result<Vec<u8>> {
-        verify_bls(&query)
+        verify_bls(&serde_json::to_vec(&query).unwrap())
     }
 
     #[test]
@@ -739,7 +756,10 @@ pub(crate) mod tests {
     #[test]
     fn refuses_other_queries() {
         let request = json!({"bank": {"supply": {"denom": "uatom"}}});
-        let request = Ok(serde_json::from_value(request).unwrap());
+        let request = Ok(super::super::request::Query {
+            request: serde_json::from_value(request).unwrap(),
+            is_without_key: false,
+        });
         let refused = with_client("", |ctx, client, _| answer(ctx, client.contracts, request));
         let failure = refused.unwrap_err();
         let kind = "Unsupported query request".to_owned();

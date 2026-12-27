@@ -8,15 +8,16 @@ use kvstore::GasMeter;
 use kvstore::unwind::{self, Unwind};
 use sdk::Context;
 use sdk::error::sdk as errors;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::json::check_json;
-use super::request::{Request, parse};
+use super::request::{Query, Request, parse};
 use super::{
     Failure, FailureKind, GAS_MULTIPLIER, JsonCoin, Result, STORE, bank, charge, distribution,
     get_code, get_contract, go_json, grpc, instance, is_pinned, messages, ports, settle_out_of_gas,
     setup_cost, staking, storage_prefix, wasm_error,
 };
+use crate::go_json::{self, Struct, Type};
 use crate::router::Router;
 use crate::{tokenfactory, unsupported};
 
@@ -45,6 +46,12 @@ struct CodeInfoResponse {
     checksum: String,
 }
 
+/// The answer of a contract.
+static QUERY_RESULT: Struct = Struct {
+    name: "types.QueryResult",
+    fields: &[("ok", Type::Bytes), ("error", Type::String)],
+};
+
 /// `QueryHandler.Query`, with `answer` for its plugins. An error is a panic
 /// in Go.
 pub(super) fn sub_query(
@@ -54,6 +61,9 @@ pub(super) fn sub_query(
     answer: impl FnOnce(&mut Context<'_>, Request) -> Result<Vec<u8>>,
 ) -> core::result::Result<SystemResult<ContractResult<Binary>>, BackendError> {
     let request = parse(request).map_err(|e| BackendError::user_err(e.log))?;
+    if let Err(error @ SystemError::InvalidRequest { .. }) = request {
+        return Ok(SystemResult::Err(error));
+    }
 
     let limit = GasMeter::new(gas_limit / GAS_MULTIPLIER);
     let outer = std::mem::replace(&mut ctx.gas, limit);
@@ -94,7 +104,10 @@ impl Router<'_> {
         contract: &[u8],
         request: Request,
     ) -> Result<Vec<u8>> {
-        let request = request.map_err(system_error)?;
+        let Query {
+            request,
+            is_without_key,
+        } = request.map_err(system_error)?;
         match request {
             QueryRequest::Bank(BankQuery::Balance { address, denom }) => {
                 let address = parse_address(&address)?;
@@ -123,7 +136,7 @@ impl Router<'_> {
             QueryRequest::Bank(BankQuery::AllDenomMetadata { pagination }) => {
                 bank::all_metadata(ctx, pagination)
             }
-            QueryRequest::Custom(query) => tokenfactory::answer(ctx, query)?
+            QueryRequest::Custom(query) => tokenfactory::answer(ctx, &query)?
                 .ok_or_else(|| not_allowed("unknown token query variant".into())),
             QueryRequest::Ibc(query) => ports::answer(ctx, contract, query),
             QueryRequest::Distribution(query) => distribution::answer(ctx, query),
@@ -135,6 +148,9 @@ impl Router<'_> {
             }
             QueryRequest::Wasm(WasmQuery::Raw { contract_addr, key }) => {
                 let contract = parse_address(&contract_addr)?;
+                if is_without_key {
+                    return Ok(vec![]);
+                }
                 let key = [&storage_prefix(&contract), key.as_slice()].concat();
                 Ok(ctx.get(STORE, &key)?.unwrap_or_default())
             }
@@ -193,11 +209,12 @@ impl Router<'_> {
             cosmwasm_vm::call_query_raw(vm, &env, msg)
         })?;
         let answer = answer.map_err(|e| wasm_error(29, &e))?;
-        let answer: ContractResult<Binary> = serde_json::from_slice(&answer)
-            .map_err(|e| unsupported(&format!("a contract's answer ({e})")))?;
-        match answer {
-            ContractResult::Ok(answer) => Ok(answer.to_vec()),
-            ContractResult::Err(error) => Err(Failure::deterministic(wasm_error(9, &error))),
+        let answer = go_json::read(&answer, &QUERY_RESULT).map_err(|e| wasm_error(29, &e))?;
+        match answer["error"].as_str() {
+            Some("") | None => Option::<Binary>::deserialize(&answer["ok"])
+                .map(|answer| answer.unwrap_or_default().into())
+                .map_err(|e| unsupported(&format!("a contract's answer ({e})")).into()),
+            Some(error) => Err(Failure::deterministic(wasm_error(9, error))),
         }
     }
 }
