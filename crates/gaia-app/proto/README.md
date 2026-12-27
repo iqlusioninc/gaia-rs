@@ -1,7 +1,8 @@
 # Protobuf definitions
 
 Unchanged copies, other than `interchain_security`. `build.rs` compiles the messages that Celestia does not
-have, or has with other fields.
+have, or has with other fields. `gaia.binpb` has the descriptors of all of Gaia's messages, for amino JSON
+signatures; `testdata/descriptors_test.go` writes it.
 
 | Directory | From | License |
 |---|---|---|

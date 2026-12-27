@@ -265,6 +265,44 @@ const REPLACED: &[&str] = &[
     "tendermint.crypto.PublicKey",
 ];
 
+/// Gaia's own, from `testdata/descriptors_test.go`.
+static DESCRIPTORS: x_ante::signing::Descriptors = x_ante::signing::Descriptors {
+    files: include_bytes!("../proto/gaia.binpb"),
+    placeholders: &[
+        ("cosmwasm.wasm.v1.CodeGrant", "instantiate_permission"),
+        (
+            "cosmwasm.wasm.v1.StoreCodeProposal",
+            "instantiate_permission",
+        ),
+        (
+            "cosmwasm.wasm.v1.AccessConfigUpdate",
+            "instantiate_permission",
+        ),
+        (
+            "cosmwasm.wasm.v1.StoreAndInstantiateContractProposal",
+            "instantiate_permission",
+        ),
+        ("cosmwasm.wasm.v1.MsgStoreCode", "instantiate_permission"),
+        (
+            "cosmwasm.wasm.v1.MsgUpdateInstantiateConfig",
+            "new_instantiate_permission",
+        ),
+        ("cosmwasm.wasm.v1.MsgUpdateParams", "params"),
+        (
+            "cosmwasm.wasm.v1.MsgStoreAndInstantiateContract",
+            "instantiate_permission",
+        ),
+        (
+            "cosmwasm.wasm.v1.MsgStoreAndMigrateContract",
+            "instantiate_permission",
+        ),
+    ],
+    generated: &[
+        "/cosmos.mint.v1beta1.MsgUpdateParams",
+        "/cosmos.mint.v1beta1.MsgUpdateParamsResponse",
+    ],
+};
+
 /// `MaxMetadataLen` of x/gov, which Gaia sets in `NewAppKeeper`.
 const MAX_METADATA_LEN: usize = 10_200;
 
@@ -285,6 +323,9 @@ fn configure_shared_crates() -> Result<()> {
         .map_err(|_| errors::logic("another limit for metadata is in use"))?;
     x_staking::msgs::set_unlimited_commission(true)
         .map_err(|_| errors::logic("commissions are limited"))?;
+    x_ante::signing::set_descriptors(&DESCRIPTORS).map_err(errors::logic)?;
+    x_ante::set_sdk_v053(true)
+        .map_err(|_| errors::logic("signatures are those of another cosmos-sdk"))?;
     grpc_query::set_sdk_v053(true)
         .map_err(|_| errors::logic("queries are those of another cosmos-sdk"))
 }

@@ -76,6 +76,18 @@ pub(crate) fn run(
     tx: &[u8],
     block_gas: &mut BlockGas,
 ) -> ExecTxResult {
+    // `FinalizeBlock` does this first, so that it uses no gas.
+    let decoded = match txdecode::default_tx_decode(tx) {
+        Ok(tx) => tx,
+        Err(error) => {
+            if error.is_panic() {
+                // Nothing recovers from this in Go.
+                unsupported("a transaction that cannot be decoded");
+            }
+            let error = SdkError::new("sdk", TX_DECODE, "tx parse error");
+            return failure(&error, 0, 0, vec![]);
+        }
+    };
     if block_gas.is_out_of_gas() {
         return failure(
             &errors::out_of_gas("no block gas left to run tx"),
@@ -89,7 +101,14 @@ pub(crate) fn run(
     ctx.events.take();
     let mut wanted = 0;
     let mut ante_events = vec![];
-    let result = run_phases(ctx, contracts, tx, block_gas, &mut wanted, &mut ante_events);
+    let result = run_phases(
+        ctx,
+        contracts,
+        decoded,
+        block_gas,
+        &mut wanted,
+        &mut ante_events,
+    );
     let used = ctx.gas.consumed();
     ctx.gas = GasMeter::infinite();
     ctx.tx_bytes.clear();
@@ -123,7 +142,7 @@ fn failure(error: &SdkError, wanted: u64, used: u64, events: Vec<Event>) -> Exec
 fn run_phases(
     ctx: &mut Context<'_>,
     contracts: &Contracts,
-    tx: &[u8],
+    tx: Tx,
     block_gas: &mut BlockGas,
     wanted: &mut u64,
     ante_events: &mut Vec<Event>,
@@ -223,37 +242,42 @@ impl NewFields {
 
     /// The first part of `SigVerificationDecorator`. Gaia does not enable
     /// transactions without an order.
-    fn check_order(&self, tx: &Tx) -> Result<()> {
+    fn check_order(&self) -> Result<()> {
         if self.unordered {
             let log = "unordered transactions are not enabled: feature not supported";
             return Err(SdkError::new("sdk", NOT_SUPPORTED, log.to_owned()));
-        }
-        // Signatures of the body's bytes have these fields, others need them.
-        let mut signers = tx.auth_info.signer_infos.iter();
-        let is_direct = signers.all(|signer| {
-            let mode = signer.mode_info.as_ref().and_then(|mode| mode.sum.as_ref());
-            matches!(mode, Some(Sum::Single(single)) if single.mode == SignMode::Direct as i32)
-        });
-        if self.timeout_timestamp.is_some() && !is_direct {
-            return Err(unsupported("a signature of a timeout that is a time"));
         }
         Ok(())
     }
 }
 
+/// Whether a signature is for a text to show, which Gaia accepts too.
+fn uses_textual(tx: &Tx) -> bool {
+    let infos = tx.auth_info.signer_infos.iter();
+    let mut modes: Vec<_> = infos.filter_map(|info| info.mode_info.as_ref()).collect();
+    while let Some(mode) = modes.pop() {
+        match &mode.sum {
+            Some(Sum::Single(single)) if single.mode == SignMode::Textual as i32 => return true,
+            Some(Sum::Multi(multi)) => modes.extend(&multi.mode_infos),
+            _ => {}
+        }
+    }
+    false
+}
+
 const TX_TIMEOUT: u32 = 42;
+const TX_DECODE: u32 = 2;
 const NOT_SUPPORTED: u32 = 37;
 
-/// Decodes a transaction and checks its messages.
+/// Checks a transaction's messages.
 fn prepare(
     ctx: &mut Context<'_>,
     contracts: &Contracts,
-    tx: &[u8],
+    tx: Tx,
 ) -> core::result::Result<Tx, (SdkError, u64)> {
     let no_gas = |error| (error, 0);
     // getContextForTx, with the infinite meter that a failure below reports.
     x_consensus::get_params(ctx).map_err(no_gas)?;
-    let tx = txdecode::default_tx_decode(tx).map_err(no_gas)?;
     if tx.gogo_msgs().is_empty() {
         return Err(no_gas(errors::invalid_request(
             "must contain at least one message",
@@ -337,15 +361,11 @@ fn ante(ctx: &mut Context<'_>, tx: &Tx) -> x_ante::R<u32> {
     gov::check_votes(ctx, tx.gogo_msgs())?;
     sigverify::set_pub_key(ctx, tx, false, deps)?;
     sigverify::validate_sig_count(ctx, tx)?;
-    if txview::pub_keys(tx)?
-        .iter()
-        .flatten()
-        .any(|key| matches!(key, x_ante::pubkey::PubKey::Ed25519(_)))
-    {
-        return Err(unsupported("an ed25519 signature").into());
-    }
     sigverify::sig_gas_consume(ctx, tx, false)?;
-    new_fields.check_order(tx)?;
+    new_fields.check_order()?;
+    if uses_textual(tx) {
+        return Err(unsupported("a signature in SIGN_MODE_TEXTUAL").into());
+    }
     sigverify::sig_verification(ctx, tx, false, deps)?;
     sigverify::increment_sequence(ctx, tx)?;
     feemarket::escrow_fee(ctx, tx)?;
@@ -545,7 +565,7 @@ mod tests {
             let mut raw = TxRaw::decode(tx.as_slice()).unwrap();
             raw.body_bytes.extend_from_slice(fields);
             let tx = txdecode::default_tx_decode(&raw.encode_to_vec()).unwrap();
-            (NewFields::of(&tx).unwrap(), tx)
+            NewFields::of(&tx).unwrap()
         };
         for (timeout, is_late) in [
             (&b""[..], false),
@@ -559,16 +579,12 @@ mod tests {
             (b"\x2a\x02\x08\x01\x2a\x02\x08\x65", false),
             (b"\x2a\x02\x08\x01\x2a\x02\x10\x01", false),
         ] {
-            let code = read(timeout).0.check_timeout(ctx).err().map(|e| e.code);
+            let code = read(timeout).check_timeout(ctx).err().map(|e| e.code);
             assert_eq!(code, is_late.then_some(TX_TIMEOUT), "{timeout:?}");
         }
-        let (fields, tx) = read(b"\x20\x01");
-        assert_eq!(fields.check_order(&tx).unwrap_err().code, NOT_SUPPORTED);
-        assert!(crate::UNSUPPORTED.take().is_none());
-        // Its signature is for JSON, where this field is not implemented.
-        let (fields, tx) = read(b"\x2a\x02\x08\x65");
-        fields.check_order(&tx).unwrap_err();
-        assert!(crate::UNSUPPORTED.take().is_some());
+        let unordered = read(b"\x20\x01").check_order().unwrap_err();
+        assert_eq!(unordered.code, NOT_SUPPORTED);
+        read(b"\x2a\x02\x08\x65").check_order().unwrap();
     }
 
     /// Go does this before the ante handler, so that it costs nothing.
@@ -580,9 +596,10 @@ mod tests {
         let ctx = &mut Context::new(&mut stores, Header::default(), ExecMode::Finalize);
         let contracts = Contracts::new(std::path::PathBuf::new());
         let good = with_messages(vec![contract_message("{}")]);
-        prepare(ctx, &contracts, &good).unwrap();
+        let decode = |tx: &[u8]| txdecode::default_tx_decode(tx).unwrap();
+        prepare(ctx, &contracts, decode(&good)).unwrap();
         let bad = with_messages(vec![contract_message("{")]);
-        let (error, gas) = prepare(ctx, &contracts, &bad).unwrap_err();
+        let (error, gas) = prepare(ctx, &contracts, decode(&bad)).unwrap_err();
         assert!(error.log.starts_with("payload msg: "), "{}", error.log);
         assert_eq!(gas, 0);
     }

@@ -233,16 +233,36 @@ fn consumed_fee(
 }
 
 /// The one coin that a transaction must pay with, and its gas limit.
-fn fee(tx: &Tx, params: &Params) -> Result<(Coin, u64)> {
+fn fee(ctx: &mut Context<'_>, tx: &Tx, params: &Params) -> Result<(Coin, u64)> {
     let fee = tx.auth_info.fee.clone().unwrap_or_default();
     if fee.gas_limit == 0 {
         return Err(SdkError::new("sdk", 41, "must provide positive gas"));
     }
     match fee.amount.as_slice() {
-        [] => Err(SdkError::new("feemarket", 1, "no fee coin provided")),
+        [] => Err(SdkError::new(
+            "feemarket",
+            1,
+            "got length 0: no fee coin provided. Must provide one.",
+        )),
         [coin] if coin.denom == params.fee_denom => Ok((Coin::from_proto(coin)?, fee.gas_limit)),
-        [coin] => Err(unsupported(&format!("a fee in {}", coin.denom))),
-        _ => Err(SdkError::new("feemarket", 2, "too many fee coins provided")),
+        // `DefaultFeemarketDenomResolver`, which only knows the fee market's.
+        [coin] => {
+            // GetMinGasPrice's reads.
+            load::<State>(ctx, STORE, STATE_KEY)?;
+            load::<Params>(ctx, STORE, PARAMS_KEY)?;
+            Err(sdk::error::internal(format!(
+                "unable to get min gas price for denom {}: error resolving denom",
+                coin.denom
+            )))
+        }
+        coins => Err(SdkError::new(
+            "feemarket",
+            2,
+            format!(
+                "got length {}: too many fee coins provided.  Only one fee coin may be provided",
+                coins.len()
+            ),
+        )),
     }
 }
 
@@ -261,7 +281,7 @@ pub(crate) fn escrow_fee(ctx: &mut Context<'_>, tx: &Tx) -> Result<()> {
         return Err(unsupported("transactions without the fee market"));
     }
     load::<Params>(ctx, STORE, PARAMS_KEY)?;
-    let (fee, gas_limit) = fee(tx, &params)?;
+    let (fee, gas_limit) = fee(ctx, tx, &params)?;
     let price = min_gas_price(ctx)?;
     consumed_fee(ctx, &price, &fee, gas_limit).map_err(|e| e.wrap("error checking fee"))?;
 
@@ -272,7 +292,15 @@ pub(crate) fn escrow_fee(ctx: &mut Context<'_>, tx: &Tx) -> Result<()> {
     let mut payer = txview::fee_payer(tx).map_err(view)?;
     if let Some(granter) = txview::fee_granter(tx).map_err(view)? {
         if granter != payer {
-            x_feegrant::use_granted_fees(ctx, &granter, &payer, &coins(&fee), tx.msgs())?;
+            x_feegrant::use_granted_fees(ctx, &granter, &payer, &coins(&fee), tx.msgs()).map_err(
+                |e| {
+                    // The raw bytes of the addresses, as in Go.
+                    let name = |address: &[u8]| gostr::from_go_bytes(address).into_owned();
+                    let (granter, payer) = (name(&granter), name(&payer));
+                    e.wrap(format!("{granter} does not allow to pay fees for {payer}"))
+                        .wrap("error escrowing funds")
+                },
+            )?;
         }
         payer = granter;
     }
@@ -299,7 +327,7 @@ pub(crate) fn pay_fee(ctx: &mut Context<'_>, tx: &Tx) -> Result<()> {
     }
     let mut state: State = load(ctx, STORE, STATE_KEY)?;
     let gas = ctx.gas.consumed();
-    let (fee, gas_limit) = fee(tx, &params)?;
+    let (fee, gas_limit) = fee(ctx, tx, &params)?;
     let price = min_gas_price(ctx)?;
     let Some(paid) = consumed_fee(ctx, &price, &fee, gas_limit)? else {
         return Err(unsupported("a gas price of zero"));

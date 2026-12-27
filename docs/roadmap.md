@@ -101,7 +101,11 @@ long range of blocks. This decides whether the later stages are worth doing.
    And with the names, fields and interfaces of all 330 types that Gaia
    registers.
    And with 3,073 transactions, of every type and also changed at random: whether
-   they can be read, what their messages are then, and `ValidateBasic`.
+   they can be read, what their messages are then, `ValidateBasic`, who has to
+   sign them, and the bytes to sign in amino JSON.
+   And with 475 signed transactions, with their fees, sequences, timeouts, memos,
+   and keys of each kind, also several in one: their results and gas, and the
+   accounts afterwards.
    And with messages inside others that Celestia does not know, among them those of
    the removed interchain security module and old kinds of proposals.
    And with 10,053 URLs and names of Docker images, which can say how a contract was
@@ -121,8 +125,9 @@ long range of blocks. This decides whether the later stages are worth doing.
    - Transactions while the fee market is off.
    - Storing packed code that is corrupt, for which Go's error has where, or that
      has exactly the maximum size.
-   - Transactions that time out at a given time, unless all of their signatures
-     are for the bytes of the transaction.
+   - Transactions with a gas price of zero.
+   - Signatures in `SIGN_MODE_TEXTUAL`, the text that hardware wallets show.
+   - Transactions for which Go panics while it reads them. None is known.
 
 | Modules | Starting point |
 |---|---|

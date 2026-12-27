@@ -18,6 +18,7 @@ use serde::Deserialize;
 use crate::SHARED_MODULE_RULES;
 use crate::handshake::tests::{EmittedEvent, take_events};
 use crate::router::Router;
+use crate::tx::{self, BlockGas};
 use crate::wasm::{AT_THE_LIMIT, Contracts, settle_out_of_gas};
 
 #[derive(Deserialize)]
@@ -55,6 +56,9 @@ struct Case {
     limit: u64,
     #[serde(default)]
     limits: Vec<Limited>,
+    /// The gas limit of a transaction.
+    #[serde(default)]
+    wanted: u64,
     /// The answer to queries.
     data: Option<Binary>,
 }
@@ -329,4 +333,114 @@ pub(crate) fn repeat(fixtures: &str, seconds: i64) {
         }
     }
     assert!(differences.is_empty(), "{}", differences.join("\n"));
+}
+
+/// Fails if a whole transaction has another result here than in Go.
+pub(crate) fn repeat_transactions(fixtures: &str) {
+    crate::configure_shared_crates().unwrap();
+    crate::install_staking_hooks();
+    sdk::version::set_app_version(SHARED_MODULE_RULES);
+    let fixtures: Fixtures = serde_json::from_str(fixtures).unwrap();
+    let mut stores = MultiStore::new();
+    for store in STORES {
+        stores.mount(store, Kind::Iavl).unwrap();
+    }
+    let header = Header {
+        chain_id: "gaia-app".to_owned(),
+        height: 2,
+        time: Timestamp {
+            seconds: 1_700_000_000,
+            nanos: 0,
+        },
+        next_validators_hash: vec![7; 32],
+        proposer_address: vec![9; 20],
+        ..Header::default()
+    };
+    let ctx = &mut Context::new(&mut stores, header, ExecMode::Finalize);
+    let apply = |ctx: &mut Context<'_>, entry: &Entry| match &entry.value {
+        Some(value) => ctx.set(&entry.store, entry.key.to_vec(), value.to_vec()),
+        None => ctx.delete(&entry.store, &entry.key),
+    };
+    let set_all = |ctx: &mut Context<'_>, all: &State| {
+        for (store, key, _) in state(ctx) {
+            ctx.delete(store, &key).unwrap();
+        }
+        for (store, key, value) in all {
+            ctx.set(store, key.clone(), value.clone()).unwrap();
+        }
+    };
+    for entry in &fixtures.state {
+        apply(ctx, entry).unwrap();
+    }
+    ctx.consensus_params = x_consensus::get_params(ctx).unwrap().unwrap();
+    let max_gas = ctx.consensus_params.block.as_ref().unwrap().max_gas;
+    let start = state(ctx);
+    let dir = tempfile::tempdir().unwrap();
+    let contracts = Contracts::new(dir.path().to_owned());
+    let mut differences = vec![];
+    for case in &fixtures.cases {
+        for entry in &case.before {
+            apply(ctx, entry).unwrap();
+        }
+        let before = state(ctx);
+        let block_gas = &mut BlockGas::new(max_gas);
+        let result = tx::run(ctx, &contracts, &case.value, block_gas);
+        let after = state(ctx);
+        set_all(ctx, &before);
+        for entry in &case.changes {
+            apply(ctx, entry).unwrap();
+        }
+        let expected = state(ctx);
+        let error = (result.code != 0)
+            .then(|| (result.codespace, result.code, as_json_has_it(&result.log)));
+        let is_same = match (&error, &case.error) {
+            // A panic, whose text no other node sees.
+            (Some(ours), Some(gos)) if gos.1 == 111_222 => ours.1 == gos.1,
+            (ours, gos) => ours == gos,
+        };
+        let name = &case.name;
+        if let Some(what) = crate::UNSUPPORTED.take() {
+            differences.push(format!("{name}: stopped at {what}"));
+        } else if !is_same {
+            differences.push(format!("{name}: {error:?}\n   instead of {:?}", case.error));
+        } else if (result.gas_used, result.gas_wanted)
+            != (case.gas.cast_signed(), case.wanted.cast_signed())
+        {
+            differences.push(format!(
+                "{name}: gas {} of {} instead of {} of {}",
+                result.gas_used, result.gas_wanted, case.gas, case.wanted
+            ));
+        } else if after != expected {
+            let show = |ours: &State, other: &State| {
+                let entries = ours.iter().filter(|entry| !other.contains(entry));
+                let texts = entries.map(|(store, key, value)| {
+                    format!("{store} {}: {}", hex::encode(key), hex::encode(value))
+                });
+                texts.collect::<Vec<_>>()
+            };
+            differences.push(format!(
+                "{name}: stored {:?}\n   instead of {:?}",
+                show(&after, &expected),
+                show(&expected, &after)
+            ));
+        } else if case.error.is_none() {
+            let events = result.events.into_iter().map(|event| {
+                let attributes = event.attributes.into_iter();
+                (event.r#type, attributes.map(|a| (a.key, a.value)).collect())
+            });
+            let events: Vec<EmittedEvent> = events.collect();
+            if events != case.events || Some(&*result.data) != case.data.as_deref() {
+                differences.push(format!(
+                    "{name}: {events:?}\n   instead of {:?}",
+                    case.events
+                ));
+            }
+        }
+        if case.reset {
+            set_all(ctx, &start);
+        }
+    }
+    let count = differences.len();
+    differences.truncate(60);
+    assert!(count == 0, "{count}:\n{}", differences.join("\n"));
 }

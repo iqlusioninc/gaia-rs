@@ -67,6 +67,8 @@ type Case struct {
 	Limits []Limited `json:"limits,omitempty"`
 	// What answers to queries are, only for these.
 	Data []byte `json:"data,omitempty"`
+	// The gas limit of a transaction
+	Wanted uint64 `json:"wanted,omitempty"`
 }
 
 var stores = []string{"acc", "bank", "distribution", "staking", "slashing", "ibc", "transfer", "tokenfactory", "liquid", "authz", "feegrant", "gov", "mint", "upgrade", "feemarket", "08-wasm"}

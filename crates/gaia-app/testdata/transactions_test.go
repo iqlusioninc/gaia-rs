@@ -9,6 +9,9 @@
 package clientcode
 
 import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"math/rand"
@@ -25,13 +28,16 @@ import (
 
 	"github.com/cosmos/gogoproto/proto"
 
+	signingv1beta1 "cosmossdk.io/api/cosmos/tx/signing/v1beta1"
 	errorsmod "cosmossdk.io/errors"
+	txsigning "cosmossdk.io/x/tx/signing"
 
 	codectypes "github.com/cosmos/cosmos-sdk/codec/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/cosmos/cosmos-sdk/types/tx"
 	"github.com/cosmos/cosmos-sdk/types/tx/signing"
 
+	authsigning "github.com/cosmos/cosmos-sdk/x/auth/signing"
 	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
 
 	icatypes "github.com/cosmos/ibc-go/v10/modules/apps/27-interchain-accounts/types"
@@ -46,6 +52,13 @@ type txCase struct {
 	Error    string        `json:"error,omitempty"`
 	// Of the messages' ValidateBasic, or because there is no handler
 	Invalid string `json:"invalid,omitempty"`
+	// Their hex, or "error"
+	Signers string `json:"signers,omitempty"`
+	// The start of the hash of what an amino JSON signature signs, "error" or
+	// "panic"
+	Amino string `json:"amino,omitempty"`
+	// With JSON=1, what it signs or the error
+	AminoText string `json:"amino_text,omitempty"`
 }
 
 // mutate changes some bytes, or fields at any depth.
@@ -141,6 +154,30 @@ func TestTransactions(t *testing.T) {
 		}
 		return ""
 	}
+	amino := func(decoded sdk.Tx, c *txCase) {
+		if decoded.(interface{ GetProtoTx() *tx.Tx }).GetProtoTx().AuthInfo.Fee == nil {
+			return // The ante handler has already refused it.
+		}
+		defer func() {
+			if r := recover(); r != nil {
+				c.Amino, c.AminoText = "panic", fmt.Sprint(r)
+			}
+		}()
+		signers, err := decoded.(authsigning.SigVerifiableTx).GetSigners()
+		c.Signers = fmt.Sprintf("%x", signers)
+		if err != nil {
+			c.Signers = "error"
+		}
+		signer := txsigning.SignerData{Address: "a", ChainID: "gaia-app", AccountNumber: 1, Sequence: 2}
+		data := decoded.(authsigning.V2AdaptableTx).GetSigningTxData()
+		bz, err := app.GetTxConfig().SignModeHandler().GetSignBytes(context.Background(), signingv1beta1.SignMode_SIGN_MODE_LEGACY_AMINO_JSON, signer, data)
+		if err != nil {
+			c.Amino, c.AminoText = "error", err.Error()
+			return
+		}
+		hash := sha256.Sum256(bz)
+		c.Amino, c.AminoText = hex.EncodeToString(hash[:8]), string(bz)
+	}
 	add := func(bz []byte) {
 		c := txCase{Tx: bz}
 		decoded, err := app.GetTxConfig().TxDecoder()(bz)
@@ -152,6 +189,13 @@ func TestTransactions(t *testing.T) {
 			c.Messages = []jsonMessage{}
 			c.Invalid = invalid(decoded.GetMsgs())
 			count["decoded, then "+c.Invalid]++
+			amino(decoded, &c)
+			if os.Getenv("JSON") == "" {
+				c.AminoText = ""
+			}
+			if c.Amino == "error" || c.Amino == "panic" {
+				count["signs: "+c.Amino]++
+			}
 			for _, msg := range decoded.GetMsgs() {
 				value, err := proto.Marshal(msg)
 				require.NoError(t, err)

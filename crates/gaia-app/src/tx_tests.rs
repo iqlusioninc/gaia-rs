@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use celestia_proto::wire_table::{self, FieldInfo};
 use cosmwasm_std::Binary;
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 
 use crate::router;
 
@@ -17,6 +18,12 @@ struct Case {
     error: String,
     #[serde(default)]
     invalid: String,
+    #[serde(default)]
+    signers: String,
+    #[serde(default)]
+    amino: String,
+    #[serde(default)]
+    amino_text: String,
 }
 
 #[derive(Deserialize)]
@@ -94,6 +101,66 @@ fn validates_messages_as_gaia_does() {
         }
     }
     report(differences, cases.len());
+}
+
+#[test]
+fn signs_amino_json_as_gaia_does() {
+    crate::configure_shared_crates().unwrap();
+    sdk::version::set_app_version(crate::SHARED_MODULE_RULES);
+    let fixtures = include_str!("../testdata/transactions.json");
+    let cases: Vec<Case> = serde_json::from_str(fixtures).unwrap();
+    let signer = x_ante::signing::SignerData {
+        address: "a".into(),
+        chain_id: "gaia-app".into(),
+        account_number: 1,
+        sequence: 2,
+        pub_key: celestia_proto::Any::default(),
+    };
+    let mut differences = vec![];
+    for case in &cases {
+        let Ok(tx) = txdecode::default_tx_decode(&case.tx) else {
+            continue;
+        };
+        if tx.auth_info.fee.is_none() {
+            assert_eq!(case.amino, "");
+            continue;
+        }
+        let signers = x_ante::txview::signers(&tx).map_or_else(
+            |_| "error".to_owned(),
+            |all| {
+                format!(
+                    "[{}]",
+                    all.iter().map(hex::encode).collect::<Vec<_>>().join(" ")
+                )
+            },
+        );
+        if signers != case.signers {
+            let urls: Vec<_> = tx.gogo_msgs().iter().map(|m| &m.type_url).collect();
+            let expected = &case.signers;
+            differences.push(format!(
+                "{urls:?}: signed by {signers} instead of {expected}"
+            ));
+        }
+        let signed = x_ante::aminojson::sign_bytes(&signer, &tx);
+        let result = match &signed {
+            Ok(json) => hex::encode(&Sha256::digest(json)[..8]),
+            Err(_) => "error".to_owned(),
+        };
+        if result != case.amino {
+            let urls: Vec<_> = tx.gogo_msgs().iter().map(|m| &m.type_url).collect();
+            let signed = signed.map(|json| String::from_utf8_lossy(&json).into_owned());
+            differences.push(format!(
+                "{urls:?}: {signed:?}\n   instead of {} {}",
+                case.amino, case.amino_text
+            ));
+        }
+    }
+    report(differences, cases.len());
+}
+
+#[test]
+fn runs_signed_transactions_as_gaia_does() {
+    crate::go_cases::repeat_transactions(include_str!("../testdata/signed.json"));
 }
 
 /// The numbers and types of all fields are Gaia's.
