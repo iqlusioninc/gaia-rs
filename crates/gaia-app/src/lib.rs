@@ -94,6 +94,49 @@ pub struct Executed {
     pub validator_updates: Vec<ValidatorUpdate>,
 }
 
+// A matching height alone cannot identify the state the block builds on.
+// Check before pre-block upgrades or any change to the cached stores.
+fn check_parent(stores: &MultiStore, header: &Header) -> Result<()> {
+    let height = stores.version();
+    if height.checked_add(1) != Some(header.height) {
+        return Err(errors::logic(format!(
+            "block {} does not follow the state at {height}",
+            header.height
+        )));
+    }
+    // The first block has no committed parent.
+    if height > 0 && header.app_hash != stores.working_hash()? {
+        return Err(errors::logic(format!(
+            "block {} has a different parent app hash at {height}",
+            header.height
+        )));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_block_must_follow_the_same_state_at_the_same_height() -> Result<()> {
+    let mut stores = MultiStore::new();
+    stores.mount("bank", Kind::Iavl)?;
+    let commit = stores.commit()?;
+    let mut header = Header {
+        height: commit.version + 1,
+        app_hash: commit.hash.to_vec(),
+        ..Header::default()
+    };
+    check_parent(&stores, &header)?;
+    header.app_hash[0] ^= 1;
+    assert!(check_parent(&stores, &header).is_err());
+    header.app_hash.clear();
+    assert!(check_parent(&stores, &header).is_err());
+    header.app_hash = commit.hash.to_vec();
+    header.height = commit.version;
+    assert!(check_parent(&stores, &header).is_err());
+    assert_eq!(stores.version(), commit.version);
+    assert_eq!(stores.working_hash()?, commit.hash);
+    Ok(())
+}
+
 /// The application, at some height.
 #[derive(Debug)]
 pub struct App {
@@ -116,7 +159,12 @@ impl App {
         for name in stores {
             ms.mount(name, Kind::Iavl)?;
         }
-        ms.load_latest_version()?;
+        let commit = ms.load_latest_version()?;
+        if commit.version > 0 && ms.working_hash()? != commit.hash {
+            return Err(errors::io(
+                "mounted store roots disagree with the last commit",
+            ));
+        }
         Ok(Self {
             stores: ms,
             contracts: wasm::Contracts::new(dir.to_owned()),
@@ -151,13 +199,7 @@ impl App {
         if self.uncommitted.is_some() {
             return Err(errors::logic("the last block was not committed"));
         }
-        if block.header.height != self.height() + 1 {
-            return Err(errors::logic(format!(
-                "block {} does not follow the state at {}",
-                block.header.height,
-                self.height()
-            )));
-        }
+        check_parent(&self.stores, &block.header)?;
 
         UNSUPPORTED.take();
         sdk::version::set_app_version(SHARED_MODULE_RULES);
