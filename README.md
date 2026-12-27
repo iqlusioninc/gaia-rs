@@ -24,8 +24,9 @@ join the P2P network by itself, or validate. Do not use it to secure funds.
   the first block that needs something not implemented.
 - **`serve`** executes the blocks of a CometBFT v0.38 node, which gets them from
   the P2P network, after a restored state. It checks the transactions that
-  the node takes, and answers queries of the state, other than simulations. The
-  node cannot validate.
+  the node takes, and answers queries of the state, other than simulations. An
+  empty node can get its state from others (state sync). The node cannot
+  validate.
 - **`gaia_verify::state::get`** reads one key with a proof that it is present
   or absent.
 
@@ -71,6 +72,11 @@ gaiad comet bootstrap-state --height <height> --home <home>
 target/release/gaia-rs serve --state state
 cometbft node --home <home> --proxy_app tcp://127.0.0.1:26658
 ```
+
+A node can also get its state from other nodes. Leave out the restore and
+`bootstrap-state`, enable `[statesync]` instead, and start `serve` with
+`--state` naming an empty directory. The node then has that snapshot for others.
+gaia-rs does not take snapshots of later states.
 
 Keep a copy of the state. CometBFT only finds that an app hash is wrong with the
 next block, when the state is already saved.

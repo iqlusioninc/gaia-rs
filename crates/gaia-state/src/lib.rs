@@ -5,7 +5,10 @@
 //!
 //! - `application.rocksdb/`: the IAVL stores;
 //! - `wasm/<sha256>`: the CosmWasm contracts' code;
-//! - `08-wasm/<sha256>`: the IBC light clients' code.
+//! - `08-wasm/<sha256>`: the IBC light clients' code;
+//! - `snapshots/<height>/`: the snapshots that other nodes can get.
+
+mod sync;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -21,6 +24,7 @@ use sha2::{Digest as _, Sha256};
 use snapshots::proto::snapshot_item::Item;
 
 pub use snapshots::DUMP_DESCRIPTOR_FILE as DESCRIPTOR_FILE;
+pub use sync::{Added, Description, Incoming, Refusal, snapshot_chunk, snapshots};
 
 /// Maximum bytes emitted by the SDK dump's zlib stream.
 const DECODED_BYTES_MAX: u64 = 256 << 30;
