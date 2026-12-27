@@ -24,6 +24,7 @@ mod liquid;
 mod mint;
 mod multisend;
 mod params;
+mod query;
 mod ratelimit;
 mod router;
 mod sdk_messages;
@@ -36,6 +37,8 @@ mod tx_tests;
 mod upgrade;
 mod vesting;
 mod wasm;
+
+pub use query::{Queries, Query};
 
 use std::cell::RefCell;
 use std::path::Path;
