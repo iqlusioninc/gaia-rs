@@ -20,7 +20,7 @@ mod old_proposals;
 pub(crate) mod packets;
 mod ports;
 pub(crate) mod queries;
-mod query;
+pub(crate) mod query;
 pub(crate) mod request;
 mod response;
 mod staking;
