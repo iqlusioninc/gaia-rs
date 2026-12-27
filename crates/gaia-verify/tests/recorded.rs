@@ -212,10 +212,19 @@ fn proves_present_and_absent_keys() {
     assert!(supply > 0);
     assert_eq!(get(&source, &[0xff, 0xee]).unwrap(), None);
 
+    let absent =
+        format!("/abci_query?path=%22/store/bank/key%22&data=0xffee&height={HEIGHT}&prove=true");
+    let empty = Recorded::tampered(&absent, "/response/value", "");
+    assert_eq!(get(&empty, &[0xff, 0xee]).unwrap(), None);
+    let other_store = Recorded::tampered(&absent, "/response/proofOps/ops/1/key", "YWNj");
+    assert!(get(&other_store, &[0xff, 0xee]).is_err());
+    let other_key = Recorded::tampered(&absent, "/response/proofOps/ops/0/key", "AQ==");
+    assert!(get(&other_key, &[0xff, 0xee]).is_err());
+
     let path = format!(
         "/abci_query?path=%22/store/bank/key%22&data=0x007561746f6d&height={HEIGHT}&prove=true"
     );
-    for value in [Value::from("MQ=="), Value::Null] {
+    for value in [Value::from("MQ=="), Value::from(""), Value::Null] {
         let source = Recorded::tampered(&path, "/response/value", value);
         assert!(get(&source, b"\x00uatom").is_err());
     }

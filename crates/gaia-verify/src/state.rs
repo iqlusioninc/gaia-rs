@@ -4,7 +4,7 @@
 //! the Merkle root of the root hashes of every IAVL store.
 
 use anyhow::{Context as _, Result, anyhow, ensure};
-use ics23_proofs::{CommitmentOp, CommitmentProofKind, ProofOp};
+use cosmos_sdk_proofs::{CommitmentOp, ProofOp, StoreProof};
 use multistore::{CommitId, StoreInfo};
 
 use crate::source::{Source, bytes, int};
@@ -40,9 +40,8 @@ pub const STORES_V29: [&str; 25] = [
 
 /// A store's answer: the value, and the store and app hash proof ops.
 struct Answer {
-    value: Vec<u8>,
-    key_op: CommitmentOp,
-    store_op: CommitmentOp,
+    value: Option<Vec<u8>>,
+    proof: StoreProof,
 }
 
 fn query(source: &dyn Source, store: &str, key: &[u8], height: i64) -> Result<Answer> {
@@ -67,37 +66,23 @@ fn query(source: &dyn Source, store: &str, key: &[u8], height: i64) -> Result<An
             response["log"]
         )
     })?;
-    let op = |i: usize| -> Result<CommitmentOp> {
+    let op = |i: usize| -> Result<ProofOp> {
         let op = ops.get(i).context("missing proof op")?;
-        CommitmentOp::from_proof_op(ProofOp {
+        Ok(ProofOp {
             field_type: op["type"].as_str().context("proof op type")?.to_owned(),
             key: bytes(&op["key"])?,
             data: bytes(&op["data"])?,
         })
-        .map_err(|e| anyhow!("proof op of store {store}: {e}"))
     };
     ensure!(ops.len() == 2, "expected 2 proof ops, got {}", ops.len());
-    ensure!(ops[0]["type"] == "ics23:iavl", "expected IAVL proof");
-    ensure!(
-        ops[1]["type"] == "ics23:simple",
-        "expected multistore proof"
-    );
-    let (key_op, store_op) = (op(0)?, op(1)?);
-    ensure!(key_op.key() == key, "proof is for another key");
-    ensure!(
-        store_op.key() == store.as_bytes(),
-        "proof is for another store"
-    );
+    let proof = StoreProof::from_ops([op(0)?, op(1)?], store.as_bytes(), key)?;
+    let value = bytes(&response["value"])?;
+    // Comet may encode a missing value as null or empty bytes. An empty
+    // answer can only be accepted with a proof of non-membership.
     Ok(Answer {
-        value: bytes(&response["value"])?,
-        key_op,
-        store_op,
+        value: (!value.is_empty()).then_some(value),
+        proof,
     })
-}
-
-fn run(op: &CommitmentOp, args: &[&[u8]]) -> Result<[u8; 32]> {
-    let roots = op.run(args).map_err(|e| anyhow!("proof: {e}"))?;
-    roots.first().copied().context("proof without a root")
 }
 
 /// The value of `key` in `store` after block `height`, proven against
@@ -110,8 +95,9 @@ pub fn get(
     height: i64,
     app_hash: &[u8],
 ) -> Result<Option<Vec<u8>>> {
-    let answer = verified_query(source, store, key, height, app_hash)?;
-    Ok((!answer.value.is_empty()).then_some(answer.value))
+    let answer = query(source, store, key, height)?;
+    answer.proof.verify(app_hash, answer.value.as_deref())?;
+    Ok(answer.value)
 }
 
 /// Return the IAVL operation that proves this exact key absent at this root.
@@ -125,34 +111,9 @@ pub fn absence_proof(
     app_hash: &[u8],
 ) -> Result<CommitmentOp> {
     ensure!(!key.is_empty(), "expected a nonempty key");
-    let answer = verified_query(source, store, key, height, app_hash)?;
-    let proof = answer.key_op.proof();
-    ensure!(answer.value.is_empty(), "expected an absent key");
-    ensure!(
-        proof.kind() == CommitmentProofKind::NonExistence,
-        "expected an IAVL gap"
-    );
-    ensure!(proof.key() == key, "wrong IAVL gap key");
-    Ok(answer.key_op)
-}
-
-fn verified_query(
-    source: &dyn Source,
-    store: &str,
-    key: &[u8],
-    height: i64,
-    app_hash: &[u8],
-) -> Result<Answer> {
     let answer = query(source, store, key, height)?;
-    let absent = answer.value.is_empty();
-    let store_root = if absent {
-        run(&answer.key_op, &[])?
-    } else {
-        run(&answer.key_op, &[&answer.value])?
-    };
-    let root = run(&answer.store_op, &[&store_root])?;
-    ensure!(root == app_hash, "store {store} is not under the app hash");
-    Ok(answer)
+    ensure!(answer.value.is_none(), "expected an absent key");
+    Ok(answer.proof.verify(app_hash, None)?)
 }
 
 /// The root of each of `stores` after block `height`, each proven against
@@ -167,16 +128,8 @@ pub fn store_roots(
     let mut infos = Vec::with_capacity(stores.len());
     for store in stores {
         // Any key works: only the proof of the store's root is used.
-        let op = query(source, store, &[0], height)?.store_op;
-        let hash: [u8; 32] = op
-            .proof()
-            .value()
-            .and_then(|v| v.try_into().ok())
-            .with_context(|| format!("store {store}: no root in proof"))?;
-        ensure!(
-            run(&op, &[&hash])? == app_hash,
-            "store {store} is not under the app hash"
-        );
+        let proof = query(source, store, &[0], height)?.proof;
+        let hash = proof.store_root(app_hash)?;
         infos.push(StoreInfo {
             name: (*store).to_owned(),
             commit_id: Some(CommitId {

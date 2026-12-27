@@ -735,6 +735,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "cosmos-sdk-proofs"
+version = "0.1.0"
+source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=ce0395cee7b573ea48363dba9998b832a9bf16a9#ce0395cee7b573ea48363dba9998b832a9bf16a9"
+dependencies = [
+ "ics23",
+ "prost 0.13.5",
+]
+
+[[package]]
 name = "cosmwasm-core"
 version = "2.3.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1647,9 +1656,9 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
+ "cosmos-sdk-proofs",
  "ctypes",
  "hex",
- "ics23-proofs",
  "light",
  "multistore",
  "serde_json",
