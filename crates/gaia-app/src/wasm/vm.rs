@@ -114,10 +114,10 @@ impl Contracts {
         gaia_state::read_code(&self.dir, kind, checksum.as_ref()).map_err(|e| e.to_string())
     }
 
-    /// `GetByteCode` of one of wasmd's contracts.
-    pub(super) fn byte_code(&self, code_hash: &[u8]) -> sdk::Result<Vec<u8>> {
+    /// The code of a contract of this kind.
+    pub(super) fn byte_code(&self, kind: &str, code_hash: &[u8]) -> sdk::Result<Vec<u8>> {
         let checksum = Checksum::try_from(code_hash).map_err(|e| e.to_string());
-        let code = checksum.and_then(|checksum| self.code("wasm", checksum));
+        let code = checksum.and_then(|checksum| self.code(kind, checksum));
         code.map_err(|e| unsupported(&format!("the code {}: {e}", hex::encode(code_hash))))
     }
 

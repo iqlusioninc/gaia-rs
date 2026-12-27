@@ -1,5 +1,7 @@
 //! skip-mev `x/feemarket`: a gas price that follows block utilization.
 
+pub(crate) mod queries;
+
 use math::{Int, LegacyDec};
 use prost::{Message, Name};
 use sdk::coins::{Coin, Coins, is_valid_denom, math_err};
