@@ -9,31 +9,32 @@ use celestia_proto::cosmos::gov::v1::{MsgVote, MsgVoteWeighted, VoteOption, Weig
 use celestia_proto::cosmos::staking::v1beta1::{MsgBeginRedelegate, MsgDelegate, MsgUndelegate};
 use celestia_proto::ibc::applications::transfer::v1::MsgTransfer;
 use celestia_proto::ibc::core::channel::v1::MsgChannelCloseInit;
-use cosmwasm_std::{
-    Attribute, BankMsg, Binary, CosmosMsg, DistributionMsg, GovMsg, IbcMsg, ReplyOn, StakingMsg,
-    SubMsg, WasmMsg,
-};
+use cosmwasm_std::Binary;
 use kvstore::GasMeter;
 use kvstore::unwind::{self, Unwind};
-use math::LegacyDec;
+use math::{Int, LegacyDec};
 use prost::{Message, Name};
 use sdk::Context;
 use sdk::coins::{Coin, Coins};
 use sdk::error::sdk as errors;
 use sdk::router::MsgRouter;
 use serde::{Serialize, Serializer};
-use serde_json::Value;
 
 use super::manage::{
     MsgClearAdmin, MsgInstantiateContract, MsgInstantiateContract2, MsgMigrateContract,
     MsgUpdateAdmin,
 };
+use super::response::{
+    self, Attribute, BankMsg, CosmosMsg, DistributionMsg, GovMsg, IbcMsg, ReplyOn, StakingMsg,
+    SubMsg, WasmMsg,
+};
 use super::{
     MsgExecuteContract, PINNED_INSTANCE_COST, Result, attribute_costs, charge, is_unwinding,
     packets, wasm_error,
 };
-use crate::router::Router;
-use crate::{gov, tokenfactory, unsupported};
+use crate::interchain::host::read_message;
+use crate::router::{Router, as_held_by_go};
+use crate::{gov, tokenfactory};
 
 /// `MaxAnyMsgValueSize`.
 const MAX_ANY_SIZE: usize = 512 * 1024;
@@ -120,11 +121,14 @@ impl Router<'_> {
         ctx: &mut Context<'_>,
         contract: &[u8],
         port: &str,
-        messages: Vec<SubMsg<Value>>,
+        messages: Vec<SubMsg>,
     ) -> Result<Option<Binary>> {
         let mut data = None;
         for message in messages {
-            let is_wasm = matches!(message.msg, CosmosMsg::Wasm(_));
+            if message.reply_on == ReplyOn::Unset {
+                return Err(wasm_error(14, "replyOn value").into());
+            }
+            let is_wasm = message.msg.wasm.is_some();
             let left = ctx.gas.remaining();
             let gas_limit = message
                 .gas_limit
@@ -139,9 +143,9 @@ impl Router<'_> {
                 None => self.dispatch(ctx, contract, port, message.msg),
             };
             let mut events = ctx.events.take();
-            ctx.events.emit_all(before);
             if result.is_ok() {
                 ctx.write(branch);
+                ctx.events.emit_all(before);
                 events.retain(|event| event.r#type != "message");
                 if is_wasm {
                     // Go sorts them for the reply, but in place.
@@ -151,17 +155,17 @@ impl Router<'_> {
                 }
                 ctx.events.emit_all(events.clone());
             } else {
+                // This also drops the events since the branch.
                 ctx.discard(branch);
+                ctx.events.emit_all(before);
             }
 
             let result = match (result, message.reply_on) {
                 (Err(failure), _) if is_unwinding(ctx, &failure) => return Err(failure),
                 (Err(failure), ReplyOn::Success | ReplyOn::Never) => return Err(failure),
                 (Ok(_), ReplyOn::Error | ReplyOn::Never) => continue,
-                (Err(failure), ReplyOn::Always | ReplyOn::Error) => {
-                    SubMsgResult::Err(failure.into_text())
-                }
-                (Ok(answer), ReplyOn::Always | ReplyOn::Success) => {
+                (Err(failure), _) => SubMsgResult::Err(failure.into_text()),
+                (Ok(answer), _) => {
                     let events = if is_wasm { events } else { vec![] };
                     SubMsgResult::Ok(response(events, answer))
                 }
@@ -170,7 +174,7 @@ impl Router<'_> {
                 gas_used: 0,
                 id: message.id,
                 result,
-                payload: message.payload,
+                payload: message.payload.0.unwrap_or_default(),
             };
             let replied = self.reply(ctx, contract, &reply).map_err(|e| {
                 if is_unwinding(ctx, &e) {
@@ -184,130 +188,98 @@ impl Router<'_> {
         Ok(data)
     }
 
-    /// The message handlers' `DispatchMsg`.
+    /// The message handlers' `DispatchMsg`. If there are several messages, one
+    /// is chosen in the order of Go's handlers.
     fn dispatch(
         self,
         ctx: &mut Context<'_>,
         contract: &[u8],
         port: &str,
-        message: CosmosMsg<Value>,
+        message: CosmosMsg,
     ) -> Result<Answer> {
+        let votes = message
+            .gov
+            .as_ref()
+            .is_some_and(|gov| gov.vote.is_some() || gov.vote_weighted.is_some());
+        if votes
+            || message
+                .any
+                .as_ref()
+                .is_some_and(|any| gov::is_vote(&any.type_url))
+        {
+            gov::check_stake(ctx, contract)?;
+        }
+        if let Some(custom) = &message.custom.0
+            && let Some(data) = tokenfactory::dispatch(ctx, contract, custom)?
+        {
+            return Ok(Answer {
+                data,
+                responses: vec![],
+            });
+        }
         let sender = x_auth::bech32(contract)?;
-        let message = match message {
-            CosmosMsg::Bank(BankMsg::Send { amount, .. }) if amount.is_empty() => {
-                return Ok(Answer::default());
+        let encoded = if let Some(message) = &message.bank {
+            match &message.send {
+                Some(message) if message.amount.is_empty() => return Ok(Answer::default()),
+                Some(message) => Some(pack(&MsgSend {
+                    from_address: sender,
+                    to_address: message.to_address.clone(),
+                    amount: coins(&message.amount)?.to_proto(),
+                })),
+                None => None,
             }
-            CosmosMsg::Bank(BankMsg::Burn { amount }) => {
-                tokenfactory::burn_coins(ctx, contract, &coins(&amount)?)?;
-                return Ok(Answer::default());
-            }
-            CosmosMsg::Bank(BankMsg::Send { to_address, amount }) => pack(&MsgSend {
-                from_address: sender,
-                to_address,
-                amount: coins(&amount)?.to_proto(),
-            }),
-            CosmosMsg::Staking(StakingMsg::Delegate { validator, amount }) => pack(&MsgDelegate {
-                delegator_address: sender,
-                validator_address: validator,
-                amount: Some(coin(&amount)?.to_proto()),
-            }),
-            CosmosMsg::Staking(StakingMsg::Undelegate { validator, amount }) => {
-                pack(&MsgUndelegate {
-                    delegator_address: sender,
-                    validator_address: validator,
-                    amount: Some(coin(&amount)?.to_proto()),
-                })
-            }
-            CosmosMsg::Staking(StakingMsg::Redelegate {
-                src_validator,
-                dst_validator,
-                amount,
-            }) => pack(&MsgBeginRedelegate {
-                delegator_address: sender,
-                validator_src_address: src_validator,
-                validator_dst_address: dst_validator,
-                amount: Some(coin(&amount)?.to_proto()),
-            }),
-            CosmosMsg::Distribution(DistributionMsg::SetWithdrawAddress { address }) => {
-                pack(&MsgSetWithdrawAddress {
-                    delegator_address: sender,
-                    withdraw_address: address,
-                })
-            }
-            CosmosMsg::Distribution(DistributionMsg::WithdrawDelegatorReward { validator }) => {
-                pack(&MsgWithdrawDelegatorReward {
-                    delegator_address: sender,
-                    validator_address: validator,
-                })
-            }
-            CosmosMsg::Distribution(DistributionMsg::FundCommunityPool { amount }) => {
-                pack(&MsgFundCommunityPool {
-                    depositor: sender,
-                    amount: coins(&amount)?.to_proto(),
-                })
-            }
-            CosmosMsg::Wasm(message) => wasm_message(sender, message)?,
-            CosmosMsg::Gov(message) => {
-                gov::check_stake(ctx, contract)?;
-                vote(sender, message)?
-            }
-            CosmosMsg::Any(message) => {
-                gov::check_contract(ctx, contract, &message.type_url)?;
-                any_cost(ctx, &message.value)?;
-                Any {
-                    type_url: message.type_url,
-                    value: message.value.to_vec(),
+        } else if message.custom.0.is_some() {
+            None
+        } else if let Some(message) = message.distribution {
+            distribution_message(sender, message)?
+        } else if let Some(message) = &message.ibc {
+            ibc_message(ctx, sender, message)?
+        } else if let Some(message) = message.staking {
+            staking_message(sender, message)?
+        } else if let Some(message) = message.any {
+            let value = message.value.into_vec();
+            any_cost(ctx, &value)?;
+            let message = Any {
+                type_url: message.type_url,
+                value,
+            };
+            let kind = &message.type_url;
+            let log = format!("Cannot unpack proto message with type URL: {kind}");
+            let message = read_message(message).map_err(|e| {
+                if e.is_panic() {
+                    return e;
                 }
-            }
-            #[expect(deprecated, reason = "older contracts use it")]
-            CosmosMsg::Stargate { type_url, value } => {
-                gov::check_contract(ctx, contract, &type_url)?;
-                any_cost(ctx, &value)?;
-                Any {
-                    type_url,
-                    value: value.to_vec(),
-                }
-            }
-            CosmosMsg::Custom(message) => {
-                return Ok(Answer {
-                    data: tokenfactory::dispatch(ctx, contract, message)?,
-                    responses: vec![],
-                });
-            }
-            CosmosMsg::Ibc(IbcMsg::Transfer {
-                channel_id,
-                to_address,
-                amount,
-                timeout,
-                memo,
-            }) => pack(&MsgTransfer {
-                token: Some(coin(&amount).map_err(|e| e.wrap("amount"))?.to_proto()),
-                source_port: x_transfer::get_port(ctx)?,
-                source_channel: channel_id,
-                sender,
-                receiver: to_address,
-                timeout_height: Some(packets::height(&timeout)),
-                timeout_timestamp: timeout.timestamp().map_or(0, |time| time.nanos()),
-                memo: memo.unwrap_or_default(),
-            }),
-            CosmosMsg::Ibc(IbcMsg::CloseChannel { channel_id }) => pack(&MsgChannelCloseInit {
-                port_id: port.to_owned(),
-                channel_id,
-                signer: sender,
-            }),
-            CosmosMsg::Ibc(message) => {
-                return packets::dispatch(ctx, self.contracts, port, message);
-            }
-            message => {
-                let message = serde_json::to_value(message).unwrap_or_default();
-                return Err(unsupported(&format!(
-                    "a contract's message of the kind {}",
-                    kind(&message)
-                ))
-                .into());
-            }
+                wasm_error(10, &log)
+            })?;
+            let Some(message) = message else {
+                let log = "expecting non nil value to create a new Any, failed packing protobuf \
+                           message to Any";
+                return Err(sdk::error::internal(log).into());
+            };
+            Some(as_held_by_go(&message))
+        } else if let Some(message) = message.wasm {
+            wasm_message(sender, message)?
+        } else if let Some(message) = message.gov {
+            vote(sender, message)?
+        } else {
+            None
         };
-        self.handle_sdk_message(ctx, contract, &message)
+        if let Some(message) = encoded {
+            return self.handle_sdk_message(ctx, contract, &message);
+        }
+        if let Some(message) = message.ibc
+            && let Some(answer) = packets::dispatch(ctx, self.contracts, port, message)?
+        {
+            return Ok(answer);
+        }
+        if let Some(BankMsg {
+            burn: Some(burn), ..
+        }) = message.bank
+        {
+            tokenfactory::burn_coins(ctx, contract, &coins(&burn.amount)?)?;
+            return Ok(Answer::default());
+        }
+        Err(wasm_error(20, "no handler found").into())
     }
 
     /// `handleSdkMessage`.
@@ -317,13 +289,13 @@ impl Router<'_> {
         contract: &[u8],
         message: &Any,
     ) -> Result<Answer> {
-        if !self.has_handler(&message.type_url) {
-            return Err(errors::unknown_request("can't route message").into());
-        }
         self.validate_basic(message)?;
         let signers = x_ante::txview::msg_signers(message)?;
         if signers.iter().any(|signer| signer != contract) {
             return Err(errors::unauthorized("contract doesn't have permission").into());
+        }
+        if !self.has_handler(&message.type_url) {
+            return Err(errors::unknown_request("can't route message").into());
         }
         let response = match self.handle_wasm(ctx, message) {
             Some(response) => response?,
@@ -337,120 +309,170 @@ fn pack<M: Message + Name>(message: &M) -> Any {
     Any::pack(message)
 }
 
+/// `EncodeDistributionMsg`. `None` if it is unknown, like for the others.
+fn distribution_message(sender: String, message: DistributionMsg) -> Result<Option<Any>> {
+    Ok(Some(if let Some(message) = message.set_withdraw_address {
+        pack(&MsgSetWithdrawAddress {
+            delegator_address: sender,
+            withdraw_address: message.address,
+        })
+    } else if let Some(message) = message.withdraw_delegator_reward {
+        pack(&MsgWithdrawDelegatorReward {
+            delegator_address: sender,
+            validator_address: message.validator,
+        })
+    } else if let Some(message) = message.fund_community_pool {
+        pack(&MsgFundCommunityPool {
+            depositor: sender,
+            amount: coins(&message.amount)?.to_proto(),
+        })
+    } else {
+        return Ok(None);
+    }))
+}
+
+/// `EncodeStakingMsg`.
+fn staking_message(sender: String, message: StakingMsg) -> Result<Option<Any>> {
+    Ok(Some(if let Some(message) = message.delegate {
+        pack(&MsgDelegate {
+            delegator_address: sender,
+            validator_address: message.validator,
+            amount: Some(coin(&message.amount)?.to_proto()),
+        })
+    } else if let Some(message) = message.redelegate {
+        pack(&MsgBeginRedelegate {
+            delegator_address: sender,
+            validator_src_address: message.src_validator,
+            validator_dst_address: message.dst_validator,
+            amount: Some(coin(&message.amount)?.to_proto()),
+        })
+    } else if let Some(message) = message.undelegate {
+        pack(&MsgUndelegate {
+            delegator_address: sender,
+            validator_address: message.validator,
+            amount: Some(coin(&message.amount)?.to_proto()),
+        })
+    } else {
+        return Ok(None);
+    }))
+}
+
+/// `EncodeIBCMsg`.
+fn ibc_message(ctx: &mut Context<'_>, sender: String, message: &IbcMsg) -> Result<Option<Any>> {
+    Ok(Some(if let Some(message) = &message.close_channel {
+        pack(&MsgChannelCloseInit {
+            port_id: format!("wasm.{sender}"),
+            channel_id: message.channel_id.clone(),
+            signer: sender,
+        })
+    } else if let Some(message) = &message.transfer {
+        pack(&MsgTransfer {
+            token: Some(
+                coin(&message.amount)
+                    .map_err(|e| e.wrap("amount"))?
+                    .to_proto(),
+            ),
+            source_port: x_transfer::get_port(ctx)?,
+            source_channel: message.channel_id.clone(),
+            sender,
+            receiver: message.to_address.clone(),
+            timeout_height: Some(packets::height(&message.timeout)),
+            timeout_timestamp: message.timeout.timestamp.0,
+            memo: message.memo.clone(),
+        })
+    } else {
+        return Ok(None);
+    }))
+}
+
 /// `EncodeWasmMsg`.
-fn wasm_message(sender: String, message: WasmMsg) -> Result<Any> {
-    Ok(match message {
-        WasmMsg::Execute {
-            contract_addr,
-            msg,
-            funds,
-        } => pack(&MsgExecuteContract {
+fn wasm_message(sender: String, message: WasmMsg) -> Result<Option<Any>> {
+    Ok(Some(if let Some(message) = message.execute {
+        pack(&MsgExecuteContract {
             sender,
-            contract: contract_addr,
-            msg: msg.into(),
-            funds: coins(&funds)?.to_proto(),
-        }),
-        WasmMsg::Instantiate {
-            admin,
-            code_id,
-            msg,
-            funds,
-            label,
-        } => pack(&MsgInstantiateContract {
+            contract: message.contract_addr,
+            msg: message.msg.into_vec(),
+            funds: coins(&message.funds)?.to_proto(),
+        })
+    } else if let Some(message) = message.instantiate {
+        pack(&MsgInstantiateContract {
             sender,
-            admin: admin.unwrap_or_default(),
-            code_id,
-            label,
-            msg: msg.into(),
-            funds: coins(&funds)?.to_proto(),
-        }),
-        WasmMsg::Instantiate2 {
-            admin,
-            code_id,
-            label,
-            msg,
-            funds,
-            salt,
-        } => pack(&MsgInstantiateContract2 {
+            admin: message.admin,
+            code_id: message.code_id,
+            label: message.label,
+            msg: message.msg.into_vec(),
+            funds: coins(&message.funds)?.to_proto(),
+        })
+    } else if let Some(message) = message.instantiate2 {
+        pack(&MsgInstantiateContract2 {
             sender,
-            admin: admin.unwrap_or_default(),
-            code_id,
-            label,
-            msg: msg.into(),
-            funds: coins(&funds)?.to_proto(),
-            salt: salt.into(),
+            admin: message.admin,
+            code_id: message.code_id,
+            label: message.label,
+            msg: message.msg.into_vec(),
+            funds: coins(&message.funds)?.to_proto(),
+            salt: message.salt.into_vec(),
             fix_msg: false,
-        }),
-        WasmMsg::Migrate {
-            contract_addr,
-            new_code_id,
-            msg,
-        } => pack(&MsgMigrateContract {
+        })
+    } else if let Some(message) = message.migrate {
+        pack(&MsgMigrateContract {
             sender,
-            contract: contract_addr,
-            code_id: new_code_id,
-            msg: msg.into(),
-        }),
-        WasmMsg::UpdateAdmin {
-            contract_addr,
-            admin,
-        } => pack(&MsgUpdateAdmin {
+            contract: message.contract_addr,
+            code_id: message.new_code_id,
+            msg: message.msg.into_vec(),
+        })
+    } else if let Some(message) = message.clear_admin {
+        pack(&MsgClearAdmin {
             sender,
-            new_admin: admin,
-            contract: contract_addr,
-        }),
-        WasmMsg::ClearAdmin { contract_addr } => pack(&MsgClearAdmin {
+            contract: message.contract_addr,
+        })
+    } else if let Some(message) = message.update_admin {
+        pack(&MsgUpdateAdmin {
             sender,
-            contract: contract_addr,
-        }),
-        message => {
-            let message = serde_json::to_value(message).unwrap_or_default();
-            let what = format!("a contract's message of the kind wasm.{}", kind(&message));
-            return Err(unsupported(&what).into());
-        }
-    })
+            new_admin: message.admin,
+            contract: message.contract_addr,
+        })
+    } else {
+        return Ok(None);
+    }))
 }
 
 /// `EncodeGovMsg`.
-fn vote(voter: String, message: GovMsg) -> Result<Any> {
+fn vote(voter: String, message: GovMsg) -> Result<Option<Any>> {
     let option = |option| {
-        i32::from(match option {
-            cosmwasm_std::VoteOption::Yes => VoteOption::Yes,
-            cosmwasm_std::VoteOption::No => VoteOption::No,
-            cosmwasm_std::VoteOption::Abstain => VoteOption::Abstain,
-            cosmwasm_std::VoteOption::NoWithVeto => VoteOption::NoWithVeto,
-        })
+        Ok(i32::from(match option {
+            response::VoteOption::Yes => VoteOption::Yes,
+            response::VoteOption::No => VoteOption::No,
+            response::VoteOption::Abstain => VoteOption::Abstain,
+            response::VoteOption::NoWithVeto => VoteOption::NoWithVeto,
+            response::VoteOption::Unset => return Err(wasm_error(14, "vote option")),
+        }))
     };
-    Ok(match message {
-        GovMsg::Vote {
-            proposal_id,
-            option: vote,
-        } => pack(&MsgVote {
-            proposal_id,
+    Ok(Some(if let Some(message) = message.vote {
+        pack(&MsgVote {
+            proposal_id: message.proposal_id,
             voter,
-            option: option(vote),
+            option: option(message.option.unwrap_or(response::VoteOption::Unset))?,
             metadata: String::new(),
-        }),
-        GovMsg::VoteWeighted {
-            proposal_id,
-            options,
-        } => {
-            let options = options.into_iter().map(|vote| {
-                let weight = LegacyDec::from_str_go(&vote.weight.to_string())
-                    .map_err(|e| sdk::error::internal(e.to_string()))?;
-                Ok(WeightedVoteOption {
-                    option: option(vote.option),
-                    weight: weight.to_string(),
-                })
-            });
-            pack(&MsgVoteWeighted {
-                proposal_id,
-                voter,
-                options: options.collect::<Result<_>>()?,
-                metadata: String::new(),
+        })
+    } else if let Some(message) = message.vote_weighted {
+        let options = message.options.0.into_iter().map(|vote| {
+            let weight = LegacyDec::from_str_go(&vote.weight)
+                .map_err(|e| sdk::error::internal(e.to_string()))?;
+            Ok(WeightedVoteOption {
+                option: option(vote.option)?,
+                weight: weight.to_string(),
             })
-        }
-    })
+        });
+        pack(&MsgVoteWeighted {
+            proposal_id: message.proposal_id,
+            voter,
+            options: options.collect::<Result<_>>()?,
+            metadata: String::new(),
+        })
+    } else {
+        return Ok(None);
+    }))
 }
 
 /// What `EncodeAnyMsg` checks and consumes.
@@ -460,19 +482,6 @@ fn any_cost(ctx: &mut Context<'_>, value: &[u8]) -> Result<()> {
     }
     charge(ctx, 5 + value.len() as u64 / 1024, "unpacking AnyMsg")?;
     Ok(())
-}
-
-/// Like `{"bank":{"burn":..}}` to `bank.burn`.
-pub(crate) fn kind(message: &Value) -> String {
-    let mut names = vec![];
-    let mut value = message;
-    while names.len() < 2
-        && let Some((name, inner)) = value.as_object().and_then(|o| o.iter().next())
-    {
-        names.push(name.as_str());
-        value = inner;
-    }
-    names.join(".")
 }
 
 /// What a contract gets back for a message.
@@ -500,7 +509,10 @@ fn response(events: Vec<celestia_core_proto::abci::Event>, answer: Answer) -> Su
                 attributes: event
                     .attributes
                     .into_iter()
-                    .map(|a| Attribute::new(a.key, a.value))
+                    .map(|a| Attribute {
+                        key: a.key,
+                        value: a.value,
+                    })
                     .collect(),
             })
             .collect(),
@@ -548,19 +560,18 @@ fn with_gas_limit<T>(
 }
 
 /// `ConvertWasmCoinToSdkCoin`.
-fn coin(coin: &cosmwasm_std::Coin) -> Result<Coin> {
-    if !sdk::coins::is_valid_denom(&coin.denom) {
-        return Err(sdk::error::internal(format!("invalid denom: {}", coin.denom)).into());
+fn coin(coin: &response::Coin) -> Result<Coin> {
+    let amount = Int::parse(&coin.amount)
+        .map_err(|_| errors::invalid_coins(format!("{}{}", coin.amount, coin.denom)))?;
+    let coin = Coin::with_amount(coin.denom.clone(), amount);
+    if !coin.is_valid() {
+        return Err(sdk::error::internal(format!("invalid coin: {coin}")).into());
     }
-    let coin = celestia_proto::cosmos::base::v1beta1::Coin {
-        denom: coin.denom.clone(),
-        amount: coin.amount.to_string(),
-    };
-    Ok(Coin::from_proto(&coin)?)
+    Ok(coin)
 }
 
 /// `ConvertWasmCoinsToSdkCoins`.
-fn coins(amounts: &[cosmwasm_std::Coin]) -> Result<Coins> {
+fn coins(amounts: &[response::Coin]) -> Result<Coins> {
     let mut sum = Coins::new();
     for amount in amounts {
         sum = sum.add(&Coins(vec![coin(amount)?]))?;

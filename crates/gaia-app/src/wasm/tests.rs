@@ -4,7 +4,6 @@
 
 use celestia_proto::cosmos::bank::v1beta1::Params;
 use celestia_proto::ibc::core::channel::v1::{Channel, Counterparty, Packet, State};
-use cosmwasm_std::{IbcAcknowledgement, IbcMsg};
 use kvstore::unwind::{self, Unwind};
 use sdk::coins::Coin as SdkCoin;
 use sdk::store::{Kind, MultiStore};
@@ -226,11 +225,17 @@ fn does_not_exceed_the_limit_when_the_vm_reaches_it() {
 
 #[test]
 fn charges_for_events_beyond_the_free_bytes() {
-    let attribute = |len: usize| Attribute::new("k", "v".repeat(len - 1));
+    let attribute = |len: usize| Attribute {
+        key: "k".into(),
+        value: "v".repeat(len - 1),
+    };
     // 10 for each attribute; the first 100 bytes are free.
     assert_eq!(event_costs(&[attribute(100)], &[]), 10);
     assert_eq!(event_costs(&[attribute(60), attribute(60)], &[]), 20 + 20);
-    let event = cosmwasm_std::Event::new("abc").add_attributes([attribute(50)]);
+    let event = response::Event {
+        kind: "abc".into(),
+        attributes: vec![attribute(50)],
+    };
     assert_eq!(event_costs(&[attribute(100)], &[event]), 10 + 23 + 60);
 }
 
@@ -859,11 +864,10 @@ fn contracts_can_acknowledge_a_packet_later() {
         assert!(stored.windows(3).any(|bytes| bytes == [0x3a, 0, 0x40]));
 
         let write = |ctx: &mut Context<'_>, sequence| {
-            let message = IbcMsg::WriteAcknowledgement {
-                channel_id: "channel-2".into(),
-                packet_sequence: sequence,
-                ack: IbcAcknowledgement::new(b"done"),
-            };
+            let message = serde_json::json!({ "write_acknowledgement": {
+                "channel_id": "channel-2", "packet_sequence": sequence, "ack": { "data": "ZG9uZQ==" },
+            }});
+            let message = go_json::read_as(message.to_string().as_bytes()).unwrap();
             packets::dispatch(ctx, router.contracts, port, message)
                 .map_err(|e| (e.error.codespace, e.error.code))
         };

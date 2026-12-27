@@ -61,17 +61,14 @@ fn voter(msg: &Any) -> Result<Option<String>> {
 
 /// `GovVoteMessageHandler`: a contract that sends a vote must have the stake,
 /// whoever the vote says is the voter.
-pub(crate) fn check_contract(ctx: &mut Context<'_>, contract: &[u8], type_url: &str) -> Result<()> {
+pub(crate) fn is_vote(type_url: &str) -> bool {
     let votes = [
         v1::MsgVote::type_url(),
         v1::MsgVoteWeighted::type_url(),
         v1beta1::MsgVote::type_url(),
         v1beta1::MsgVoteWeighted::type_url(),
     ];
-    if votes.iter().any(|url| url == type_url) {
-        check_stake(ctx, contract)?;
-    }
-    Ok(())
+    votes.iter().any(|url| url == type_url)
 }
 
 /// `ValidateVoterStake`.
@@ -178,12 +175,13 @@ mod tests {
         let vote: v1beta1::MsgVote = decode(&vote_message()).unwrap();
         assert_eq!(legacy_vote(ctx, &vote).unwrap_err().code, 9);
         let url = v1::MsgVoteWeighted::type_url();
-        assert_eq!(check_contract(ctx, &VOTER, &url).unwrap_err().code, 9);
-        check_contract(ctx, &VOTER, &MsgExec::type_url()).unwrap();
+        assert!(is_vote(&url));
+        assert_eq!(check_stake(ctx, &VOTER).unwrap_err().code, 9);
+        assert!(!is_vote(&MsgExec::type_url()));
 
         stake(ctx, &validator, 1);
         check_votes(ctx, &messages).unwrap();
-        check_contract(ctx, &VOTER, &url).unwrap();
+        check_stake(ctx, &VOTER).unwrap();
         // There is no such proposal yet.
         assert_eq!(legacy_vote(ctx, &vote).unwrap_err().codespace, "gov");
         let voting = [

@@ -2,6 +2,8 @@
 //! those that mainnet has hardly any of. The files in `testdata` have them.
 #![allow(clippy::unwrap_used, reason = "tests fail by panicking")]
 
+use std::collections::BTreeSet;
+
 use celestia_core_proto::abci::Misbehavior;
 use celestia_core_proto::tendermint::types::EvidenceParams;
 use celestia_proto::Any;
@@ -257,13 +259,13 @@ pub(crate) fn repeat(fixtures: &str, seconds: i64) {
             }
         }
         let after = state(ctx);
-        for (store, key, value) in &before {
-            ctx.set(store, key.clone(), value.clone()).unwrap();
+        let old: BTreeSet<_> = before.iter().collect();
+        let new: BTreeSet<_> = after.iter().collect();
+        for (store, key, _) in new.difference(&old) {
+            ctx.delete(store, key).unwrap();
         }
-        for (store, key, _) in &after {
-            if !before.iter().any(|(s, k, _)| (s, k) == (store, key)) {
-                ctx.delete(store, key).unwrap();
-            }
+        for (store, key, value) in old.difference(&new) {
+            ctx.set(store, key.clone(), value.clone()).unwrap();
         }
         for entry in &case.changes {
             apply(ctx, entry).unwrap();
@@ -287,7 +289,8 @@ pub(crate) fn repeat(fixtures: &str, seconds: i64) {
             (ours, gos) => ours == gos && after == expected,
         };
         if !is_same {
-            let other = after.iter().filter(|entry| !expected.contains(entry));
+            let expected: BTreeSet<_> = expected.iter().collect();
+            let other = new.difference(&expected);
             let other: Vec<String> = other
                 .map(|(store, key, value)| {
                     format!("{store} {}: {}", hex::encode(key), hex::encode(value))

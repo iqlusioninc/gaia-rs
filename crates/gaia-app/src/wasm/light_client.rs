@@ -259,6 +259,7 @@ impl WasmClient<'_> {
                 Entry::Sudo => cosmwasm_vm::call_sudo_raw(vm, &env, message),
                 Entry::Migrate => cosmwasm_vm::call_migrate_raw(vm, &env, message),
             },
+            |result| Ok(result.to_vec()),
         )?;
         Ok(result.map_err(|e| error(17, &e)))
     }

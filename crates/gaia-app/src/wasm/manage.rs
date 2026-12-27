@@ -983,9 +983,9 @@ impl Router<'_> {
                 sender: &sender,
                 old_migrate_version: old_version,
             })?;
-            Some(self.call(ctx, &contract, &new_code, 11, |vm| {
+            self.call_leniently(ctx, &contract, &new_code, 11, |vm| {
                 cosmwasm_vm::call_migrate_with_info_raw(vm, &env, &msg.msg, &migrate_info)
-            })?)
+            })?
         };
 
         let Some((_, last)) = last_history_entry(ctx, &contract)? else {

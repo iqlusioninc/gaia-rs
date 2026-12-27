@@ -14,10 +14,10 @@ use super::json::check_json;
 use super::request::{Query, Request, parse};
 use super::{
     Failure, FailureKind, GAS_MULTIPLIER, JsonCoin, Result, STORE, bank, charge, distribution,
-    get_code, get_contract, go_json, grpc, instance, is_pinned, messages, ports, settle_out_of_gas,
+    get_code, get_contract, go_json, grpc, instance, is_pinned, ports, settle_out_of_gas,
     setup_cost, staking, storage_prefix, wasm_error,
 };
-use crate::go_json::{self, Struct, Type};
+use crate::go_json::{Struct, Type};
 use crate::router::Router;
 use crate::{tokenfactory, unsupported};
 
@@ -47,10 +47,10 @@ struct CodeInfoResponse {
 }
 
 /// The answer of a contract.
-static QUERY_RESULT: Struct = Struct {
+static QUERY_RESULT: Type = Type::Struct(&Struct {
     name: "types.QueryResult",
     fields: &[("ok", Type::Bytes), ("error", Type::String)],
-};
+});
 
 /// `QueryHandler.Query`, with `answer` for its plugins. An error is a panic
 /// in Go.
@@ -181,14 +181,7 @@ impl Router<'_> {
                 "Stargate queries are disabled on this chain".into(),
             )),
             QueryRequest::Grpc(query) => grpc::answer(ctx, &query),
-            request => {
-                let request = serde_json::to_value(request).unwrap_or_default();
-                Err(unsupported(&format!(
-                    "a contract's query of the kind {}",
-                    messages::kind(&request)
-                ))
-                .into())
-            }
+            _ => Err(unsupported("a contract's query of an unknown kind").into()),
         }
     }
 
@@ -205,11 +198,14 @@ impl Router<'_> {
         let cost = setup_cost(ctx, info.code_id)?;
         charge(ctx, cost, "Loading CosmWasm module: query")?;
         let env = router.env(ctx, contract)?;
-        let answer = router.run(ctx, contract, &code, |vm| {
-            cosmwasm_vm::call_query_raw(vm, &env, msg)
-        })?;
+        let answer = router.run(
+            ctx,
+            contract,
+            &code,
+            |vm| cosmwasm_vm::call_query_raw(vm, &env, msg),
+            |answer| go_json::read(answer, &QUERY_RESULT),
+        )?;
         let answer = answer.map_err(|e| wasm_error(29, &e))?;
-        let answer = go_json::read(&answer, &QUERY_RESULT).map_err(|e| wasm_error(29, &e))?;
         match answer["error"].as_str() {
             Some("") | None => Option::<Binary>::deserialize(&answer["ok"])
                 .map(|answer| answer.unwrap_or_default().into())

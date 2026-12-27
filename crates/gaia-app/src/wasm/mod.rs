@@ -22,6 +22,7 @@ mod ports;
 pub(crate) mod queries;
 mod query;
 pub(crate) mod request;
+mod response;
 mod staking;
 mod verification;
 mod vm;
@@ -29,25 +30,24 @@ mod vm;
 use celestia_core_proto::abci::Event;
 use celestia_proto::Any;
 use celestia_proto::cosmos::base::v1beta1::Coin;
-use cosmwasm_std::{Attribute, Binary, ContractResult, Response};
+use cosmwasm_std::Binary;
 use kvstore::GasMeter;
 use prost::Message;
 use sdk::coins::Coins;
 use sdk::error::sdk as errors;
 use sdk::{Context, SdkError};
 use serde::Serialize;
-use serde::de::DeserializeOwned;
-use serde_json::Value;
 
 pub(crate) use self::authz::{exec, grant};
 use self::json::check_json;
 use self::manage::{AccessConfig, Position};
 pub(crate) use self::manage::{is_wasm_message, validate};
 pub(crate) use self::old_proposals::read as read_old_proposal;
+use self::response::{Attribute, Response};
 pub(crate) use self::vm::Contracts;
 use self::vm::{ContractInstance, Host, Keys, Owner};
+use crate::go_json;
 use crate::router::Router;
-use crate::unsupported;
 
 const STORE: &str = "wasm";
 /// The VM's gas for one unit of the SDK's (`DefaultGasMultiplier`).
@@ -60,6 +60,10 @@ const COMPILE_COST: u64 = 3 * GAS_MULTIPLIER;
 /// give it to a transaction's later calls of a contract.
 const PINNED_INSTANCE_COST: u64 = 2_000;
 const MAX_CALL_DEPTH: u32 = 100;
+/// What a call from a contract may take of the stack, in bytes, and by how much
+/// the stack grows if there is less.
+const STACK_LEFT: usize = 1 << 20;
+const STACK_ADDED: usize = 16 << 20;
 /// `ReplyPayloadMaxBytes`.
 const MAX_PAYLOAD: usize = 128 * 1024;
 /// Where Go reports that a contract used all gas and no more.
@@ -434,11 +438,11 @@ fn attribute_costs(attributes: &[Attribute], free: &mut u64) -> u64 {
 }
 
 /// `EventCosts`.
-fn event_costs(attributes: &[Attribute], events: &[cosmwasm_std::Event]) -> u64 {
+fn event_costs(attributes: &[Attribute], events: &[response::Event]) -> u64 {
     let mut free = 100;
     let mut gas = attribute_costs(attributes, &mut free);
     for event in events {
-        gas += 20 + event.ty.len() as u64 + attribute_costs(&event.attributes, &mut free);
+        gas += 20 + event.kind.len() as u64 + attribute_costs(&event.attributes, &mut free);
     }
     gas
 }
@@ -545,20 +549,21 @@ impl Router<'_> {
 
     /// Runs a contract, and charges its gas and that of reading its result.
     /// The inner error is wasmvm's.
-    fn run(
+    fn run<R>(
         self,
         ctx: &mut Context<'_>,
         contract: &[u8],
         code: &CodeInfo,
         entry: impl FnOnce(&mut ContractInstance) -> cosmwasm_vm::VmResult<Vec<u8>> + Send,
-    ) -> Result<core::result::Result<Vec<u8>, String>> {
+        read: impl FnOnce(&[u8]) -> go_json::Result<R>,
+    ) -> Result<core::result::Result<R, String>> {
         let gas_limit = vm_gas_left(ctx);
         let host = Host::new(
             ctx,
             Owner::Wasmd(self, contract),
             Keys::Prefixed(storage_prefix(contract)),
         );
-        Ok(host.run(&code.code_hash, gas_limit, entry)?)
+        Ok(host.run(&code.code_hash, gas_limit, entry, read)?)
     }
 
     /// [`Self::run`], for an entry point that returns a response. `failed` is
@@ -570,18 +575,23 @@ impl Router<'_> {
         code: &CodeInfo,
         failed: u32,
         entry: impl FnOnce(&mut ContractInstance) -> cosmwasm_vm::VmResult<Vec<u8>> + Send,
-    ) -> Result<Response<Value>> {
-        let result = self
-            .run(ctx, contract, code, entry)?
-            .map_err(|e| wasm_error(29, &e))?;
-        let response = match read_result::<Response<Value>>(&result)? {
-            ContractResult::Ok(response) => response,
-            ContractResult::Err(error) => {
-                return Err(Failure::deterministic(wasm_error(failed, &error)));
-            }
-        };
-        check_payloads(&response).map_err(|e| wasm_error(29, e))?;
-        Ok(response)
+    ) -> Result<Response> {
+        let response = self.call_leniently(ctx, contract, code, failed, entry)?;
+        Ok(response.ok_or_else(no_response)?)
+    }
+
+    /// The same if there may be neither a response nor an error.
+    fn call_leniently(
+        self,
+        ctx: &mut Context<'_>,
+        contract: &[u8],
+        code: &CodeInfo,
+        failed: u32,
+        entry: impl FnOnce(&mut ContractInstance) -> cosmwasm_vm::VmResult<Vec<u8>> + Send,
+    ) -> Result<Option<Response>> {
+        self.run(ctx, contract, code, entry, response::read)?
+            .map_err(|e| wasm_error(29, &e))?
+            .map_err(|error| Failure::deterministic(wasm_error(failed, &error)))
     }
 
     /// `handleContractResponse`. `port` is the contract's, if it has one.
@@ -590,18 +600,18 @@ impl Router<'_> {
         ctx: &mut Context<'_>,
         contract: &[u8],
         port: &str,
-        response: Response<Value>,
+        response: Response,
     ) -> Result<Option<Binary>> {
         let address = x_auth::bech32(contract)?;
-        let cost = event_costs(&response.attributes, &response.events);
+        let cost = event_costs(&response.attributes.0, &response.events.0);
         charge(ctx, cost, "Custom contract event attributes")?;
-        if !response.attributes.is_empty() {
+        if !response.attributes.0.is_empty() {
             ctx.events
-                .emit(contract_event("wasm", &address, &response.attributes)?);
+                .emit(contract_event("wasm", &address, &response.attributes.0)?);
         }
         let mut events = vec![];
-        for event in &response.events {
-            let kind = event.ty.trim();
+        for event in &response.events.0 {
+            let kind = event.kind.trim();
             if kind.len() <= 2 {
                 let log = format!("Event type too short: '{kind}'");
                 return Err(wasm_error(21, &log).into());
@@ -618,24 +628,17 @@ impl Router<'_> {
             call_depth: self.call_depth + 1,
             ..self
         };
-        let data = router.dispatch_submessages(ctx, contract, port, response.messages)?;
-        Ok(data.or(response.data))
+        // As many calls as may wait for each other need more than a thread's
+        // usual stack. In Go it grows by itself.
+        let data = stacker::maybe_grow(STACK_LEFT, STACK_ADDED, || {
+            router.dispatch_submessages(ctx, contract, port, response.messages.0)
+        })?;
+        Ok(data.or(response.data.0))
     }
 }
 
-fn read_result<R: DeserializeOwned>(result: &[u8]) -> Result<ContractResult<R>> {
-    // Go is more lenient, for instance with messages that it does not know.
-    serde_json::from_slice(result)
-        .map_err(|e| unsupported(&format!("a contract's response ({e})")).into())
-}
-
-/// Part of wasmvm's `DeserializeResponse`.
-fn check_payloads(response: &Response<Value>) -> core::result::Result<(), &'static str> {
-    let too_long = |m: &cosmwasm_std::SubMsg<Value>| m.payload.len() > MAX_PAYLOAD;
-    if response.messages.iter().any(too_long) {
-        return Err("reply contains submessage with a large payload");
-    }
-    Ok(())
+fn no_response() -> SdkError {
+    wasm_error(29, "internal wasmvm error: nil ok response")
 }
 
 /// `contractInstance`.

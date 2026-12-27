@@ -87,7 +87,7 @@ const KINDS: [Kind; 8] = [
 ];
 
 /// Go's `QueryRequest`.
-static QUERY: Struct = Struct {
+static QUERY: Type = Type::Struct(&Struct {
     name: "types.QueryRequest",
     fields: &[
         (
@@ -211,7 +211,7 @@ static QUERY: Struct = Struct {
             ),
         ),
     ],
-};
+});
 
 /// `RustQuery`, up to the question which plugin answers.
 pub(super) fn parse(json: &[u8]) -> sdk::Result<Request> {
@@ -219,7 +219,7 @@ pub(super) fn parse(json: &[u8]) -> sdk::Result<Request> {
         Ok(request) => request,
         Err(error) => {
             return Ok(Err(SystemError::InvalidRequest {
-                error,
+                error: error.into_text(),
                 request: json.into(),
             }));
         }

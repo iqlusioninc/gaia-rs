@@ -29,6 +29,7 @@ use sdk::{Context, Result};
 use wasmer::{Engine, Module, Store};
 
 use super::{GAS_MULTIPLIER, STORE, consume_vm_gas, light_client, query, settle_out_of_gas};
+use crate::go_json::{self, Fail};
 use crate::router::Router;
 use crate::unsupported;
 
@@ -333,12 +334,13 @@ impl<'a, 'c> Host<'a, 'c> {
 
     /// Runs a contract with at most `gas_limit`, and charges its gas and that
     /// of reading its result. The inner error is wasmvm's.
-    pub(super) fn run(
+    pub(super) fn run<R>(
         self,
         code_hash: &[u8],
         gas_limit: u64,
         entry: impl FnOnce(&mut ContractInstance) -> VmResult<Vec<u8>> + Send,
-    ) -> Result<core::result::Result<Vec<u8>, String>> {
+        read: impl FnOnce(&[u8]) -> go_json::Result<R>,
+    ) -> Result<core::result::Result<R, String>> {
         let (ctx, outcome) = self.call(code_hash, gas_limit, entry);
         let Outcome {
             result,
@@ -355,6 +357,13 @@ impl<'a, 'c> Host<'a, 'c> {
             gas_used = gas;
             Ok(data)
         });
+        let result = match result.map(|data| read(&data)) {
+            Err(e) => Err(e),
+            Ok(Err(Fail::Error(e))) => Err(e.to_string()),
+            // Go panics before it has charged the gas.
+            Ok(Err(Fail::Panic(log))) => return Err(sdk::error::go_panic(log)),
+            Ok(Ok(result)) => Ok(result),
+        };
         consume_vm_gas(ctx, gas_used)?;
         Ok(result)
     }

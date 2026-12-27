@@ -1,7 +1,6 @@
 //! wasmd's `IBCHandler`: the channels of contracts.
 
 use celestia_proto::ibc::core::channel::v1::{Channel, Counterparty};
-use cosmwasm_std::{ContractResult, IbcChannelOpenResponse};
 use x_ibc::channel;
 use x_ibc::errors::channel as channel_errors;
 
@@ -135,15 +134,13 @@ impl Router<'_> {
         charge(ctx, cost, "Loading CosmWasm module: ibc-open-channel")?;
         let env = self.env(ctx, contract)?;
         let msg = go_json(msg)?;
-        let result = self
-            .run(ctx, contract, &code, |vm| {
-                cosmwasm_vm::call_ibc_channel_open_raw(vm, &env, &msg)
-            })?
-            .map_err(|e| wasm_error(5, &e))?;
-        match read_result::<IbcChannelOpenResponse>(&result)? {
-            ContractResult::Ok(answer) => Ok(answer.map(|answer| answer.version)),
-            ContractResult::Err(error) => Err(Failure::deterministic(wasm_error(5, &error))),
-        }
+        let entry =
+            |vm: &mut ContractInstance| cosmwasm_vm::call_ibc_channel_open_raw(vm, &env, &msg);
+        let answer = self
+            .run(ctx, contract, &code, entry, response::read)?
+            .map_err(|e| wasm_error(5, &e))?
+            .map_err(|error| Failure::deterministic(wasm_error(5, &error)))?;
+        Ok(answer.map(|answer: response::ChannelOpenResponse| answer.version))
     }
 
     pub(crate) fn channel_open_ack(

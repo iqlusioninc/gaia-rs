@@ -217,7 +217,7 @@ fn read_json_messages(data: &[u8]) -> Result<Vec<Option<Any>>> {
 }
 
 /// `UnpackInterfaces` for one of the messages.
-fn read_message(message: Any) -> Result<Option<Any>> {
+pub(crate) fn read_message(message: Any) -> Result<Option<Any>> {
     let kind = message.type_url.as_str();
     if kind.is_empty() {
         return Ok(None);

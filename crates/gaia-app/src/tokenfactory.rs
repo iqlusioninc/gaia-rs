@@ -12,11 +12,9 @@ use sdk::error::sdk as errors;
 use sdk::event::event;
 use sdk::{Context, Result, SdkError};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use x_transfer::relay::acc_address;
 
-use crate::go_json::{self, Struct, object};
-use crate::unsupported;
+use crate::go_json::{self, Amount, List, Struct, Type, object, structs};
 
 const STORE: &str = "tokenfactory";
 /// `DenomMetadataPrefix` of x/bank.
@@ -25,105 +23,76 @@ const PARAMS_KEY: u8 = 0;
 const MAX_SUBDENOM_LENGTH: usize = 44;
 const MAX_CREATOR_LENGTH: usize = 75;
 
-/// The `TokenFactoryMsg` of the module's bindings. Go's decoder accepts more
-/// than this one does; what this one refuses is not supported.
-#[derive(Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum ContractMessage {
-    CreateDenom(CreateDenom),
-    MintTokens(MintTokens),
-    ChangeAdmin(ChangeAdmin),
-    BurnTokens(BurnTokens),
-    SetMetadata(SetMetadata),
-    ForceTransfer(ForceTransfer),
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct CreateDenom {
-    subdenom: String,
-    metadata: Option<JsonMetadata>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ChangeAdmin {
-    denom: String,
-    new_admin_address: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SetMetadata {
-    denom: String,
-    metadata: JsonMetadata,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ForceTransfer {
-    denom: String,
-    amount: String,
-    from_address: String,
-    to_address: String,
-}
-
-/// Like in Go, what is missing or null is empty.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct JsonMetadata {
-    description: Option<String>,
-    denom_units: Option<Vec<JsonUnit>>,
-    base: Option<String>,
-    display: Option<String>,
-    name: Option<String>,
-    symbol: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct JsonUnit {
-    denom: String,
-    #[serde(default)]
-    exponent: u32,
-    aliases: Option<Vec<String>>,
+structs! {
+    /// The `TokenFactoryMsg` of the module's bindings.
+    ContractMessage = "types.TokenFactoryMsg" {
+        create_denom: Option<CreateDenom>,
+        change_admin: Option<ChangeAdmin>,
+        mint_tokens: Option<MintTokens>,
+        burn_tokens: Option<BurnTokens>,
+        set_metadata: Option<SetMetadata>,
+        force_transfer: Option<ForceTransfer>,
+    }
+    CreateDenom = "types.CreateDenom" {
+        subdenom: String,
+        metadata: Option<JsonMetadata>,
+    }
+    ChangeAdmin = "types.ChangeAdmin" {
+        denom: String,
+        new_admin_address: String,
+    }
+    MintTokens = "types.MintTokens" {
+        denom: String,
+        amount: Amount,
+        mint_to_address: String,
+    }
+    BurnTokens = "types.BurnTokens" {
+        denom: String,
+        amount: Amount,
+        burn_from_address: String,
+    }
+    SetMetadata = "types.SetMetadata" {
+        denom: String,
+        metadata: JsonMetadata,
+    }
+    ForceTransfer = "types.ForceTransfer" {
+        denom: String,
+        amount: Amount,
+        from_address: String,
+        to_address: String,
+    }
+    JsonMetadata = "types.Metadata" {
+        description: String,
+        denom_units: List<JsonUnit>,
+        base: String,
+        display: String,
+        name: String,
+        symbol: String,
+    }
+    JsonUnit = "types.DenomUnit" {
+        denom: String,
+        exponent: u32,
+        aliases: List<String>,
+    }
 }
 
 impl From<JsonMetadata> for Metadata {
     fn from(metadata: JsonMetadata) -> Self {
-        let units = metadata.denom_units.unwrap_or_default();
-        let units = units.into_iter().map(|unit| DenomUnit {
+        let units = metadata.denom_units.0.into_iter().map(|unit| DenomUnit {
             denom: unit.denom,
             exponent: unit.exponent,
-            aliases: unit.aliases.unwrap_or_default(),
+            aliases: unit.aliases.0,
         });
         Self {
-            description: metadata.description.unwrap_or_default(),
+            description: metadata.description,
             denom_units: units.collect(),
-            base: metadata.base.unwrap_or_default(),
-            display: metadata.display.unwrap_or_default(),
-            name: metadata.name.unwrap_or_default(),
-            symbol: metadata.symbol.unwrap_or_default(),
+            base: metadata.base,
+            display: metadata.display,
+            name: metadata.name,
+            symbol: metadata.symbol,
             ..Self::default()
         }
     }
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct MintTokens {
-    denom: String,
-    amount: String,
-    mint_to_address: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct BurnTokens {
-    denom: String,
-    amount: String,
-    #[serde(default)]
-    burn_from_address: String,
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -265,35 +234,36 @@ fn not_enabled() -> SdkError {
     error(11, "this capability is not enabled on chain")
 }
 
-/// Executes a contract's `custom` message. Returns the data for its reply.
-pub(crate) fn dispatch(ctx: &mut Context<'_>, contract: &[u8], message: Value) -> Result<Vec<u8>> {
-    let kind = crate::wasm::messages::kind(&message);
-    let message = serde_json::from_value(message)
-        .map_err(|e| unsupported(&format!("a contract's message of the kind {kind} ({e})")))?;
-    match message {
-        ContractMessage::CreateDenom(message) => {
-            let response = create_contract_s_denom(ctx, contract, message)
-                .map_err(|e| e.wrap("perform create denom"))?;
-            return Ok(response.encode_to_vec());
-        }
-        ContractMessage::ChangeAdmin(message) => {
-            change_admin(ctx, contract, &message).map_err(|e| e.wrap("failed to change admin"))
-        }
-        ContractMessage::SetMetadata(message) => {
-            set_metadata(ctx, contract, &message.denom, message.metadata)
-                .map_err(|e| e.wrap("perform create denom"))
-        }
-        ContractMessage::ForceTransfer(message) => {
-            force_transfer(contract, message).map_err(|e| e.wrap("perform force transfer"))
-        }
-        ContractMessage::MintTokens(message) => {
-            mint_tokens(ctx, contract, &message).map_err(|e| e.wrap("perform mint"))
-        }
-        ContractMessage::BurnTokens(message) => {
-            burn_tokens(ctx, contract, message).map_err(|e| e.wrap("perform burn"))
-        }
-    }?;
-    Ok(vec![])
+/// Executes a contract's `custom` message. Returns the data for its reply, and
+/// `None` if it asks nothing.
+pub(crate) fn dispatch(
+    ctx: &mut Context<'_>,
+    contract: &[u8],
+    message: &[u8],
+) -> Result<Option<Vec<u8>>> {
+    let message: ContractMessage = go_json::read_as(message)
+        .map_err(|e| plain(format!("token factory msg: {}", e.into_text())))?;
+    // Of several, Go executes the first.
+    if let Some(message) = message.create_denom {
+        let response = create_contract_s_denom(ctx, contract, message)
+            .map_err(|e| e.wrap("perform create denom"))?;
+        return Ok(Some(response.encode_to_vec()));
+    }
+    if let Some(message) = message.mint_tokens {
+        mint_tokens(ctx, contract, &message).map_err(|e| e.wrap("perform mint"))?;
+    } else if let Some(message) = message.change_admin {
+        change_admin(ctx, contract, &message).map_err(|e| e.wrap("failed to change admin"))?;
+    } else if let Some(message) = message.burn_tokens {
+        burn_tokens(ctx, contract, message).map_err(|e| e.wrap("perform burn"))?;
+    } else if let Some(message) = message.set_metadata {
+        set_metadata(ctx, contract, &message.denom, message.metadata)
+            .map_err(|e| e.wrap("perform create denom"))?;
+    } else if let Some(message) = message.force_transfer {
+        force_transfer(contract, message).map_err(|e| e.wrap("perform force transfer"))?;
+    } else {
+        return Ok(None);
+    }
+    Ok(Some(vec![]))
 }
 
 /// The `TokenFactoryQuery` of the module's bindings. Of several, Go answers the
@@ -387,38 +357,35 @@ fn filled<T>(all: Vec<T>) -> Option<Vec<T>> {
 }
 
 /// Go's names of the types of `ContractQuery`.
-static CONTRACT_QUERY: Struct = Struct {
+static CONTRACT_QUERY: Type = Type::Struct(&Struct {
     name: "types.TokenFactoryQuery",
     fields: &[
         (
             "full_denom",
             object!(
                 "types.FullDenom",
-                "creator_addr": go_json::Type::String,
-                "subdenom": go_json::Type::String,
+                "creator_addr": Type::String,
+                "subdenom": Type::String,
             ),
         ),
-        (
-            "admin",
-            object!("types.DenomAdmin", "denom": go_json::Type::String),
-        ),
+        ("admin", object!("types.DenomAdmin", "denom": Type::String)),
         (
             "metadata",
-            object!("types.GetMetadata", "denom": go_json::Type::String),
+            object!("types.GetMetadata", "denom": Type::String),
         ),
         (
             "denoms_by_creator",
-            object!("types.DenomsByCreator", "creator": go_json::Type::String),
+            object!("types.DenomsByCreator", "creator": Type::String),
         ),
         ("params", object!("types.GetParams")),
     ],
-};
+});
 
 /// Answers a contract's `custom` query. `None` if it asks nothing.
 pub(crate) fn answer(ctx: &mut Context<'_>, query: &[u8]) -> Result<Option<Vec<u8>>> {
     // The contract sees no more of an error than that there is one.
     let failed = |e: String| plain(format!("osmosis query: {e}"));
-    let query = go_json::read(query, &CONTRACT_QUERY).map_err(failed)?;
+    let query = go_json::read(query, &CONTRACT_QUERY).map_err(|e| failed(e.into_text()))?;
     let query: ContractQuery = serde_json::from_value(query).map_err(|e| failed(e.to_string()))?;
     let answer = if let Some(query) = query.full_denom {
         let creator = query.creator_addr.unwrap_or_default();
@@ -626,9 +593,10 @@ fn burn_tokens(ctx: &mut Context<'_>, contract: &[u8], message: BurnTokens) -> R
     burn(ctx, &message, &coins).map_err(|e| e.wrap("burning coins from message"))
 }
 
-fn json_coin(denom: &str, amount: &str) -> Result<Coin> {
-    let amount =
-        Int::parse(amount).map_err(|e| unsupported(&format!("the amount {amount} ({e})")))?;
+fn json_coin(denom: &str, amount: &Amount) -> Result<Coin> {
+    // One that is nil is as wrong as a negative one.
+    let amount = amount.0.as_deref().unwrap_or("-1");
+    let amount = Int::parse(amount).map_err(|e| plain(format!("the amount {amount} ({e})")))?;
     Ok(Coin::with_amount(denom.to_owned(), amount))
 }
 
@@ -1127,6 +1095,8 @@ mod tests {
     use sdk::store::{Kind, MultiStore};
     use sdk::{ExecMode, Header};
 
+    use serde_json::Value;
+
     use super::*;
 
     const CONTRACT: [u8; 32] = [7; 32];
@@ -1165,6 +1135,12 @@ mod tests {
         let key = format!("denoms|{denom}|authoritymetadata").into_bytes();
         ctx.set(STORE, key, authority.encode_to_vec()).unwrap();
         check(ctx, &denom);
+    }
+
+    /// Dispatches a message that asks something.
+    fn dispatch(ctx: &mut Context<'_>, contract: &[u8], message: Value) -> Result<Vec<u8>> {
+        let answer = super::dispatch(ctx, contract, message.to_string().as_bytes())?;
+        Ok(answer.unwrap())
     }
 
     fn message(denom: &str, amount: &str, to: &[u8]) -> Value {
@@ -1419,13 +1395,13 @@ mod tests {
     }
 
     #[test]
-    fn stops_at_other_messages() {
+    fn refuses_incomplete_messages() {
         with_denom(|ctx, denom| {
             let incomplete = serde_json::json!({ "burn_tokens": { "denom": denom } });
             let other = serde_json::json!({ "force_transfer": { "denom": denom } });
             for message in [incomplete, other] {
                 assert!(dispatch(ctx, &CONTRACT, message).is_err());
-                assert!(crate::UNSUPPORTED.take().is_some());
+                assert!(crate::UNSUPPORTED.take().is_none());
             }
         });
     }

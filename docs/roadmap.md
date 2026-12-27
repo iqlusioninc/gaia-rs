@@ -44,8 +44,8 @@ long range of blocks. This decides whether the later stages are worth doing.
    No IBC handshake is in these blocks. The tests repeat nine messages of
    earlier handshakes, with mainnet's proofs, and compare their events. Those
    are of light clients, connections, and the channels of transfers and
-   interchain accounts. Asking for a connection, closing a channel first,
-   channels of contracts and `MsgTimeoutOnClose` have only unit tests.
+   interchain accounts. Asking for a connection, closing a channel first
+   and `MsgTimeoutOnClose` have only unit tests.
    Nor is a packet of an interchain account in these blocks. The tests repeat
    one that mainnet received over an ordered channel, and one that it sent and
    its acknowledgement. Timeouts on ordered channels have only unit tests.
@@ -85,6 +85,9 @@ long range of blocks. This decides whether the later stages are worth doing.
    And with about 700 queries that a contract makes, of every kind that Gaia
    answers or refuses, also with wrong types or names or in broken JSON, and with
    374 queries of a light client.
+   And with about 1,700 responses of contracts, most of them with JSON that
+   cosmwasm-std would not write, and every registered message sent by a contract.
+   About 110 of the responses are for channels and packets.
    And with grants for storing code and with contract messages among others in a
    `MsgExec`.
    And with contracts that are called back about packets of their interchain
@@ -120,8 +123,7 @@ long range of blocks. This decides whether the later stages are worth doing.
    other than minting and burning.
    Anything else stops the block:
    - Queries by an interchain account for a page whose key is present but empty.
-   - Responses of contracts in JSON that cosmwasm-std would not write, and such
-     queries of light clients.
+   - Queries of light clients in JSON that cosmwasm-std would not write.
    - An upgrade itself. Blocks between scheduling one and its height run.
    - Transactions while the fee market is off.
    - Storing packed code that is corrupt, for which Go's error has where, or that
