@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 
 use anyhow::{Context as _, Result};
-use gaia_verify::chain::{Config, Follower, Time};
+use gaia_verify::chain::{Config, Follower, HUB, Network, Time};
 use gaia_verify::source::Source;
 use gaia_verify::state;
 use serde_json::Value;
@@ -284,4 +284,42 @@ fn checks_the_abci_response_before_using_a_proof() {
     let source = Recorded::tampered(&path, "/response/height", HEIGHT - 1);
     let error = state::store_roots(&source, &state::STORES_V29, HEIGHT, &app_hash).unwrap_err();
     assert!(error.to_string().contains("response height"), "{error}");
+}
+
+#[test]
+fn applications_choose_the_chain_id_and_trust_ceiling() -> Result<()> {
+    let source = Recorded::load();
+    let hash = hex::decode(TRUSTED)?;
+    let cfg = Config::default();
+    let mut hub = Follower::new(&source, HEIGHT, &hash, cfg)?;
+    let mut explicit = Follower::for_network(HUB, &source, HEIGHT, &hash, cfg)?;
+    assert_eq!(hub.advance(&source, NOW)?, explicit.advance(&source, NOW)?);
+
+    let osmosis = Network {
+        chain_id: "osmosis-1",
+        unbonding_period_ns: 14 * 24 * 3600 * 1_000_000_000_i64,
+    };
+    // The Hub default equals Osmosis's ceiling, so even a matching hash
+    // must fail before requesting the checkpoint.
+    let empty = Recorded(BTreeMap::new());
+    let result = Follower::for_network(osmosis, &empty, HEIGHT, &hash, cfg);
+    assert!(result.unwrap_err().to_string().contains("trust period"));
+
+    let short = Config {
+        trusting_period_ns: osmosis.unbonding_period_ns / 2,
+        ..cfg
+    };
+    let wrong_chain = Follower::for_network(osmosis, &source, HEIGHT, &hash, short);
+    assert!(
+        wrong_chain
+            .unwrap_err()
+            .to_string()
+            .contains("trusted block")
+    );
+    let same_chain = Network {
+        chain_id: HUB.chain_id,
+        ..osmosis
+    };
+    Follower::for_network(same_chain, &source, HEIGHT, &hash, short)?;
+    Ok(())
 }

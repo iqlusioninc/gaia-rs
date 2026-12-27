@@ -14,11 +14,27 @@ use crate::source::{self, Source};
 /// Nanoseconds per second.
 const SECOND_NS: i64 = 1_000_000_000;
 
+/// The chain identity and upper bound on trust come from the application.
+/// Never derive them from the RPC server providing the headers.
+#[derive(Debug, Clone, Copy)]
+pub struct Network<'a> {
+    /// Chain ID used for the checkpoint and commit signatures.
+    pub chain_id: &'a str,
+    /// Staking unbonding period, in nanoseconds.
+    pub unbonding_period_ns: i64,
+}
+
+/// Parameters used by the Cosmos Hub follower.
+pub const HUB: Network<'static> = Network {
+    chain_id: CHAIN_ID,
+    unbonding_period_ns: 21 * 24 * 3600 * SECOND_NS,
+};
+
 /// Light client settings.
 #[derive(Debug, Clone, Copy)]
 pub struct Config {
     /// How long a verified header stays trusted, in nanoseconds. Must be
-    /// shorter than the Hub's 21 day unbonding period.
+    /// shorter than the network's unbonding period. The default is for the Hub.
     pub trusting_period_ns: i64,
     /// How far a header may be ahead of the local clock, in nanoseconds.
     pub max_clock_drift_ns: i64,
@@ -34,7 +50,7 @@ impl Default for Config {
 }
 
 /// What [`Follower::advance`] verified.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Verified {
     /// The block's height.
     pub height: i64,
@@ -89,7 +105,7 @@ fn header(signed: &SignedHeader) -> Result<&Header> {
 }
 
 impl Follower {
-    /// Starts from the header at `height`, which must have the hash
+    /// Starts on the Cosmos Hub from the header at `height`, which must have the hash
     /// `trusted_hash`. Get that hash from somewhere other than `source`.
     pub fn new(
         source: &dyn Source,
@@ -97,19 +113,36 @@ impl Follower {
         trusted_hash: &[u8],
         config: Config,
     ) -> Result<Self> {
+        Self::for_network(HUB, source, height, trusted_hash, config)
+    }
+
+    /// Start an adjacent-header follower for an explicitly chosen network.
+    ///
+    /// The network must use the same CometBFT block, part-set, result and
+    /// consensus parameter encodings. Supply a trusted checkpoint for that
+    /// chain and a trust period below its unbonding period. The verified
+    /// header binds each subsequent step to the same chain ID.
+    pub fn for_network(
+        network: Network<'_>,
+        source: &dyn Source,
+        height: i64,
+        trusted_hash: &[u8],
+        config: Config,
+    ) -> Result<Self> {
+        ensure!(!network.chain_id.is_empty(), "missing trusted chain ID");
         ensure!(height > 0, "trust height must be positive");
         ensure!(
             trusted_hash.len() == 32,
             "expected a 32-byte checkpoint hash"
         );
         ensure!(
-            (1..21 * 24 * 3600 * SECOND_NS).contains(&config.trusting_period_ns),
-            "trust period must be positive and below 21 days"
+            (1..network.unbonding_period_ns).contains(&config.trusting_period_ns),
+            "trust period must be positive and below the unbonding period"
         );
         ensure!(config.max_clock_drift_ns >= 0, "negative clock drift");
         let block = source::light_block(source, height)?;
         block
-            .validate_basic(CHAIN_ID)
+            .validate_basic(network.chain_id)
             .map_err(|e| anyhow!("trusted block {height}: {e}"))?;
         let (trusted, validators) = split(block)?;
         let hash = header(&trusted)?.hash().context("header hash")?;
@@ -120,8 +153,14 @@ impl Follower {
             hex::encode_upper(trusted_hash)
         );
         let commit = trusted.commit.as_ref().context("no commit")?;
-        ctypes::verify_commit_light(CHAIN_ID, &validators, &commit.block_id, height, commit)
-            .map_err(|e| anyhow!("commit of trusted block {height}: {e}"))?;
+        ctypes::verify_commit_light(
+            network.chain_id,
+            &validators,
+            &commit.block_id,
+            height,
+            commit,
+        )
+        .map_err(|e| anyhow!("commit of trusted block {height}: {e}"))?;
         Ok(Self {
             config,
             trusted,
