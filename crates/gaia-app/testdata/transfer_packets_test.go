@@ -1,6 +1,6 @@
 // Writes transfer_packets.json, which src/transfer/mod.rs reads: what Gaia does
 // with packets for x/transfer whose data is unusual. In a checkout of Gaia
-// v29.2.1, put this file, limits_test.go, recorder_test.go and client_code_test.go into a
+// v29.2.1, put this file, limits_test.go, recorder_test.go, client_code_test.go, contract_queries_test.go and callbacks_test.go into a
 // directory of their own below app/ and run
 //
 //	OUT=<path of transfer_packets.json> go test -run TransferPackets ./app/<directory>/
@@ -19,6 +19,8 @@ import (
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
 
+	wasm "github.com/CosmWasm/wasmd/x/wasm/types"
+
 	ibcwasm "github.com/cosmos/ibc-go/modules/light-clients/08-wasm/v10/types"
 	clientv1 "github.com/cosmos/ibc-go/v10/modules/core/02-client/types"
 	connection "github.com/cosmos/ibc-go/v10/modules/core/03-connection/types"
@@ -27,7 +29,7 @@ import (
 )
 
 func TestTransferPackets(t *testing.T) {
-	recorded = append(recorded, "packetfowardmiddleware")
+	recorded = append(recorded, "packetfowardmiddleware", "wasm")
 	app, start := setup(t)
 	gov, user := authtypes.NewModuleAddress("gov").String(), authtypes.NewModuleAddress("user").String()
 	r := newRecorder(t, app, start)
@@ -112,6 +114,42 @@ func TestTransferPackets(t *testing.T) {
 		require.NoError(t, err)
 		receive(object("memo", string(quoted), ""))
 	}
+	// Contracts that hear of a packet, among them some for which Go panics
+	codes := [][]byte{asker("ibc_destination_callback"), Contract{response: `{"error":"no"}`, migrate: "ibc_destination_callback"}.code(), Contract{response: fine, migrate: "ibc_destination_callback", crashes: true}.code()}
+	for _, response := range oddCallbacks {
+		codes = append(codes, Contract{response: response, migrate: "ibc_destination_callback"}.code())
+	}
+	known := map[string]bool{}
+	for i, code := range codes {
+		r.after(fmt.Sprintf("store %d", i), &wasm.MsgStoreCode{Sender: user, WASMByteCode: code}, func(sdk.Context) {})
+		r.after(fmt.Sprintf("instantiate %d", i), &wasm.MsgInstantiateContract{Sender: user, CodeID: 1, Label: "a", Msg: []byte("{}")}, func(sdk.Context) {})
+		contract := sdk.AccAddress{}
+		app.WasmKeeper.IterateContractInfo(r.ctx, func(address sdk.AccAddress, _ wasm.ContractInfo) bool {
+			if !known[address.String()] {
+				contract = address
+			}
+			return false
+		})
+		require.NotEmpty(t, contract)
+		known[contract.String()] = true
+		// Not all have a constructor that works.
+		change := func(ctx sdk.Context) {
+			key, store, info := wasm.GetContractAddressKey(contract), ctx.KVStore(app.GetKey("wasm")), wasm.ContractInfo{}
+			require.NoError(t, info.Unmarshal(store.Get(key)))
+			info.CodeID = uint64(2*i + 1) // Each is stored twice.
+			bz, err := info.Marshal()
+			require.NoError(t, err)
+			store.Set(key, bz)
+		}
+		r.after(fmt.Sprintf("store the last one again after a change, %d", i), &wasm.MsgStoreCode{Sender: user, WASMByteCode: code}, change)
+		for _, more := range []string{"", `,"gas_limit":"1"`, `,"gas_limit":"60000"`, `,"gas_limit":"99999999"`} {
+			memo, err := json.Marshal(`{"dest_callback":{"address":"` + contract.String() + `"` + more + `}}`)
+			require.NoError(t, err)
+			valid["receiver"] = `"` + contract.String() + `"`
+			receive(object("memo", string(memo), ""))
+		}
+	}
+	valid["receiver"] = `"` + user + `"`
 	// Running out of gas at various places
 	forward, err := json.Marshal(`{"forward":{"receiver":"b","port":"transfer","channel":"channel-0"}}`)
 	require.NoError(t, err)

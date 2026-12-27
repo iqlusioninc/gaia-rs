@@ -28,6 +28,12 @@ import (
 	commitment "github.com/cosmos/ibc-go/v10/modules/core/23-commitment/types"
 )
 
+var oddCallbacks = []string{
+	`{"ok":{"messages":[{"id":1,"msg":{"gov":{"vote":{}}},"reply_on":"never"}]}}`,
+	`{"ok":{"messages":[{"id":1,"msg":{"gov":{"vote":null}},"reply_on":"never"}]}}`,
+	`{"ok":null}`, `{}`, `{"ok":{}}`, `{"error":""}`, `[]`,
+}
+
 func TestCallbacks(t *testing.T) {
 	recorded = append(recorded, "wasm")
 	app, start := setup(t)
@@ -44,7 +50,14 @@ func TestCallbacks(t *testing.T) {
 	crashes := Contract{response: fine, migrate: "ibc_source_callback", crashes: true}.code()
 	replies := Contract{response: `{"ok":{"messages":[],"attributes":[{"key":"a","value":"b"}],"events":[{"type":"c","attributes":[{"key":"d","value":"e"}]}]}}`, migrate: "ibc_source_callback"}.code()
 	codes := [][]byte{asker("ibc_source_callback"), refuses, crashes, replies, asker("execute")}
+	// Go panics when it reads some of these, or misses a response.
+	for _, response := range oddCallbacks {
+		codes = append(codes, Contract{response: response, migrate: "ibc_source_callback"}.code())
+	}
 	names := []string{"records", "refuses", "crashes", "replies", "has no callback"}
+	for i := range oddCallbacks {
+		names = append(names, fmt.Sprintf("answers oddly, %d", i))
+	}
 	contracts := []string{}
 	for i, code := range codes {
 		r.after("store what "+names[i], &wasm.MsgStoreCode{Sender: user, WASMByteCode: code}, nothing)
@@ -137,6 +150,11 @@ func TestCallbacks(t *testing.T) {
 		callback(owners[1], `,"calldata":"0aFF"`), callback(owners[1], `,"calldata":"0"`), callback(owners[1], `,"calldata":1`), callback(owners[1], `,"note":"<é>"`),
 	} {
 		try("memo", 1, memo)
+	}
+	for i := len(owners) - len(oddCallbacks); i < len(owners); i++ {
+		for _, gas := range []string{"1", "60000", "100000", "99999999"} {
+			try("odd with gas", i, callback(owners[i], `,"gas_limit":"`+gas+`"`))
+		}
 	}
 	try("little gas", 4, callback(owners[4], `,"gas_limit":"60000"`))
 	r.save()

@@ -251,8 +251,17 @@ impl Callback {
             let log = format!("ibc {kind} callback out of gas");
             return Ok(Err(error(6, "callback out of gas").wrap(log)));
         }
-        if unwound.is_some() || result.as_ref().is_err_and(SdkError::is_panic) {
-            return Err(unsupported("a panic in a callback"));
+        let panicked = match unwound {
+            Some(Unwind::Panic(reason)) => Some(reason),
+            _ => result
+                .as_ref()
+                .err()
+                .filter(|e| e.is_panic())
+                .map(|e| e.log.clone()),
+        };
+        if let Some(reason) = panicked {
+            let log = format!("ibc {kind} callback panicked with: {reason}");
+            return Ok(Err(error(7, "callback panic").wrap(log)));
         }
         Ok(result)
     }
