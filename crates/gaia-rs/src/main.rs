@@ -1,6 +1,9 @@
 //! `gaia-rs`: follows the Cosmos Hub over RPC and verifies what it reads.
 
+mod serve;
+
 use std::iter::zip;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -83,6 +86,20 @@ enum Command {
         /// Stop after this many blocks.
         #[arg(long)]
         blocks: u64,
+    },
+    /// Execute the blocks of a CometBFT v0.38 node, which connects over the
+    /// ABCI socket (Gaia v29). The node must start at the state's height. It
+    /// cannot validate, and gets no answers to queries.
+    Serve {
+        /// Directory of the state. It is changed.
+        #[arg(long)]
+        state: PathBuf,
+        /// Where to wait for the node (its `proxy_app`). Anyone who can connect
+        /// here can change the state.
+        #[arg(long, default_value = "127.0.0.1:26658")]
+        listen: SocketAddr,
+        #[arg(long, default_value = "cosmoshub-4")]
+        chain_id: String,
     },
 }
 
@@ -320,5 +337,10 @@ fn main() -> Result<()> {
             state,
             blocks,
         } => replay(&trust, &state, blocks),
+        Command::Serve {
+            state,
+            listen,
+            chain_id,
+        } => serve::serve(&state, &chain_id, listen),
     }
 }

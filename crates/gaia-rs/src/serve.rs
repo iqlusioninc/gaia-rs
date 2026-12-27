@@ -1,0 +1,317 @@
+//! Runs the state machine for a CometBFT v0.38 node, over the ABCI socket.
+
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Instant;
+
+use abci_server::Application;
+use anyhow::{Context as _, Result, ensure};
+use celestia_core_proto::abci::{
+    RequestFinalizeBlock, ResponseApplySnapshotChunk, ResponseCheckTx, ResponseCommit,
+    ResponseEcho, ResponseException, ResponseFinalizeBlock, ResponseInfo, ResponseListSnapshots,
+    ResponseLoadSnapshotChunk, ResponseOfferSnapshot, ResponseProcessProposal, ResponseQuery,
+    request::Value as Request, response::Value as Response, response_apply_snapshot_chunk,
+    response_offer_snapshot, response_process_proposal,
+};
+use gaia_app::App;
+use gaia_verify::state::STORES_V29;
+
+/// The codespace of requests that are refused because they need something that
+/// is not implemented.
+const CODESPACE: &str = "gaia-rs";
+
+/// Of the threads that execute blocks: as much as the main thread, which
+/// `replay` uses, has on Linux.
+const STACK_SIZE: usize = 8 << 20;
+
+/// Serves the state in `dir` until the listener fails.
+pub(crate) fn serve(dir: &Path, chain_id: &str, listen: SocketAddr) -> Result<()> {
+    let node = Node::open(dir, chain_id)?;
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_io()
+        .thread_stack_size(STACK_SIZE)
+        .build()?;
+    runtime.block_on(async {
+        let listener = tokio::net::TcpListener::bind(listen)
+            .await
+            .with_context(|| format!("listening on {listen}"))?;
+        println!("listening on {}", listener.local_addr()?);
+        abci_server::serve(listener, Arc::new(node)).await
+    })
+}
+
+struct Node {
+    dir: PathBuf,
+    chain_id: String,
+    // CometBFT has a connection for consensus, and others for queries,
+    // transactions and snapshots.
+    state: Mutex<State>,
+}
+
+struct State {
+    /// Without one after an error, until the state is opened again.
+    app: Option<App>,
+    /// The block that was executed but not committed, and its result.
+    executed: Option<(RequestFinalizeBlock, ResponseFinalizeBlock)>,
+}
+
+impl Node {
+    fn open(dir: &Path, chain_id: &str) -> Result<Self> {
+        let app = App::open(dir, &STORES_V29)?;
+        println!("the state is at height {}", app.height());
+        Ok(Self {
+            dir: dir.to_owned(),
+            chain_id: chain_id.to_owned(),
+            state: Mutex::new(State {
+                app: Some(app),
+                executed: None,
+            }),
+        })
+    }
+
+    fn try_handle(&self, request: Request) -> Result<Response> {
+        // Nothing that panicked halfway is used: see `finalize`.
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        Ok(match request {
+            Request::Echo(echo) => Response::Echo(ResponseEcho {
+                message: echo.message,
+            }),
+            Request::Info(_) => {
+                let app = state.app(&self.dir)?;
+                Response::Info(ResponseInfo {
+                    data: "GaiaApp".into(),
+                    version: concat!("gaia-rs ", env!("CARGO_PKG_VERSION")).into(),
+                    last_block_height: app.height(),
+                    last_block_app_hash: app.app_hash()?.to_vec(),
+                    ..ResponseInfo::default()
+                })
+            }
+            Request::FinalizeBlock(block) => {
+                Response::FinalizeBlock(state.finalize(&self.dir, &self.chain_id, block)?)
+            }
+            Request::Commit(_) => {
+                ensure!(state.executed.is_some(), "no block to commit");
+                state.executed = None;
+                // It is only put back if nothing fails. Otherwise the state is
+                // opened again, and CometBFT has the block executed again.
+                let mut app = state.app.take().context("no state")?;
+                app.commit()?;
+                state.app = Some(app);
+                // Keeps all blocks, as Go does by default (`min-retain-blocks`).
+                Response::Commit(ResponseCommit { retain_height: 0 })
+            }
+            // As Gaia does with its default configuration, which leaves the
+            // mempool to CometBFT (`max-txs = -1`).
+            Request::ProcessProposal(_) => Response::ProcessProposal(ResponseProcessProposal {
+                status: response_process_proposal::ProposalStatus::Accept.into(),
+            }),
+            Request::CheckTx(_) => Response::CheckTx(ResponseCheckTx {
+                code: 1,
+                codespace: CODESPACE.into(),
+                log: "transactions are not accepted".into(),
+                ..ResponseCheckTx::default()
+            }),
+            Request::Query(_) => Response::Query(ResponseQuery {
+                code: 1,
+                codespace: CODESPACE.into(),
+                log: "queries are not implemented".into(),
+                ..ResponseQuery::default()
+            }),
+            Request::ListSnapshots(_) => Response::ListSnapshots(ResponseListSnapshots::default()),
+            Request::LoadSnapshotChunk(_) => {
+                Response::LoadSnapshotChunk(ResponseLoadSnapshotChunk::default())
+            }
+            Request::OfferSnapshot(_) => Response::OfferSnapshot(ResponseOfferSnapshot {
+                result: response_offer_snapshot::Result::Abort.into(),
+            }),
+            Request::ApplySnapshotChunk(_) => {
+                Response::ApplySnapshotChunk(ResponseApplySnapshotChunk {
+                    result: response_apply_snapshot_chunk::Result::Abort.into(),
+                    ..ResponseApplySnapshotChunk::default()
+                })
+            }
+            Request::InitChain(_) => exception("gaia-rs starts from a restored state, not genesis"),
+            Request::PrepareProposal(_)
+            | Request::ExtendVote(_)
+            | Request::VerifyVoteExtension(_) => exception("gaia-rs cannot validate"),
+            _ => exception("not a request of CometBFT v0.38"),
+        })
+    }
+}
+
+impl Application for Node {
+    fn handle(&self, request: Request) -> Response {
+        self.try_handle(request).unwrap_or_else(|e| {
+            eprintln!("{e:#}");
+            exception(&format!("{e:#}"))
+        })
+    }
+}
+
+/// CometBFT stops after this answer.
+fn exception(error: &str) -> Response {
+    Response::Exception(ResponseException {
+        error: error.into(),
+    })
+}
+
+impl State {
+    fn app(&mut self, dir: &Path) -> Result<&mut App> {
+        let app = match self.app.take() {
+            Some(app) => app,
+            None => App::open(dir, &STORES_V29)?,
+        };
+        Ok(self.app.insert(app))
+    }
+
+    fn finalize(
+        &mut self,
+        dir: &Path,
+        chain_id: &str,
+        request: RequestFinalizeBlock,
+    ) -> Result<ResponseFinalizeBlock> {
+        match self.executed.take() {
+            // CometBFT was started again before it had this block committed.
+            Some((last, response)) if last == request => {
+                self.executed = Some((last, response.clone()));
+                return Ok(response);
+            }
+            // The state has the changes of another block. This drops them.
+            Some(_) => self.app = None,
+            None => {}
+        }
+        // It is only put back if nothing fails.
+        self.app(dir)?;
+        let mut app = self.app.take().context("no state")?;
+
+        let started = Instant::now();
+        let height = request.height;
+        let block = gaia_app::Block {
+            header: sdk::Header {
+                chain_id: chain_id.to_owned(),
+                height,
+                time: request.time.context("a block without a time")?,
+                proposer_address: request.proposer_address.clone(),
+                hash: request.hash.clone(),
+                app_hash: app.app_hash()?.to_vec(),
+                next_validators_hash: request.next_validators_hash.clone(),
+            },
+            last_commit: request
+                .decided_last_commit
+                .clone()
+                .unwrap_or_default()
+                .votes,
+            txs: request.txs.clone(),
+            misbehavior: request.misbehavior.clone(),
+        };
+        let executed = app
+            .execute(&block)
+            .with_context(|| format!("block {height}"))?;
+        println!(
+            "executed {height} app_hash={} txs={} in {:.1?}",
+            hex::encode_upper(executed.app_hash),
+            executed.tx_results.len(),
+            started.elapsed()
+        );
+        let response = ResponseFinalizeBlock {
+            events: executed.events,
+            tx_results: executed.tx_results,
+            validator_updates: executed.validator_updates,
+            consensus_param_updates: Some(executed.consensus_params),
+            app_hash: executed.app_hash.to_vec(),
+            ..ResponseFinalizeBlock::default()
+        };
+        self.app = Some(app);
+        self.executed = Some((request, response.clone()));
+        Ok(response)
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic, reason = "tests fail by panicking")]
+mod tests {
+    use celestia_core_proto::abci::{
+        RequestCheckTx, RequestCommit, RequestInfo, RequestInitChain, RequestPrepareProposal,
+        RequestProcessProposal, RequestQuery,
+    };
+    use protobuf_wkt::Timestamp;
+
+    use super::*;
+
+    fn error(response: Response) -> String {
+        match response {
+            Response::Exception(e) => e.error,
+            other => panic!("no error: {other:?}"),
+        }
+    }
+
+    fn block(height: i64) -> Request {
+        Request::FinalizeBlock(RequestFinalizeBlock {
+            height,
+            time: Some(Timestamp::default()),
+            ..RequestFinalizeBlock::default()
+        })
+    }
+
+    #[test]
+    fn refuses_what_it_cannot_do() {
+        let dir = tempfile::tempdir().unwrap();
+        let node = Node::open(dir.path(), "test").unwrap();
+        for request in [
+            Request::InitChain(RequestInitChain::default()),
+            Request::PrepareProposal(RequestPrepareProposal::default()),
+        ] {
+            assert!(error(node.handle(request)).starts_with("gaia-rs "));
+        }
+        let Response::CheckTx(answer) = node.handle(Request::CheckTx(RequestCheckTx::default()))
+        else {
+            panic!("another answer")
+        };
+        assert_ne!(answer.code, 0);
+        let Response::Query(answer) = node.handle(Request::Query(RequestQuery::default())) else {
+            panic!("another answer")
+        };
+        assert_ne!(answer.code, 0);
+        let request = Request::ProcessProposal(RequestProcessProposal::default());
+        let Response::ProcessProposal(answer) = node.handle(request) else {
+            panic!("another answer")
+        };
+        let accept = response_process_proposal::ProposalStatus::Accept;
+        assert_eq!(answer.status, i32::from(accept));
+    }
+
+    /// The state is empty, so no block can be executed.
+    #[test]
+    fn keeps_the_state_after_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let node = Node::open(dir.path(), "test").unwrap();
+        let commit = || node.handle(Request::Commit(RequestCommit {}));
+        assert_eq!(error(commit()), "no block to commit");
+        assert!(error(node.handle(block(5))).contains("does not follow the state at 0"));
+        assert!(error(node.handle(block(1))).contains("no consensus params"));
+        assert_eq!(error(commit()), "no block to commit");
+        let Response::Info(info) = node.handle(Request::Info(RequestInfo::default())) else {
+            panic!("another answer")
+        };
+        assert_eq!(info.last_block_height, 0);
+        // Opened again.
+        assert!(error(node.handle(block(1))).contains("no consensus params"));
+    }
+
+    /// Otherwise the block could neither be committed nor executed again.
+    #[test]
+    fn drops_the_state_if_a_commit_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let node = Node::open(dir.path(), "test").unwrap();
+        // The app has not executed it, so that its commit fails.
+        let executed = (
+            RequestFinalizeBlock::default(),
+            ResponseFinalizeBlock::default(),
+        );
+        node.state.lock().unwrap().executed = Some(executed);
+        error(node.handle(Request::Commit(RequestCommit {})));
+        let state = node.state.lock().unwrap();
+        assert!(state.app.is_none() && state.executed.is_none());
+    }
+}
