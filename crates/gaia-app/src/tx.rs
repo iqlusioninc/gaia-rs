@@ -3,6 +3,7 @@
 use celestia_core_proto::abci::{Event, EventAttribute, ExecTxResult, ResponseCheckTx};
 use celestia_proto::Any;
 use celestia_proto::cosmos::base::abci::v1beta1::TxMsgData;
+use celestia_proto::cosmos::tx::v1beta1::{ModeInfo, mode_info};
 use kvstore::GasMeter;
 use kvstore::unwind::{self, Unwind};
 use prost::Message;
@@ -101,12 +102,19 @@ pub(crate) fn run(
 pub(crate) fn check(ctx: &mut Context<'_>, contracts: &Contracts, tx: &[u8]) -> ResponseCheckTx {
     let result = match txdecode::default_tx_decode(tx) {
         Ok(decoded) => run_decoded(ctx, contracts, tx, decoded, &mut BlockGas::new(0)),
-        Err(error) if error.is_panic() => {
-            let error = SdkError::new("undefined", x_ante::PANIC_CODE, error.log);
-            failure(&error, 0, 0, vec![])
+        Err(error) => {
+            let error = if error.is_panic() {
+                SdkError::new("undefined", x_ante::PANIC_CODE, error.log)
+            } else {
+                // The decoder's error already is of this kind.
+                errors::tx_decode(&error.log)
+            };
+            // getContextForTx comes first here, unlike in a block.
+            ctx.gas = GasMeter::infinite();
+            let params = x_consensus::get_params(ctx);
+            let used = core::mem::replace(&mut ctx.gas, GasMeter::infinite()).consumed();
+            failure(&params.err().unwrap_or(error), 0, used, vec![])
         }
-        // The decoder's error already is of this kind.
-        Err(error) => failure(&errors::tx_decode(&error.log), 0, 0, vec![]),
     };
     let mut events = result.events;
     if result.code != 0 {
@@ -403,7 +411,7 @@ fn ante(ctx: &mut Context<'_>, contracts: &Contracts, tx: &Tx) -> x_ante::R<u32>
         .consume(size_gas, "txSize")
         .map_err(|_| errors::out_of_gas("txSize"))?;
     gov::check_votes(ctx, tx.gogo_msgs())?;
-    sigverify::set_pub_key(ctx, tx, false, deps)?;
+    set_pub_key(ctx, tx, false, deps)?;
     sigverify::validate_sig_count(ctx, tx)?;
     sigverify::sig_gas_consume(ctx, tx, false)?;
     new_fields.check_order()?;
@@ -413,6 +421,40 @@ fn ante(ctx: &mut Context<'_>, contracts: &Contracts, tx: &Tx) -> x_ante::R<u32>
     ibc::check_redundant(ctx, &router, tx.gogo_msgs())?;
     feemarket::escrow_fee(ctx, tx)?;
     Ok(index)
+}
+
+/// `SetPubKeyDecorator`, with the checks that cosmos-sdk v0.53.9 has and the
+/// shared one does not: there must be as many keys as signers and signatures.
+fn set_pub_key(ctx: &mut Context<'_>, tx: &Tx, simulate: bool, deps: &StoreDeps) -> x_ante::R<()> {
+    let keys = txview::pub_keys(tx)?.len();
+    let signers = txview::signers(tx).map_err(Fail::ZeroCtx)?.len();
+    if keys != signers {
+        let log = format!("expected {signers} signer infos, got {keys}");
+        return Err(errors::tx_decode(log).into());
+    }
+    let Err(wrong_count) = check_signature_count(tx) else {
+        return sigverify::set_pub_key(ctx, tx, simulate, deps);
+    };
+    // Go only counts the signatures after it has looked at the accounts.
+    let mut tx = tx.clone();
+    tx.signatures = vec![vec![]; keys];
+    for signer in &mut tx.auth_info.signer_infos {
+        signer.mode_info = Some(ModeInfo {
+            sum: Some(mode_info::Sum::Single(mode_info::Single { mode: 1 })),
+        });
+    }
+    sigverify::set_pub_key(ctx, &tx, simulate, deps)?;
+    Err(wrong_count.into())
+}
+
+/// The part of `GetSignaturesV2` that the shared one does not have.
+fn check_signature_count(tx: &Tx) -> Result<()> {
+    let (expected, given) = (tx.auth_info.signer_infos.len(), tx.signatures.len());
+    if expected != given {
+        let log = format!("expected {expected} signatures, got {given}");
+        return Err(errors::tx_decode(log));
+    }
+    Ok(())
 }
 
 /// The part of `TxTimeoutHeightDecorator` for the mempool: the next block is too

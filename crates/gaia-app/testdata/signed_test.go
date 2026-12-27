@@ -556,6 +556,19 @@ func (r signedRecorder) signed(markets int) {
 		}, nil},
 		{"one more signer", func(s *spec) { s.signers = append(s.signers, bob) }, nil},
 		{"no signer", func(s *spec) { s.signers = nil }, nil},
+		{"one more signer info", func(s *spec) {
+			s.signed = func(raw *tx.TxRaw) { raw.AuthInfoBytes = append(raw.AuthInfoBytes, 0x0a, 0) }
+		}, nil},
+		{"no signer info", func(s *spec) {
+			s.signed = func(raw *tx.TxRaw) {
+				info := &tx.AuthInfo{}
+				require.NoError(t, info.Unmarshal(raw.AuthInfoBytes))
+				info.SignerInfos = nil
+				bz, err := info.Marshal()
+				require.NoError(t, err)
+				raw.AuthInfoBytes = bz
+			}
+		}, nil},
 		{"another signer", func(s *spec) { s.signers = []signer{bob} }, nil},
 		{"wrong sequence", func(s *spec) { s.signers[0].sequence = 1 }, nil},
 		{"wrong number", func(s *spec) { s.signers[0].number = 1 }, nil},
