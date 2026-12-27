@@ -12,7 +12,10 @@ use std::path::Path;
 
 use flate2::Compression;
 use flate2::write::{GzEncoder, ZlibEncoder};
-use gaia_state::{DESCRIPTOR_FILE, open, restore};
+use gaia_state::{
+    Added, DESCRIPTOR_FILE, Incoming, Refusal, open, open_database, restore, snapshot_chunk,
+    snapshots as list,
+};
 use multistore::{Store, StoreKind};
 use prost::Message as _;
 use sha2::{Digest as _, Sha256};
@@ -245,4 +248,83 @@ fn does_not_overwrite_a_state() {
     let tmp = tempfile::tempdir().unwrap();
     let error = restore(tmp.path(), 4, &[], &STORES, tmp.path()).unwrap_err();
     assert!(error.to_string().contains("already exists"));
+}
+
+/// A state directory with a snapshot for others, and its app hash.
+fn node_with_snapshot(state: &Path) -> [u8; 32] {
+    let source = source();
+    fs::create_dir_all(state.join("snapshots")).unwrap();
+    dump(&source, &all_code(), &state.join("snapshots/4"));
+    source.last_commit_id().unwrap().hash
+}
+
+/// Gives the snapshot of `from` to `to`, as nodes do.
+fn send(from: &Path, to: &Path) -> Incoming {
+    let [offered] = list(from).unwrap().try_into().unwrap();
+    let (height, format, chunks) = (offered.height, offered.format, offered.chunks);
+    let mut incoming = Incoming::new(to, offered).unwrap().unwrap();
+    assert_eq!(incoming.add(b"other").unwrap(), Added::Wrong);
+    assert!(incoming.restore(&[], &STORES).is_err());
+    for index in 0..chunks {
+        let chunk = snapshot_chunk(from, height, format, index).unwrap();
+        let is_last = index + 1 == chunks;
+        let expected = if is_last { Added::Last } else { Added::More };
+        assert_eq!(incoming.add(&chunk.unwrap()).unwrap(), expected);
+    }
+    assert!(incoming.add(b"more").is_err());
+    assert_eq!(snapshot_chunk(from, height, format, chunks).unwrap(), None);
+    assert_eq!(snapshot_chunk(from, height + 1, format, 0).unwrap(), None);
+    incoming
+}
+
+#[test]
+fn syncs_from_another_node() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (from, to) = (tmp.path().join("from"), tmp.path().join("to"));
+    let app_hash = node_with_snapshot(&from);
+    // An empty state, and what a sync that was stopped has left.
+    drop(open_database(&to).unwrap());
+    fs::create_dir_all(to.join("wasm")).unwrap();
+    fs::create_dir_all(to.join("restoring/.gaia-restore-old")).unwrap();
+    fs::create_dir_all(to.join("snapshots/incoming")).unwrap();
+    fs::write(to.join("snapshots/incoming/99"), b"old").unwrap();
+    assert_eq!(list(&to).unwrap(), []);
+
+    let incoming = send(&from, &to);
+    let restored = incoming.restore(&app_hash, &STORES).unwrap();
+    assert_eq!(list(&to).unwrap(), []);
+    incoming.install().unwrap();
+    let state = open(&to, &STORES).unwrap();
+    assert_eq!(state.last_commit_id().unwrap(), restored.commit);
+    let code = to.join("wasm").join(hex::encode(sha256(CONTRACT)));
+    assert_eq!(fs::read(code).unwrap(), CONTRACT);
+    assert!(!to.join("restoring").exists());
+    // It can now give it to the next node.
+    assert_eq!(list(&to).unwrap(), list(&from).unwrap());
+    assert!(!to.join("snapshots/4/99").exists());
+}
+
+#[test]
+fn refuses_snapshots_of_other_nodes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (from, to) = (tmp.path().join("from"), tmp.path().join("to"));
+    let _ = node_with_snapshot(&from);
+    let incoming = send(&from, &to);
+    assert!(incoming.restore(&[0; 32], &STORES).is_err());
+    incoming.discard().unwrap();
+    assert_eq!(fs::read_dir(to.join("snapshots")).unwrap().count(), 0);
+
+    let [good] = list(&from).unwrap().try_into().unwrap();
+    let mut others = [(); 6].map(|()| good.clone());
+    others[0].format = 2;
+    others[1].chunks += 1;
+    others[2].height = 0;
+    others[3].metadata = vec![1];
+    (others[4].chunks, others[4].metadata) = (0, vec![]);
+    others[5].hash = vec![1];
+    let refusals = others.map(|other| Incoming::new(&to, other).unwrap().unwrap_err());
+    assert!(matches!(refusals[0], Refusal::Format(2)));
+    for refusal in &refusals[1..] {
+        assert!(matches!(refusal, Refusal::Invalid(_)));
+    }
 }
