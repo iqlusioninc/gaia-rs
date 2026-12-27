@@ -4,17 +4,20 @@ use cosmwasm_std::{
     BankQuery, Binary, ContractResult, QueryRequest, SystemError, SystemResult, WasmQuery,
 };
 use cosmwasm_vm::BackendError;
+use grpc_query::error::invalid_arg;
+use grpc_query::{QResult, QueryError};
 use kvstore::GasMeter;
 use kvstore::unwind::{self, Unwind};
-use sdk::Context;
+use prost::Message;
 use sdk::error::sdk as errors;
+use sdk::{Context, SdkError};
 use serde::{Deserialize, Serialize};
 
 use super::json::check_json;
 use super::request::{Query, Request, parse};
 use super::{
-    Failure, FailureKind, GAS_MULTIPLIER, JsonCoin, Result, STORE, bank, charge, distribution,
-    find_contract, get_code, go_json, grpc, instance, is_pinned, no_contract, ports,
+    Contracts, Failure, FailureKind, GAS_MULTIPLIER, JsonCoin, Result, STORE, bank, charge,
+    distribution, find_contract, get_code, go_json, grpc, instance, is_pinned, no_contract, ports,
     settle_out_of_gas, setup_cost, staking, storage_prefix, wasm_error,
 };
 use crate::go_json::{Struct, Type};
@@ -215,6 +218,63 @@ impl Router<'_> {
             Some(error) => Err(Failure::deterministic(wasm_error(9, error))),
         }
     }
+}
+
+/// `SmartQueryGasLimit`, unless the node is configured otherwise.
+const SMART_QUERY_GAS: u64 = 3_000_000;
+
+#[derive(Clone, PartialEq, prost::Message)]
+struct SmartRequest {
+    #[prost(string, tag = "1")]
+    address: String,
+    #[prost(bytes = "vec", tag = "2")]
+    query_data: Vec<u8>,
+}
+
+impl prost::Name for SmartRequest {
+    const PACKAGE: &'static str = "cosmwasm.wasm.v1";
+    const NAME: &'static str = "QuerySmartContractStateRequest";
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+struct SmartResponse {
+    #[prost(bytes = "vec", tag = "1")]
+    data: Vec<u8>,
+}
+
+/// `GrpcQuerier.SmartContractState`, if it is such a query. Only a node answers
+/// it: contracts and interchain accounts ask in other ways.
+pub(crate) fn answer_smart(
+    ctx: &mut Context<'_>,
+    contracts: &Contracts,
+    path: &str,
+    request: &[u8],
+) -> Option<QResult<Vec<u8>>> {
+    (path == "/cosmwasm.wasm.v1.Query/SmartContractState").then(|| {
+        let request: SmartRequest = grpc_query::decode_request(request)?;
+        check_json(&request.query_data).map_err(|_| invalid_arg("invalid query data"))?;
+        let contract = sdk::address::acc_from_bech32(&request.address)?;
+        ctx.gas = GasMeter::new(SMART_QUERY_GAS);
+        let router = Router::new(contracts, None, 0);
+        let asked = unwind::scope(|| router.query_smart(ctx, &contract, &request.query_data));
+        match asked {
+            (Ok(data), None) => Ok(SmartResponse { data }.encode_to_vec()),
+            (Err(failure), None) => Err(failure.error.into()),
+            (_, Some(Unwind::Panic(_))) => Err(QueryError::Sdk(SdkError::new(
+                "undefined",
+                x_ante::PANIC_CODE,
+                "panic",
+            ))),
+            (_, Some(Unwind::OutOfGas)) => {
+                let (location, used) = settle_out_of_gas(&mut ctx.gas);
+                Err(errors::out_of_gas(format!(
+                    "out of gas in location: {location}; gasWanted: {SMART_QUERY_GAS}, \
+                     gasUsed: {used}"
+                ))
+                .into())
+            }
+        }
+    })
 }
 
 /// `sdk.NewCoin`
