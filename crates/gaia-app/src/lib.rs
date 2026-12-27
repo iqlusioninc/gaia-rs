@@ -1,7 +1,7 @@
 //! The Cosmos Hub state machine (Gaia v29).
 //!
 //! Executes blocks, except those that need something that is not implemented
-//! yet: upgrades themselves and many messages are errors. Always
+//! yet, and checks transactions for the mempool. Always
 //! compare the app hash with the next header's before [`App::commit`].
 //!
 //! The cosmos-sdk modules come from celestia-rs, which ports Celestia's SDK
@@ -42,11 +42,10 @@ use std::path::Path;
 use std::sync::{Arc, Once};
 
 use celestia_core_proto::abci::{
-    Event, EventAttribute, ExecTxResult, Misbehavior, ValidatorUpdate, VoteInfo,
+    Event, EventAttribute, ExecTxResult, Misbehavior, ResponseCheckTx, ValidatorUpdate, VoteInfo,
 };
 use celestia_core_proto::tendermint::types::ConsensusParams;
 use multistore::CommitId;
-use protobuf_wkt::Timestamp;
 use sdk::error::sdk as errors;
 use sdk::store::{Kind, MultiStore};
 use sdk::{Context, ExecMode, Header, Result};
@@ -102,8 +101,10 @@ pub struct Executed {
 pub struct App {
     stores: MultiStore,
     contracts: wasm::Contracts,
-    /// Time of the block that was executed but not committed.
-    uncommitted: Option<Timestamp>,
+    /// The header of the block that was executed but not committed.
+    uncommitted: Option<Header>,
+    /// The header of the last block that was committed since the start.
+    committed: Option<Header>,
     /// What x/upgrade checked since the start.
     node: x_upgrade::NodeState,
 }
@@ -124,6 +125,7 @@ impl App {
             stores: ms,
             contracts: wasm::Contracts::new(dir.to_owned()),
             uncommitted: None,
+            committed: None,
             node: x_upgrade::NodeState::default(),
         })
     }
@@ -200,7 +202,7 @@ impl App {
         let consensus_params = consensus_params(ctx)?;
 
         self.stores.flush()?;
-        self.uncommitted = Some(block.header.time);
+        self.uncommitted = Some(block.header.clone());
         Ok(Executed {
             app_hash: self.stores.working_hash()?,
             events,
@@ -212,16 +214,68 @@ impl App {
 
     /// `Commit`: saves the executed block's state.
     pub fn commit(&mut self) -> Result<CommitId> {
-        let time = self
+        let header = self
             .uncommitted
             .take()
             .ok_or_else(|| errors::logic("no block to commit"))?;
         let root = self.stores.root_mut();
         root.set_commit_timestamp(prost_types::Timestamp {
-            seconds: time.seconds,
-            nanos: time.nanos,
+            seconds: header.time.seconds,
+            nanos: header.time.nanos,
         });
-        Ok(self.stores.commit()?)
+        let id = self.stores.commit()?;
+        self.stores.reset_check();
+        self.committed = Some(header);
+        Ok(id)
+    }
+
+    /// `CheckTx`: whether a transaction may be in the mempool, after those that
+    /// were checked since the last [`Self::commit`]. `again` is for one that was
+    /// in the mempool when a block was committed.
+    ///
+    /// Before the first commit after a start, all are refused. Go checks them
+    /// with an empty header then, for which most signatures are wrong.
+    ///
+    /// Between [`Self::execute`] and [`Self::commit`], this sees what the block
+    /// changed, except for what earlier checks changed as well. In Go, it does
+    /// not. `CometBFT` checks the mempool again after the commit.
+    pub fn check_tx(&mut self, tx: &[u8], again: bool) -> Result<ResponseCheckTx> {
+        let Some(header) = self.committed.clone() else {
+            return Ok(refused("no block was committed since the start"));
+        };
+        UNSUPPORTED.take();
+        sdk::version::set_app_version(SHARED_MODULE_RULES);
+        let mode = if again {
+            ExecMode::ReCheck
+        } else {
+            ExecMode::Check
+        };
+        let ctx = &mut Context::new(&mut self.stores, header, mode);
+        // What a check that panicked left open.
+        while ctx.multistore().depth() > 1 {
+            ctx.multistore().discard_branch();
+        }
+        ctx.consensus_params = consensus_params(ctx)?;
+        let branch = ctx.branch();
+        let response = tx::check(ctx, &self.contracts, tx);
+        if let Some(what) = UNSUPPORTED.take() {
+            ctx.discard(branch);
+            return Ok(refused(&format!("not implemented: {what}")));
+        }
+        ctx.write(branch);
+        Ok(response)
+    }
+}
+
+/// The codespace of what is refused only because this is not Gaia.
+pub const CODESPACE: &str = "gaia-rs";
+
+fn refused(log: &str) -> ResponseCheckTx {
+    ResponseCheckTx {
+        code: 1,
+        codespace: CODESPACE.into(),
+        log: log.into(),
+        ..ResponseCheckTx::default()
     }
 }
 

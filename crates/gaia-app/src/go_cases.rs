@@ -4,7 +4,7 @@
 
 use std::collections::BTreeSet;
 
-use celestia_core_proto::abci::Misbehavior;
+use celestia_core_proto::abci::{ExecTxResult, Misbehavior};
 use celestia_core_proto::tendermint::types::EvidenceParams;
 use celestia_proto::Any;
 use cosmwasm_std::Binary;
@@ -351,7 +351,8 @@ pub(crate) fn repeat(fixtures: &str, seconds: i64) {
     assert!(differences.is_empty(), "{}", differences.join("\n"));
 }
 
-/// Fails if a whole transaction has another result here than in Go.
+/// Fails if a whole transaction has another result here than in Go, in a block
+/// or when it is checked for the mempool.
 pub(crate) fn repeat_transactions(fixtures: &str) {
     crate::configure_shared_crates().unwrap();
     crate::install_staking_hooks();
@@ -399,8 +400,27 @@ pub(crate) fn repeat_transactions(fixtures: &str) {
             apply(ctx, entry).unwrap();
         }
         let before = state(ctx);
-        let block_gas = &mut BlockGas::new(max_gas);
-        let result = tx::run(ctx, &contracts, &case.value, block_gas);
+        ctx.mode = match &*case.r#type {
+            "Check" => ExecMode::Check,
+            "Recheck" => ExecMode::ReCheck,
+            _ => ExecMode::Finalize,
+        };
+        let result = if ctx.mode == ExecMode::Finalize {
+            let block_gas = &mut BlockGas::new(max_gas);
+            tx::run(ctx, &contracts, &case.value, block_gas)
+        } else {
+            let checked = tx::check(ctx, &contracts, &case.value);
+            ExecTxResult {
+                code: checked.code,
+                codespace: checked.codespace,
+                log: checked.log,
+                data: checked.data,
+                gas_wanted: checked.gas_wanted,
+                gas_used: checked.gas_used,
+                events: checked.events,
+                ..ExecTxResult::default()
+            }
+        };
         let after = state(ctx);
         set_all(ctx, &before);
         for entry in &case.changes {
@@ -439,13 +459,13 @@ pub(crate) fn repeat_transactions(fixtures: &str) {
                 show(&after, &expected),
                 show(&expected, &after)
             ));
-        } else if case.error.is_none() {
+        } else if case.error.is_none() || ctx.mode != ExecMode::Finalize {
             let events = result.events.into_iter().map(|event| {
                 let attributes = event.attributes.into_iter();
                 (event.r#type, attributes.map(|a| (a.key, a.value)).collect())
             });
             let events: Vec<EmittedEvent> = events.collect();
-            if events != case.events || Some(&*result.data) != case.data.as_deref() {
+            if events != case.events || *result.data != *case.data.as_deref().unwrap_or_default() {
                 differences.push(format!(
                     "{name}: {events:?}\n   instead of {:?}",
                     case.events
