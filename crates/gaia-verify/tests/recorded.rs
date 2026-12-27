@@ -73,6 +73,55 @@ fn app_hash() -> Vec<u8> {
 }
 
 #[test]
+fn diagnostics_reuse_the_checked_results_response() -> Result<()> {
+    use std::cell::Cell;
+
+    struct Once(Recorded, Cell<bool>);
+    impl Source for Once {
+        fn get(&self, path: &str) -> Result<Value> {
+            let mut answer = self.0.get(path)?;
+            if path == "/block_results?height=34498703" {
+                assert!(!self.1.replace(true), "fetched the same results twice");
+                // The recording omits events. They must be observable for
+                // diagnostics without contributing to the signed root.
+                answer["finalize_block_events"] = serde_json::json!([{"type":"block"}]);
+                answer["txs_results"][0]["events"] = serde_json::json!([{"type":"tx"}]);
+            }
+            Ok(answer)
+        }
+    }
+
+    let source = Once(Recorded::load(), Cell::new(false));
+    let mut follower = start(&source.0)?;
+    follower.advance(&source, NOW)?;
+    let next = follower.advance(&source, NOW)?;
+    let results = next.previous_results();
+    assert_eq!(results.len(), 2);
+    assert_eq!(
+        ctypes::results_hash(results),
+        next.block.header.last_results_hash
+    );
+    assert_eq!(results[0].gas_used, 505_052);
+    assert_eq!(results[0].events[0].r#type, "tx");
+    assert_eq!(next.previous_events()[0].r#type, "block");
+    Ok(())
+}
+
+#[test]
+fn rejects_results_labeled_with_another_height_without_advancing() -> Result<()> {
+    let source = Recorded::tampered("/block_results?height=34498703", "/height", "34498702");
+    let mut follower = start(&source)?;
+    follower.advance(&source, NOW)?;
+    let error = follower.advance(&source, NOW).unwrap_err();
+    assert!(
+        error.to_string().contains("block results height"),
+        "{error}"
+    );
+    assert_eq!(follower.trusted_header()?.height, HEIGHT + 1);
+    Ok(())
+}
+
+#[test]
 fn verifies_mainnet_blocks() {
     assert_eq!(follow_two(&Recorded::load()).unwrap(), [2, 0]);
 }

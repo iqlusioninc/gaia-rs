@@ -2,6 +2,7 @@
 
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
 pub use ctypes::Time;
+use ctypes::proto::abci::{Event, ExecTxResult};
 use ctypes::{
     BLOCK_PART_SIZE_BYTES, Block, BlockId, Header, LightBlock, SignedHeader, ValidatorSet,
 };
@@ -45,6 +46,24 @@ pub struct Verified {
     pub block: Block,
     /// The validators that signed the block's last commit, in its order.
     pub last_validators: ValidatorSet,
+    previous_results: Vec<ExecTxResult>,
+    previous_events: Vec<Event>,
+}
+
+impl Verified {
+    /// Results of the preceding block. The signed header authenticates
+    /// code, data, gas wanted and gas used. The events are diagnostic only.
+    #[must_use]
+    pub fn previous_results(&self) -> &[ExecTxResult] {
+        &self.previous_results
+    }
+
+    /// FinalizeBlock events from the same RPC response as the preceding
+    /// transaction results. No header commits to these events.
+    #[must_use]
+    pub fn previous_events(&self) -> &[Event] {
+        &self.previous_events
+    }
 }
 
 /// Follows the chain, one verified block at a time.
@@ -138,7 +157,7 @@ impl Follower {
 
         let block = check_block(source, height, signed_id)?;
 
-        let results = source::tx_results(source, height - 1)?;
+        let (results, events) = source::block_results(source, height - 1)?;
         ensure!(
             ctypes::results_hash(&results) == head.last_results_hash,
             "transaction results of block {} do not match header {height}",
@@ -160,6 +179,8 @@ impl Follower {
             app_hash: head.app_hash.clone(),
             block,
             last_validators: std::mem::replace(&mut self.validators, validators),
+            previous_results: results,
+            previous_events: events,
         };
         self.trusted = next;
         Ok(verified)

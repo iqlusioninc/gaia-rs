@@ -260,9 +260,9 @@ fn replay(trust: &Trust, state: &Path, blocks: u64) -> Result<()> {
         let took = started.elapsed();
         let height = next.height;
         next = follower.advance(&rpc, now())?;
-        let results = source::tx_results(&rpc, height)?;
+        let results = next.previous_results();
         if ctypes::results_hash(&executed.tx_results) != next.block.header.last_results_hash {
-            for (i, (ours, expected)) in zip(&executed.tx_results, &results).enumerate() {
+            for (i, (ours, expected)) in zip(&executed.tx_results, results).enumerate() {
                 let result = |r: &ExecTxResult| (r.code, r.gas_wanted, r.gas_used, r.data.clone());
                 if result(ours) != result(expected) {
                     eprintln!("transaction {i}: {:?} {}", result(ours), ours.log);
@@ -283,9 +283,8 @@ fn replay(trust: &Trust, state: &Path, blocks: u64) -> Result<()> {
             );
         }
         // No header commits to these, so a difference is not an error.
-        let expected = source::block_events(&rpc, height)?;
-        let mut same = report_events(&executed.events, &expected);
-        for (ours, expected) in zip(&executed.tx_results, &results) {
+        let mut same = report_events(&executed.events, next.previous_events());
+        for (ours, expected) in zip(&executed.tx_results, results) {
             same &= report_events(&ours.events, &expected.events);
         }
         app.commit()?;

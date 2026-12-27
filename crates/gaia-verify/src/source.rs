@@ -125,8 +125,14 @@ pub fn block(source: &dyn Source, height: i64) -> Result<(BlockId, Block)> {
 /// its events. No header commits to the events.
 pub fn tx_results(source: &dyn Source, height: i64) -> Result<Vec<ExecTxResult>> {
     let answer = source.get(&format!("/block_results?height={height}"))?;
-    let Some(list) = answer["txs_results"].as_array() else {
-        return Ok(Vec::new());
+    transactions(&answer)
+}
+
+fn transactions(answer: &Value) -> Result<Vec<ExecTxResult>> {
+    let list = match &answer["txs_results"] {
+        Value::Null => return Ok(Vec::new()),
+        Value::Array(list) => list,
+        _ => bail!("expected a list of transaction results"),
     };
     list.iter()
         .map(|r| {
@@ -140,6 +146,22 @@ pub fn tx_results(source: &dyn Source, height: i64) -> Result<Vec<ExecTxResult>>
             })
         })
         .collect()
+}
+
+/// Fetch both sets of diagnostics from the same response as the results
+/// that will be checked against the next header.
+pub(crate) fn block_results(
+    source: &dyn Source,
+    height: i64,
+) -> Result<(Vec<ExecTxResult>, Vec<Event>)> {
+    let answer = source.get(&format!("/block_results?height={height}"))?;
+    if int(&answer["height"])? != height {
+        bail!("wrong block results height, expected {height}");
+    }
+    Ok((
+        transactions(&answer)?,
+        events(&answer["finalize_block_events"]),
+    ))
 }
 
 /// The events of the block at `height` itself, not of its transactions. No
