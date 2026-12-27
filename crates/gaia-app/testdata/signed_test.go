@@ -135,6 +135,10 @@ type spec struct {
 
 type signedRecorder struct {
 	*Recorder
+	// "Tx" for blocks, or "Check" or "Recheck" for the mempool
+	mode string
+
+	alice, bob, carol, dave, edwards, r1 signer
 }
 
 func pack(t *testing.T, msgs ...sdk.Msg) []*codectypes.Any {
@@ -219,20 +223,71 @@ func set(ctx sdk.Context, app *gaia.GaiaApp, all []KV) {
 	}
 }
 
-// deliver runs a transaction as FinalizeBlock does. The state stays unless it
-// is reset.
+// deliver runs a transaction as FinalizeBlock or CheckTx does. The state stays
+// unless it is reset.
 func (r signedRecorder) deliver(name string, bz []byte, change func(sdk.Context)) {
 	previous := r.dump(r.ctx)
 	if change != nil {
 		change(r.ctx)
 	}
 	before := r.dump(r.ctx)
-	block := r.app.GetContextForFinalizeBlock(nil)
-	// Every transaction is the first of its block.
-	block.BlockGasMeter().RefundGas(block.BlockGasMeter().GasConsumed(), "")
+	block := r.state()
+	if r.mode == "Tx" {
+		// Every transaction is the first of its block.
+		block.BlockGasMeter().RefundGas(block.BlockGasMeter().GasConsumed(), "")
+	}
 	original := r.dump(block)
 	set(block, r.app, kvs(original, before))
-	c := Case{Name: name, Type: "Tx", Value: bz, Events: [][]any{}, Before: kvs(previous, before)}
+	c := Case{Name: name, Type: r.mode, Value: bz, Events: [][]any{}, Before: kvs(previous, before)}
+	if r.mode == "Tx" {
+		r.finalize(&c)
+	} else {
+		r.check(&c)
+	}
+	after := r.dump(block)
+	c.Changes = kvs(before, after)
+	// What r.ctx has not changed is read from there.
+	set(block, r.app, kvs(after, original))
+	set(r.ctx, r.app, c.Changes)
+	r.cases = append(r.cases, c)
+}
+
+// state is what the next transaction runs on.
+func (r signedRecorder) state() sdk.Context {
+	if r.mode == "Tx" {
+		return r.app.GetContextForFinalizeBlock(nil)
+	}
+	return r.app.GetContextForCheckTx(nil)
+}
+
+func (c *Case) addEvents(all []abci.Event) {
+	for _, e := range all {
+		attributes := [][]string{}
+		for _, a := range e.Attributes {
+			attributes = append(attributes, []string{a.Key, a.Value})
+		}
+		c.Events = append(c.Events, []any{e.Type, attributes})
+	}
+}
+
+func (r signedRecorder) check(c *Case) {
+	kind := abci.CheckTxType_New
+	if r.mode == "Recheck" {
+		kind = abci.CheckTxType_Recheck
+	}
+	res, err := r.app.CheckTx(&abci.RequestCheckTx{Tx: c.Value, Type: kind})
+	require.NoError(r.t, err)
+	c.Gas, c.Wanted, c.Data = uint64(res.GasUsed), uint64(res.GasWanted), res.Data
+	if res.Code != 0 {
+		text, _, _ := strings.Cut(res.Log, "\nstack:")
+		c.Error = []any{res.Codespace, res.Code, text}
+	}
+	// Go has them after some errors as well.
+	c.addEvents(res.Events)
+}
+
+func (r signedRecorder) finalize(c *Case) {
+	bz := c.Value
 	var info sdk.GasInfo
 	var result *sdk.Result
 	_, err := r.app.GetTxConfig().TxDecoder()(bz)
@@ -251,23 +306,11 @@ func (r signedRecorder) deliver(name string, bz []byte, change func(sdk.Context)
 		c.Error = []any{space, code, text}
 	} else {
 		c.Data = result.Data
-		for _, e := range result.Events {
-			attributes := [][]string{}
-			for _, a := range e.Attributes {
-				attributes = append(attributes, []string{a.Key, a.Value})
-			}
-			c.Events = append(c.Events, []any{e.Type, attributes})
-		}
+		c.addEvents(result.Events)
 	}
-	after := r.dump(block)
-	c.Changes = kvs(before, after)
-	// What r.ctx has not changed is read from there.
-	set(block, r.app, kvs(after, original))
-	set(r.ctx, r.app, c.Changes)
-	r.cases = append(r.cases, c)
 }
 
-func newSignedRecorder(t *testing.T) signedRecorder {
+func newSignedRecorder(t *testing.T, mode string) signedRecorder {
 	all := recorded
 	recorded = append(slices.Clone(recorded), "consensus", "wasm")
 	t.Cleanup(func() { recorded = all })
@@ -277,7 +320,13 @@ func newSignedRecorder(t *testing.T) signedRecorder {
 	require.NoError(t, err)
 	_, err = app.FinalizeBlock(&abci.RequestFinalizeBlock{Height: app.LastBlockHeight() + 1, Time: time.Unix(now, 0).UTC(), NextValidatorsHash: slices.Repeat([]byte{7}, 32), ProposerAddress: slices.Repeat([]byte{9}, 20)})
 	require.NoError(t, err)
-	block := app.GetContextForFinalizeBlock(nil)
+	if mode != "Tx" {
+		// The mempool has the state after a block, with that block's header.
+		_, err = app.Commit()
+		require.NoError(t, err)
+	}
+	r := signedRecorder{Recorder: &Recorder{t: t, app: app}, mode: mode}
+	block := r.state()
 	market, err := app.FeeMarketKeeper.GetParams(block)
 	require.NoError(t, err)
 	market.Enabled, market.FeeDenom, market.DistributeFees = true, "stake", true
@@ -290,20 +339,68 @@ func newSignedRecorder(t *testing.T) signedRecorder {
 	require.NoError(t, app.FeeMarketKeeper.SetState(block, state))
 	start := app.NewUncachedContext(false, cmtproto.Header{Height: block.BlockHeight(), Time: block.BlockTime(), ChainID: "gaia-app"})
 	start = start.WithHeaderInfo(header.Info{Height: block.BlockHeight(), Time: block.BlockTime(), ChainID: "gaia-app"}).WithMultiStore(block.MultiStore().CacheMultiStore())
-	return signedRecorder{newRecorder(t, app, start)}
+	r.alice, r.bob, r.carol, r.dave = keyOf("alice"), keyOf("bob"), keyOf("carol"), keyOf("dave")
+	r.edwards = signer{key: ed25519.GenPrivKeyFromSecret([]byte("edwards")), mode: direct}
+	nist, err := secp256r1.GenPrivKey()
+	require.NoError(t, err)
+	r.r1 = signer{key: nist, mode: direct}
+	for _, who := range []signer{r.alice, r.bob, r.carol, r.edwards, r.r1} {
+		r.fund(who.address(), "10000000other,10000000stake")(start)
+	}
+	r.Recorder = newRecorder(t, app, start)
+	return r
+}
+
+func keyOf(name string) signer {
+	return signer{key: secp256k1.GenPrivKeyFromSecret([]byte(name)), mode: direct}
+}
+
+func coinsOf(t *testing.T, text string) sdk.Coins {
+	out := sdk.Coins{}
+	for _, part := range strings.Split(text, ",") {
+		if text == "" {
+			break
+		}
+		n := strings.IndexFunc(part, func(r rune) bool { return r >= 'a' })
+		amount, ok := math.NewIntFromString(part[:n])
+		require.True(t, ok)
+		out = append(out, sdk.Coin{Denom: part[n:], Amount: amount})
+	}
+	return out
+}
+
+func (r signedRecorder) fund(who sdk.AccAddress, amount string) func(sdk.Context) {
+	return func(ctx sdk.Context) {
+		coins := coinsOf(r.t, amount)
+		require.NoError(r.t, r.app.BankKeeper.MintCoins(ctx, "mint", coins))
+		require.NoError(r.t, r.app.BankKeeper.SendCoinsFromModuleToAccount(ctx, "mint", who, coins))
+	}
+}
+
+// once runs a transaction after a change, on its own.
+func (r signedRecorder) once(name string, s spec, change func(sdk.Context)) {
+	if change != nil {
+		change(r.ctx)
+	}
+	bz := r.encode(s)
+	// The change belongs to the case.
+	r.ctx, _ = r.start.CacheContext()
+	r.deliver(name, bz, change)
+	r.reset()
 }
 
 func TestSigned(t *testing.T) {
-	r := newSignedRecorder(t)
-	app := r.app
-	key := func(name string) signer {
-		return signer{key: secp256k1.GenPrivKeyFromSecret([]byte(name)), mode: direct}
-	}
-	alice, bob, carol, dave := key("alice"), key("bob"), key("carol"), key("dave")
-	edwards := signer{key: ed25519.GenPrivKeyFromSecret([]byte("edwards")), mode: direct}
-	nist, err := secp256r1.GenPrivKey()
-	require.NoError(t, err)
-	r1 := signer{key: nist, mode: direct}
+	r := newSignedRecorder(t, "Tx")
+	r.signed(300)
+	r.save()
+}
+
+// signed runs all kinds of transactions, with this many settings of the fee
+// market.
+func (r signedRecorder) signed(markets int) {
+	t, app := r.t, r.app
+	alice, bob, carol, dave, edwards, r1 := r.alice, r.bob, r.carol, r.dave, r.edwards, r.r1
+	key, fund, run := keyOf, r.fund, r.once
 	in := func(s signer, mode signing.SignMode) signer {
 		s.mode = mode
 		return s
@@ -311,29 +408,7 @@ func TestSigned(t *testing.T) {
 	group := func(threshold int, signs []int, parts ...signer) signer {
 		return signer{parts: parts, signs: signs, threshold: threshold}
 	}
-	coins := func(text string) sdk.Coins {
-		out := sdk.Coins{}
-		for _, part := range strings.Split(text, ",") {
-			if text == "" {
-				break
-			}
-			n := strings.IndexFunc(part, func(r rune) bool { return r >= 'a' })
-			amount, ok := math.NewIntFromString(part[:n])
-			require.True(t, ok)
-			out = append(out, sdk.Coin{Denom: part[n:], Amount: amount})
-		}
-		return out
-	}
-	fund := func(who sdk.AccAddress, amount string) func(sdk.Context) {
-		return func(ctx sdk.Context) {
-			require.NoError(t, app.BankKeeper.MintCoins(ctx, "mint", coins(amount)))
-			require.NoError(t, app.BankKeeper.SendCoinsFromModuleToAccount(ctx, "mint", who, coins(amount)))
-		}
-	}
-	for _, who := range []signer{alice, bob, carol, edwards, r1} {
-		fund(who.address(), "10000000other,10000000stake")(r.start)
-	}
-	r.Recorder = newRecorder(t, app, r.start)
+	coins := func(text string) sdk.Coins { return coinsOf(t, text) }
 	send := func(from signer, amount string) sdk.Msg {
 		return &bank.MsgSend{FromAddress: from.address().String(), ToAddress: dave.address().String(), Amount: coins(amount)}
 	}
@@ -343,16 +418,6 @@ func TestSigned(t *testing.T) {
 			s.body.Messages = append(s.body.Messages, pack(t, send(signer, "5stake"))...)
 		}
 		return s
-	}
-	run := func(name string, s spec, change func(sdk.Context)) {
-		if change != nil {
-			change(r.ctx)
-		}
-		bz := r.encode(s)
-		// The change belongs to the case.
-		r.ctx, _ = r.start.CacheContext()
-		r.deliver(name, bz, change)
-		r.reset()
 	}
 	modes := []signing.SignMode{direct, aminoJSON, directAux, textual}
 	describe := func(display string, exponent uint32) func(sdk.Context) {
@@ -519,7 +584,7 @@ func TestSigned(t *testing.T) {
 	if n, err := strconv.ParseInt(os.Getenv("SEED"), 10, 64); err == nil {
 		seed = n
 	}
-	rng, markets := rand.New(rand.NewSource(seed)), 300
+	rng := rand.New(rand.NewSource(seed))
 	if n, err := strconv.Atoi(os.Getenv("MARKETS")); err == nil {
 		markets = n
 	}
@@ -753,5 +818,4 @@ func TestSigned(t *testing.T) {
 	unknown.body.Messages[0].TypeUrl = "/a.B"
 	r.deliver("message of a type that is not there", r.encode(unknown), nil)
 	r.reset()
-	r.save()
 }

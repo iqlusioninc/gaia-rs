@@ -1,6 +1,6 @@
 //! Transactions: baseapp's `runTx`, and Gaia's ante handler.
 
-use celestia_core_proto::abci::{Event, EventAttribute, ExecTxResult};
+use celestia_core_proto::abci::{Event, EventAttribute, ExecTxResult, ResponseCheckTx};
 use celestia_proto::Any;
 use celestia_proto::cosmos::base::abci::v1beta1::TxMsgData;
 use kvstore::GasMeter;
@@ -10,12 +10,12 @@ use protobuf_wkt::Timestamp;
 use sdk::error::sdk as errors;
 use sdk::router::MsgRouter;
 use sdk::tx::Tx;
-use sdk::{Context, Result, SdkError, time};
+use sdk::{Context, ExecMode, Result, SdkError, time};
 use x_ante::{Fail, StoreDeps, basic, setup, sigverify, txview};
 
 use crate::router::Router;
 use crate::wasm::{self, Contracts};
-use crate::{feemarket, gov, unsupported};
+use crate::{feemarket, gov, ibc, unsupported};
 
 /// The gas that a block's transactions may use.
 #[derive(Debug)]
@@ -94,6 +94,46 @@ pub(crate) fn run(
             vec![],
         );
     }
+    run_decoded(ctx, contracts, tx, decoded, block_gas)
+}
+
+/// `CheckTx`, on the state for it. `ctx.mode` says if it is the first time.
+pub(crate) fn check(ctx: &mut Context<'_>, contracts: &Contracts, tx: &[u8]) -> ResponseCheckTx {
+    let result = match txdecode::default_tx_decode(tx) {
+        Ok(decoded) => run_decoded(ctx, contracts, tx, decoded, &mut BlockGas::new(0)),
+        Err(error) if error.is_panic() => {
+            let error = SdkError::new("undefined", x_ante::PANIC_CODE, error.log);
+            failure(&error, 0, 0, vec![])
+        }
+        // The decoder's error already is of this kind.
+        Err(error) => failure(&errors::tx_decode(&error.log), 0, 0, vec![]),
+    };
+    let mut events = result.events;
+    if result.code != 0 {
+        // Go only marks them in blocks.
+        for attribute in events.iter_mut().flat_map(|event| &mut event.attributes) {
+            attribute.index = false;
+        }
+    }
+    ResponseCheckTx {
+        code: result.code,
+        data: result.data,
+        log: result.log,
+        gas_wanted: result.gas_wanted,
+        gas_used: result.gas_used,
+        events,
+        codespace: result.codespace,
+        ..ResponseCheckTx::default()
+    }
+}
+
+fn run_decoded(
+    ctx: &mut Context<'_>,
+    contracts: &Contracts,
+    tx: &[u8],
+    decoded: Tx,
+    block_gas: &mut BlockGas,
+) -> ExecTxResult {
     ctx.gas = GasMeter::infinite();
     ctx.tx_bytes = tx.to_vec();
     ctx.events.take();
@@ -116,7 +156,11 @@ pub(crate) fn run(
             data,
             gas_wanted: wanted.cast_signed(),
             gas_used: used.cast_signed(),
-            events: [ante_events, events].concat(),
+            events: if ctx.mode == ExecMode::Finalize {
+                [ante_events, events].concat()
+            } else {
+                events
+            },
             ..ExecTxResult::default()
         },
         Err(error) => failure(&error, wanted, used, ante_events),
@@ -146,7 +190,7 @@ fn run_phases(
     ante_events: &mut Vec<Event>,
 ) -> Result<(Vec<u8>, Vec<Event>)> {
     let prepared = prepare(ctx, contracts, tx).and_then(|tx| {
-        let (limit, index) = run_ante(ctx, &tx, ante_events)?;
+        let (limit, index) = run_ante(ctx, contracts, &tx, ante_events)?;
         *wanted = limit;
         Ok((tx, index))
     });
@@ -161,8 +205,14 @@ fn run_phases(
 
     let depth = ctx.multistore().depth();
     let branch = ctx.branch();
-    let router = Router::new(contracts, Some(index), block_gas.consumed);
-    let (messages, returned) = catch(ctx, |ctx| run_messages(ctx, router, tx.gogo_msgs()));
+    let in_block = ctx.mode == ExecMode::Finalize;
+    let (messages, returned) = if in_block {
+        let router = Router::new(contracts, Some(index), block_gas.consumed);
+        catch(ctx, |ctx| run_messages(ctx, router, tx.gogo_msgs()))
+    } else {
+        // Whether the messages succeed is not checked.
+        (Ok((vec![], vec![])), true)
+    };
     ctx.events.take();
     let result = if returned {
         // The post handler also runs after a message that failed.
@@ -188,15 +238,20 @@ fn run_phases(
             "out of gas in location: block gas meter",
         ))
     };
-    if result.is_ok() {
+    if result.is_ok() && in_block {
         ctx.write(branch);
     } else {
-        // Also what a handler that did not return left open.
-        while ctx.multistore().depth() > depth {
-            ctx.multistore().discard_branch();
-        }
+        discard_to(ctx, depth);
     }
     result
+}
+
+/// Discards all branches above `depth`: also what a handler that did not
+/// return left open.
+fn discard_to(ctx: &mut Context<'_>, depth: usize) {
+    while ctx.multistore().depth() > depth {
+        ctx.multistore().discard_branch();
+    }
 }
 
 /// `ErrOutOfGas` in the codespace `sdk`.
@@ -225,7 +280,8 @@ impl NewFields {
             Some(timeout)
                 if *timeout != time::go_zero()
                     && timeout.seconds != 0
-                    && time::before(timeout, &now) =>
+                    && (time::before(timeout, &now)
+                        || (ctx.mode != ExecMode::Finalize && *timeout == now)) =>
             {
                 let log = format!(
                     "block time: {}, timeout timestamp: {}: tx timeout",
@@ -283,14 +339,16 @@ fn prepare(
 /// transaction's index. After an error, `ctx.gas` is the meter that Go reports.
 fn run_ante(
     ctx: &mut Context<'_>,
+    contracts: &Contracts,
     tx: &Tx,
     events: &mut Vec<Event>,
 ) -> core::result::Result<(u64, u32), (SdkError, u64)> {
     let outer_gas = ctx.gas.clone();
+    let depth = ctx.multistore().depth();
     let branch = ctx.branch();
     let mut failed = None;
     let (result, returned) = catch(ctx, |ctx| {
-        ante(ctx, tx).map_err(|fail| match fail {
+        ante(ctx, contracts, tx).map_err(|fail| match fail {
             Fail::Panic(log) => sdk::error::go_panic(log),
             Fail::Err(error) => error,
             Fail::ZeroCtx(error) => {
@@ -306,7 +364,8 @@ fn run_ante(
             Ok((ctx.gas.limit().unwrap_or(u64::MAX), index))
         }
         Err(error) => {
-            ctx.discard(branch);
+            discard_to(ctx, depth);
+            ctx.events.take();
             // A decorator that returns no context loses the meter. A panic
             // does as well, but SetUpContext recovers from running out of gas.
             let lost = failed.is_some() || (!returned && error.code != OUT_OF_GAS);
@@ -323,15 +382,16 @@ fn run_ante(
     }
 }
 
-/// `NewAnteHandler`, in order. Decorators that only act on simulations or in
-/// the mempool are not here. Returns the transaction's index.
-fn ante(ctx: &mut Context<'_>, tx: &Tx) -> x_ante::R<u32> {
+/// `NewAnteHandler`, in order. A decorator that only acts on simulations is not
+/// here. Returns the transaction's index.
+fn ante(ctx: &mut Context<'_>, contracts: &Contracts, tx: &Tx) -> x_ante::R<u32> {
     let deps = &StoreDeps::new(None);
     setup::set_up_context(ctx, tx, false)?;
     let index = count_tx(ctx)?;
     basic::extension_options(tx)?;
     basic::validate_basic(ctx, tx)?;
     basic::timeout_height(ctx, tx)?;
+    check_next_height(ctx, tx)?;
     let new_fields = NewFields::of(tx)?;
     new_fields.check_timeout(ctx)?;
     basic::validate_memo(ctx, tx)?;
@@ -349,8 +409,23 @@ fn ante(ctx: &mut Context<'_>, tx: &Tx) -> x_ante::R<u32> {
     new_fields.check_order()?;
     sigverify::sig_verification(ctx, tx, false, deps)?;
     sigverify::increment_sequence(ctx, tx)?;
+    let router = Router::new(contracts, Some(index), 0);
+    ibc::check_redundant(ctx, &router, tx.gogo_msgs())?;
     feemarket::escrow_fee(ctx, tx)?;
     Ok(index)
+}
+
+/// The part of `TxTimeoutHeightDecorator` for the mempool: the next block is too
+/// late for a transaction that times out at the last one.
+fn check_next_height(ctx: &Context<'_>, tx: &Tx) -> Result<()> {
+    let timeout = tx.body.timeout_height;
+    if ctx.mode != ExecMode::Finalize && timeout > 0 && ctx.height().unsigned_abs() == timeout {
+        return Err(errors::tx_timeout_height(format!(
+            "block height: {}, timeout height: {timeout}",
+            ctx.height()
+        )));
+    }
+    Ok(())
 }
 
 /// wasmd's `CountTXDecorator`: numbers the transactions of a block.

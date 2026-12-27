@@ -6,20 +6,16 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use abci_server::Application;
-use anyhow::{Context as _, Result, ensure};
+use anyhow::{Context as _, Result, anyhow, ensure};
 use celestia_core_proto::abci::{
-    RequestFinalizeBlock, ResponseApplySnapshotChunk, ResponseCheckTx, ResponseCommit,
-    ResponseEcho, ResponseException, ResponseFinalizeBlock, ResponseInfo, ResponseListSnapshots,
+    CheckTxType, RequestFinalizeBlock, ResponseApplySnapshotChunk, ResponseCommit, ResponseEcho,
+    ResponseException, ResponseFinalizeBlock, ResponseInfo, ResponseListSnapshots,
     ResponseLoadSnapshotChunk, ResponseOfferSnapshot, ResponseProcessProposal, ResponseQuery,
     request::Value as Request, response::Value as Response, response_apply_snapshot_chunk,
     response_offer_snapshot, response_process_proposal,
 };
-use gaia_app::App;
+use gaia_app::{App, CODESPACE};
 use gaia_verify::state::STORES_V29;
-
-/// The codespace of requests that are refused because they need something that
-/// is not implemented.
-const CODESPACE: &str = "gaia-rs";
 
 /// Of the threads that execute blocks: as much as the main thread, which
 /// `replay` uses, has on Linux.
@@ -106,12 +102,12 @@ impl Node {
             Request::ProcessProposal(_) => Response::ProcessProposal(ResponseProcessProposal {
                 status: response_process_proposal::ProposalStatus::Accept.into(),
             }),
-            Request::CheckTx(_) => Response::CheckTx(ResponseCheckTx {
-                code: 1,
-                codespace: CODESPACE.into(),
-                log: "transactions are not accepted".into(),
-                ..ResponseCheckTx::default()
-            }),
+            Request::CheckTx(check) => {
+                let kind = CheckTxType::try_from(check.r#type)
+                    .map_err(|_| anyhow!("unknown RequestCheckTx type: {}", check.r#type))?;
+                let again = kind == CheckTxType::Recheck;
+                Response::CheckTx(state.app(&self.dir)?.check_tx(&check.tx, again)?)
+            }
             Request::Query(_) => Response::Query(ResponseQuery {
                 code: 1,
                 codespace: CODESPACE.into(),

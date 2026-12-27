@@ -23,8 +23,8 @@ join the P2P network by itself, or validate. Do not use it to secure funds.
   only if the next header has its app hash and transaction results. It stops at
   the first block that needs something not implemented.
 - **`serve`** executes the blocks of a CometBFT v0.38 node, which gets them from
-  the P2P network, after a restored state. The node cannot validate, take
-  transactions or answer queries of the state.
+  the P2P network, after a restored state. It checks the transactions that
+  the node takes. The node cannot validate or answer queries of the state.
 - **`gaia_verify::state::get`** reads one key with a proof that it is present
   or absent.
 
