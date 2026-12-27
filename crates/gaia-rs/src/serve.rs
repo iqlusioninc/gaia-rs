@@ -92,8 +92,12 @@ impl Node {
             }
             Request::Commit(_) => {
                 ensure!(state.executed.is_some(), "no block to commit");
-                state.app(&self.dir)?.commit()?;
                 state.executed = None;
+                // It is only put back if nothing fails. Otherwise the state is
+                // opened again, and CometBFT has the block executed again.
+                let mut app = state.app.take().context("no state")?;
+                app.commit()?;
+                state.app = Some(app);
                 // Keeps all blocks, as Go does by default (`min-retain-blocks`).
                 Response::Commit(ResponseCommit { retain_height: 0 })
             }
@@ -293,5 +297,21 @@ mod tests {
         assert_eq!(info.last_block_height, 0);
         // Opened again.
         assert!(error(node.handle(block(1))).contains("no consensus params"));
+    }
+
+    /// Otherwise the block could neither be committed nor executed again.
+    #[test]
+    fn drops_the_state_if_a_commit_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let node = Node::open(dir.path(), "test").unwrap();
+        // The app has not executed it, so that its commit fails.
+        let executed = (
+            RequestFinalizeBlock::default(),
+            ResponseFinalizeBlock::default(),
+        );
+        node.state.lock().unwrap().executed = Some(executed);
+        error(node.handle(Request::Commit(RequestCommit {})));
+        let state = node.state.lock().unwrap();
+        assert!(state.app.is_none() && state.executed.is_none());
     }
 }
