@@ -1,6 +1,7 @@
 //! Grants for contracts and `MsgExec` of contract messages, which the shared
 //! x/authz does not know.
 
+use gojson::Kind;
 use std::collections::BTreeSet;
 
 use celestia_proto::Any;
@@ -608,14 +609,23 @@ fn passes_filter(ctx: &mut Context<'_>, filter: Option<&Any>, message: &[u8]) ->
     if filter.type_url == AcceptedMessageKeysFilter::type_url() {
         super::charge(ctx, message.len() as u64, "contract authorization")?;
         let keys = decode::<AcceptedMessageKeysFilter>(filter)?.keys;
-        return match serde_json::from_slice::<serde_json::Value>(message) {
-            Ok(serde_json::Value::Object(object)) => {
-                Ok(object.len() == 1 && object.keys().all(|key| keys.contains(key)))
+        return Ok(gojson::on_large_stack(message.len(), || {
+            let Ok(message) = gojson::parse(message) else {
+                return false;
+            };
+            // Go cannot decode larger numbers.
+            let is_finite = |value: &gojson::Value| match &value.kind {
+                Kind::Number(number) => number.parse().is_ok_and(f64::is_finite),
+                _ => true,
+            };
+            match &message.kind {
+                Kind::Object(members) => {
+                    matches!(&members[..], [(key, _)] if keys.contains(key))
+                        && message.all(is_finite)
+                }
+                _ => false,
             }
-            Ok(_) => Ok(false),
-            // Go's parser differs, for example on large numbers.
-            Err(_) => Err(unsupported("a contract message with unusual JSON")),
-        };
+        }));
     }
     if filter.type_url == AcceptedMessagesFilter::type_url() {
         let accepted = decode::<AcceptedMessagesFilter>(filter)?.messages;

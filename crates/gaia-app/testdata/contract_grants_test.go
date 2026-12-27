@@ -11,6 +11,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -174,6 +175,36 @@ func TestGrants(t *testing.T) {
 		}
 	}
 	exec("store among others", bot, send(bot, 1), stores["the code"], call(bot, 1))
+
+	// Which messages a filter by keys allows
+	add("store another", &wasm.MsgStoreCode{Sender: user.String(), WASMByteCode: second})
+	var id uint64
+	app.WasmKeeper.IterateCodeInfos(r.ctx, func(last uint64, _ wasm.CodeInfo) bool {
+		id = max(id, last)
+		return false
+	})
+	add("instantiate another", &wasm.MsgInstantiateContract{Sender: user.String(), CodeID: id, Label: "b", Msg: []byte("{}")})
+	app.WasmKeeper.IterateContractInfo(r.ctx, func(address sdk.AccAddress, info wasm.ContractInfo) bool {
+		if info.CodeID == id {
+			contract = address.String()
+		}
+		return false
+	})
+	filter := must(codectypes.NewAnyWithValue(wasm.NewAcceptedMessageKeysFilter("run", "é", "a\ufffd")))
+	grant("two keys", wasm.NewContractExecutionAuthorization(wasm.ContractGrant{Contract: contract, Limit: must(codectypes.NewAnyWithValue(wasm.NewMaxCallsLimit(1000))), Filter: filter}))
+	deep := func(n int) string {
+		return `{"run":` + strings.Repeat("[", n) + strings.Repeat("]", n) + "}"
+	}
+	for i, text := range []string{
+		`{"run":{}}`, ` { "run" : null } `, `{"\u0072un":1}`, `{"é":1}`, `{"\u00e9":1}`, `{"stop":1}`, `{"Run":1}`, `{"run":1,"stop":1}`, `{"run":1,"run":2}`,
+		`{}`, `[]`, `["run"]`, `"run"`, `null`, `1`, `true`, `{"run":}`, `{"run":1}x`,
+		`{"run":1e308}`, `{"run":1e309}`, `{"run":-1e309}`, `{"run":1e-999}`, `{"run":[{"a":1e999}]}`, `{"run":1.7976931348623157e308}`, `{"run":1.7976931348623159e308}`, `{"run":` + strings.Repeat("9", 400) + `}`,
+		`{"run":0e999999999999}`, `{"run":-0}`, `{"run":01}`, `{"run":123456789012345678901234567890}`, `{"stop":1e999}`, `1e999`,
+		`{"run":"\ud800"}`, `{"a\ud800":1}`, `{"run":"\ud83d\ude00"}`, "{\"run\":\"\xff\"}", "{\"a\xff\":1}", "{\"a\ufffd\":1}",
+		deep(100), deep(130), deep(600), deep(9998), deep(9999), deep(10000),
+	} {
+		exec(fmt.Sprintf("key %d: %.40s", i, text), bot, &wasm.MsgExecuteContract{Sender: user.String(), Contract: contract, Msg: []byte(text)})
+	}
 	r.save()
 }
 
