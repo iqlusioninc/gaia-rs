@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use anyhow::{Context as _, Result, anyhow, bail};
+use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use ctypes::proto::abci::{Event, EventAttribute, ExecTxResult};
@@ -67,8 +67,8 @@ pub fn latest_height(source: &dyn Source) -> Result<i64> {
     int(&source.get("/status")?["sync_info"]["latest_block_height"])
 }
 
-/// The signed header and validator set at `height`. Checks only that the
-/// server answered for that height.
+/// Read a signed header and all validator pages at the requested height.
+/// The caller verifies the signatures and the validator set commitment.
 pub fn light_block(source: &dyn Source, height: i64) -> Result<LightBlock> {
     let signed = &source.get(&format!("/commit?height={height}"))?["signed_header"];
     let header = header_from_json(&signed["header"]).map_err(|e| anyhow!("header: {e:?}"))?;
@@ -77,22 +77,7 @@ pub fn light_block(source: &dyn Source, height: i64) -> Result<LightBlock> {
     }
     let commit = commit_from_json(&signed["commit"]).map_err(|e| anyhow!("commit: {e:?}"))?;
 
-    let mut validators = Vec::new();
-    for page in 1..=VALIDATOR_PAGES_MAX {
-        let answer = source.get(&format!(
-            "/validators?height={height}&page={page}&per_page={VALIDATORS_PER_PAGE}"
-        ))?;
-        let list = answer["validators"].as_array().context("validators")?;
-        for v in list {
-            validators.push(validator_from_json(v).map_err(|e| anyhow!("validator: {e:?}"))?);
-        }
-        let total = usize::try_from(int(&answer["total"])?)?;
-        if list.is_empty() || validators.len() >= total {
-            break;
-        }
-    }
-    let validator_set = ValidatorSet::from_existing_validators(validators)
-        .map_err(|e| anyhow!("validator set: {e}"))?;
+    let validator_set = validators_at(source, height)?;
     Ok(LightBlock {
         signed_header: Some(SignedHeader {
             header: Some(header),
@@ -100,6 +85,49 @@ pub fn light_block(source: &dyn Source, height: i64) -> Result<LightBlock> {
         }),
         validator_set: Some(validator_set),
     })
+}
+
+// Require the requested height and a stable, complete set of pages before
+// building the set. The follower still verifies its hash and the commit.
+fn validators_at(source: &dyn Source, height: i64) -> Result<ValidatorSet> {
+    let mut validators = Vec::new();
+    let mut expected = None;
+    for page in 1..=VALIDATOR_PAGES_MAX {
+        let answer = source.get(&format!(
+            "/validators?height={height}&page={page}&per_page={VALIDATORS_PER_PAGE}"
+        ))?;
+        ensure!(
+            int(&answer["block_height"])? == height,
+            "wrong validator height on page {page}"
+        );
+        let total = usize::try_from(int(&answer["total"])?)?;
+        ensure!(
+            (1..=VALIDATORS_PER_PAGE * VALIDATOR_PAGES_MAX).contains(&total),
+            "invalid validator total {total}"
+        );
+        ensure!(
+            *expected.get_or_insert(total) == total,
+            "validator total changed on page {page}"
+        );
+        let list = answer["validators"].as_array().context("validators")?;
+        let count = usize::try_from(int(&answer["count"])?)?;
+        // Each previous page was full, or the loop already returned.
+        let remaining = total
+            .checked_sub(validators.len())
+            .context("too many validators")?;
+        ensure!(
+            count == list.len() && count == remaining.min(VALIDATORS_PER_PAGE),
+            "wrong validator count on page {page}"
+        );
+        for v in list {
+            validators.push(validator_from_json(v).map_err(|e| anyhow!("validator: {e:?}"))?);
+        }
+        if validators.len() == total {
+            return ValidatorSet::from_existing_validators(validators)
+                .map_err(|e| anyhow!("validator set: {e}"));
+        }
+    }
+    bail!("incomplete validator set")
 }
 
 /// The block at `height` and the ID the server reports for it.
@@ -194,6 +222,10 @@ fn events(list: &Value) -> Vec<Event> {
 /// The consensus params in force at `height`.
 pub fn consensus_params(source: &dyn Source, height: i64) -> Result<ConsensusParams> {
     let answer = source.get(&format!("/consensus_params?height={height}"))?;
+    ensure!(
+        int(&answer["block_height"])? == height,
+        "wrong consensus params height"
+    );
     consensus_params_from_json(&answer["consensus_params"])
         .map_err(|e| anyhow!("consensus params: {e:?}"))
 }

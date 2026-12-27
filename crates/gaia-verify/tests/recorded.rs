@@ -356,3 +356,51 @@ fn ordered_reads_reuse_one_verified_absence_proof() -> Result<()> {
     assert!(state::absence_proof(&swapped, "bank", key, HEIGHT, &hash).is_err());
     Ok(())
 }
+
+/// Pagination metadata is checked even when the returned validators and
+/// signatures would otherwise verify. Failed responses leave trust in place.
+#[test]
+fn pins_validator_pages_and_params_to_the_requested_height() -> Result<()> {
+    let first = "/validators?height=34498703&page=1&per_page=100";
+    let second = "/validators?height=34498703&page=2&per_page=100";
+    let good = Recorded::load();
+    let mut follower = start(&good)?;
+    for (path, field, number, reason) in [
+        (first, "/block_height", "34498702", "wrong validator height"),
+        (
+            second,
+            "/block_height",
+            "34498704",
+            "wrong validator height",
+        ),
+        (first, "/count", "99", "wrong validator count"),
+        (second, "/count", "81", "wrong validator count"),
+        (first, "/total", "0", "invalid validator total"),
+        (first, "/total", "10001", "invalid validator total"),
+        (second, "/total", "179", "validator total changed"),
+        (
+            "/consensus_params?height=34498703",
+            "/block_height",
+            "34498702",
+            "wrong consensus params height",
+        ),
+    ] {
+        let bad = Recorded::tampered(path, field, number);
+        let e = follower.advance(&bad, NOW).unwrap_err();
+        assert!(e.to_string().contains(reason), "{e}");
+        assert_eq!(follower.trusted_header()?.height, HEIGHT);
+    }
+    // A short nonfinal page and an extra record both disagree with the
+    // requested page boundaries, even when count matches the array.
+    for n in [99, 101] {
+        let mut bad = Recorded::load();
+        let page = bad.0.get_mut(first).context("missing fixture")?;
+        page["count"] = Value::from(n);
+        page["validators"] = Value::Array(vec![Value::Null; n]);
+        let e = follower.advance(&bad, NOW).unwrap_err();
+        assert!(e.to_string().contains("wrong validator count"), "{e}");
+        assert_eq!(follower.trusted_header()?.height, HEIGHT);
+    }
+    assert_eq!(follower.advance(&good, NOW)?.height, HEIGHT + 1);
+    Ok(())
+}
