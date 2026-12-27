@@ -4,7 +4,7 @@
 //! the Merkle root of the root hashes of every IAVL store.
 
 use anyhow::{Context as _, Result, anyhow, ensure};
-use ics23_proofs::{CommitmentOp, ProofOp};
+use ics23_proofs::{CommitmentOp, CommitmentProofKind, ProofOp};
 use multistore::{CommitId, StoreInfo};
 
 use crate::source::{Source, bytes, int};
@@ -110,6 +110,39 @@ pub fn get(
     height: i64,
     app_hash: &[u8],
 ) -> Result<Option<Vec<u8>>> {
+    let answer = verified_query(source, store, key, height, app_hash)?;
+    Ok((!answer.value.is_empty()).then_some(answer.value))
+}
+
+/// Return the IAVL operation that proves this exact key absent at this root.
+/// Ordered readers can use its adjacent leaves without capturing the RPC
+/// response themselves or requesting a second, unchecked proof.
+pub fn absence_proof(
+    source: &dyn Source,
+    store: &str,
+    key: &[u8],
+    height: i64,
+    app_hash: &[u8],
+) -> Result<CommitmentOp> {
+    ensure!(!key.is_empty(), "expected a nonempty key");
+    let answer = verified_query(source, store, key, height, app_hash)?;
+    let proof = answer.key_op.proof();
+    ensure!(answer.value.is_empty(), "expected an absent key");
+    ensure!(
+        proof.kind() == CommitmentProofKind::NonExistence,
+        "expected an IAVL gap"
+    );
+    ensure!(proof.key() == key, "wrong IAVL gap key");
+    Ok(answer.key_op)
+}
+
+fn verified_query(
+    source: &dyn Source,
+    store: &str,
+    key: &[u8],
+    height: i64,
+    app_hash: &[u8],
+) -> Result<Answer> {
     let answer = query(source, store, key, height)?;
     let absent = answer.value.is_empty();
     let store_root = if absent {
@@ -119,7 +152,7 @@ pub fn get(
     };
     let root = run(&answer.store_op, &[&store_root])?;
     ensure!(root == app_hash, "store {store} is not under the app hash");
-    Ok((!absent).then_some(answer.value))
+    Ok(answer)
 }
 
 /// The root of each of `stores` after block `height`, each proven against

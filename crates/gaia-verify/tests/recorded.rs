@@ -323,3 +323,36 @@ fn applications_choose_the_chain_id_and_trust_ceiling() -> Result<()> {
     Follower::for_network(same_chain, &source, HEIGHT, &hash, short)?;
     Ok(())
 }
+
+#[test]
+fn ordered_reads_reuse_one_verified_absence_proof() -> Result<()> {
+    use base64::Engine as _;
+    use std::cell::Cell;
+
+    struct Once(Recorded, Cell<bool>);
+    impl Source for Once {
+        fn get(&self, path: &str) -> Result<Value> {
+            assert!(!self.1.replace(true), "second request for one point");
+            self.0.get(path)
+        }
+    }
+
+    let hash = app_hash();
+    let key = &[0xff, 0xee];
+    let once = Once(Recorded::load(), Cell::new(false));
+    let op = state::absence_proof(&once, "bank", key, HEIGHT, &hash)?;
+    assert_eq!(op.proof().key(), key);
+    let path =
+        format!("/abci_query?path=%22/store/bank/key%22&data=0xffee&height={HEIGHT}&prove=true");
+    let rpc = &once.0;
+    let raw = &rpc.0[&path]["response"]["proofOps"]["ops"][0]["data"];
+    assert_eq!(
+        op.proof().as_proto_bytes(),
+        base64::engine::general_purpose::STANDARD.decode(raw.as_str().unwrap())?
+    );
+    assert!(state::absence_proof(rpc, "bank", b"\x00uatom", HEIGHT, &hash).is_err());
+    assert!(state::absence_proof(rpc, "bank", key, HEIGHT, &[0; 32]).is_err());
+    let swapped = Recorded::tampered(&path, "/response/key", "AA==");
+    assert!(state::absence_proof(&swapped, "bank", key, HEIGHT, &hash).is_err());
+    Ok(())
+}
