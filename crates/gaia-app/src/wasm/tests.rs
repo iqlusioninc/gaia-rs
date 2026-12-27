@@ -214,6 +214,26 @@ fn stops_when_out_of_gas() {
 }
 
 #[test]
+fn survives_a_panic_of_the_vm() {
+    with_contract(OK, |ctx, router| {
+        let code = get_code(ctx, 5).unwrap();
+        ctx.gas = GasMeter::new(1_000_000);
+        let mut run = |crashes: bool| {
+            let entry = |_: &mut ContractInstance| {
+                assert!(!crashes, "a bug of the VM");
+                Ok(vec![])
+            };
+            let before = ctx.gas.consumed();
+            let result = router.run(ctx, &CONTRACT, &code, entry, |_| Ok(()));
+            (result.unwrap(), ctx.gas.consumed() - before)
+        };
+        assert_eq!(run(true), (Err("Caught panic".into()), 0));
+        // Later calls work.
+        assert_eq!(run(false), (Ok(()), 0));
+    });
+}
+
+#[test]
 fn does_not_exceed_the_limit_when_the_vm_reaches_it() {
     let mut meter = GasMeter::new(100);
     meter.consume(100, "contract").unwrap();

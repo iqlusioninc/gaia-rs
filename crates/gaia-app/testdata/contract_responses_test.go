@@ -88,6 +88,16 @@ func responder(entries []string, own ...string) []byte {
 // scanner assembles a contract that opens this many iterators when it is
 // executed.
 func scanner(iterators int) []byte {
+	return runner(1, nil, func(self byte) []byte {
+		return join([]byte{0x03, 0x40}, i32(0), i32(0), i32(1), []byte{0x10, 0, 0x1a},
+			[]byte{0x20, 3}, i32(1), []byte{0x6a, 0x22, 3}, i32(iterators), []byte{0x49, 0x0d, 0, 0x0b})
+	})
+}
+
+// runner assembles a contract that runs some code when it is executed. It has
+// locals, of which the first is 3, and can call env.db_scan, which is 0, and
+// itself. The module can have a function that starts it.
+func runner(locals int, start []byte, code func(self byte) []byte) []byte {
 	const i = 0x7f
 	kind := func(parameters int, results int) []byte {
 		return join([]byte{0x60}, sized(bytes.Repeat([]byte{i}, parameters)), sized(bytes.Repeat([]byte{i}, results)))
@@ -108,17 +118,22 @@ func scanner(iterators int) []byte {
 	texts := new(Code)
 	fine := texts.region(`{"ok":{"messages":[],"attributes":[],"events":[],"data":null}}`)
 	key := texts.region("key")
-	scan := join([]byte{0x03, 0x40}, i32(0), i32(0), i32(1), []byte{0x10, 0, 0x1a},
-		[]byte{0x20, 3}, i32(1), []byte{0x6a, 0x22, 3}, i32(iterators), []byte{0x49, 0x0d, 0, 0x0b})
+	const execute, starter = 6, 7
+	starts := []byte{}
+	if start != nil {
+		starts = append([]byte{8}, sized([]byte{starter})...)
+	}
 	return join([]byte("\x00asm\x01\x00\x00\x00"),
 		section(1, kind(0, 0), kind(1, 0), kind(1, 1), kind(2, 1), kind(3, 1), kind(2, 0)),
 		section(2, host("db_scan", 4), host("db_write", 5)),
-		section(3, []byte{0}, []byte{1}, []byte{2}, []byte{4}, []byte{4}),
+		section(3, []byte{0}, []byte{1}, []byte{2}, []byte{4}, []byte{4}, []byte{0}),
 		section(5, []byte{0, 2}),
 		section(6, join([]byte{i, 1}, i32(65536), []byte{0x0b})),
 		section(7, append(sized([]byte("memory")), 2, 0), export("interface_version_8", 2), export("deallocate", 3),
-			export("allocate", 4), export("instantiate", 5), export("execute", 6)),
-		section(10, body(), body(), allocate, body(key, key, []byte{0x10, 1}, fine), body(scan, fine)),
+			export("allocate", 4), export("instantiate", 5), export("execute", execute)),
+		starts,
+		section(10, body(), body(), allocate, body(key, key, []byte{0x10, 1}, fine),
+			sized(join([]byte{1}, leb(locals), []byte{i}, code(execute), fine, []byte{0x0b})), body(start)),
 		section(11, texts.data...))
 }
 
@@ -361,6 +376,27 @@ func TestResponses(t *testing.T) {
 		address := put(name, scanner(iterators), nil)
 		after(name, &wasm.MsgExecuteContract{Sender: user, Contract: address, Msg: []byte("{}")})
 		respond(name+" in a submessage", send(`{"wasm":{"execute":{"contract_addr":"`+address+`","msg":"e30=","funds":[]}}}`, ""))
+	}
+
+	// A contract that calls itself runs out of stack or, with a limit, of gas.
+	for _, locals := range []int{1, 7, 29, 60, 100} {
+		name := fmt.Sprintf("itself with %d locals", locals)
+		wasmCode := runner(locals, nil, func(self byte) []byte {
+			return []byte{0x20, 0, 0x20, 1, 0x20, 2, 0x10, self, 0x1a}
+		})
+		address := put(name, wasmCode, nil)
+		after(name, &wasm.MsgExecuteContract{Sender: user, Contract: address, Msg: []byte("{}")})
+		message := `{"wasm":{"execute":{"contract_addr":"` + address + `","msg":"e30=","funds":[]}}}`
+		respond(name+" in a submessage", send(message, ""))
+		respond(name+" with little gas", send(message, `,"gas_limit":70000`))
+	}
+	// Modules that start with something have no gas for it.
+	for i, start := range [][]byte{{}, join(i32(0), i32(0), i32(1), []byte{0x10, 0, 0x1a}), {0x03, 0x40, 0x0c, 0, 0x0b}, {0}} {
+		name := []string{"nothing", "a host call", "a loop", "a trap"}[i]
+		code++
+		after("store what starts with "+name, &wasm.MsgStoreCode{Sender: user, WASMByteCode: runner(1, start, func(byte) []byte { return nil })})
+		after("instantiate what starts with "+name, &wasm.MsgInstantiateContract{Sender: user, CodeID: code, Label: "a", Msg: []byte("{}")})
+		respond("instantiate in a submessage what starts with "+name, send(fmt.Sprintf(`{"wasm":{"instantiate":{"code_id":%d,"msg":"e30=","funds":[],"label":"a"}}}`, code), ""))
 	}
 	r.save()
 }

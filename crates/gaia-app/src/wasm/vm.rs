@@ -202,7 +202,8 @@ pub(super) type ContractInstance = Instance<Api, Bridge, Bridge>;
 
 /// What a contract returned, and its own gas (in the VM's unit).
 struct Outcome {
-    result: VmResult<Vec<u8>>,
+    /// Or wasmvm's error.
+    result: core::result::Result<Vec<u8>, String>,
     gas_used: u64,
 }
 
@@ -346,7 +347,7 @@ impl<'a, 'c> Host<'a, 'c> {
             result,
             mut gas_used,
         } = outcome?;
-        let result = result.map_err(describe).and_then(|data| {
+        let result = result.and_then(|data| {
             let gas = gas_used.saturating_add(GAS_MULTIPLIER * data.len() as u64);
             if gas > gas_limit {
                 return Err(format!(
@@ -402,12 +403,12 @@ impl<'a, 'c> Host<'a, 'c> {
                         Ok(instance) => instance,
                         Err(error) => {
                             return Outcome {
-                                result: Err(error),
+                                result: Err(describe(error)),
                                 gas_used: 0,
                             };
                         }
                     };
-                let result = entry(&mut instance);
+                let result = entry(&mut instance).map_err(describe);
                 Outcome {
                     result,
                     gas_used: instance.create_gas_report().used_internally,
@@ -416,10 +417,13 @@ impl<'a, 'c> Host<'a, 'c> {
             while let Ok(Request::Do(job)) = requests.recv() {
                 job(&mut self);
             }
-            vm.join()
-                .map_err(|_| unsupported("a contract that crashes the VM"))
+            // wasmvm also survives bugs of the VM, and then reports no gas.
+            vm.join().unwrap_or_else(|_| Outcome {
+                result: Err("Caught panic".into()),
+                gas_used: 0,
+            })
         });
-        (self.ctx, outcome)
+        (self.ctx, Ok(outcome))
     }
 
     /// Runs `f` and reports the gas that it consumed. The panics that Go
