@@ -633,14 +633,13 @@ fn append_history(ctx: &mut Context<'_>, contract: &[u8], entry: &HistoryEntry) 
 
 /// `ioutils.Uncompress`.
 fn uncompress(code: &[u8]) -> Result<Vec<u8>> {
-    let uncompressed = gzip::unpack(code, MAX_CODE_SIZE)?.map_err(|failure| {
+    gzip::unpack(code, MAX_CODE_SIZE).map_err(|failure| {
         let reason = match failure {
-            gzip::Failure::TooLarge => "exceeds limit",
+            gzip::Failure::TooLarge => format!("max {MAX_CODE_SIZE} bytes: exceeds limit"),
             gzip::Failure::Reader(reason) => reason,
         };
-        wasm_error(2, &format!("uncompress wasm archive: {reason}"))
-    })?;
-    Ok(uncompressed)
+        wasm_error(2, &format!("uncompress wasm archive: {reason}")).into()
+    })
 }
 
 /// Whether the sender is governance, which may do anything.

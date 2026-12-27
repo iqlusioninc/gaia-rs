@@ -129,10 +129,10 @@ fn store_code(ctx: &mut Context<'_>, contracts: &Contracts, code: &[u8]) -> Resu
     let mut code = code;
     if gzip::is_packed(code) {
         charge(ctx, gzip::cost(code), gzip::REASON)?;
-        unpacked = gzip::unpack(code, MAX_SIZE)?.map_err(|failure| {
+        unpacked = gzip::unpack(code, MAX_SIZE).map_err(|failure| {
             let error = match failure {
                 gzip::Failure::TooLarge => bare(8),
-                gzip::Failure::Reader(log) => sdk::error::internal(log),
+                gzip::Failure::Reader(log) => sdk::error::internal(&log),
             };
             error.wrap(failed)
         })?;

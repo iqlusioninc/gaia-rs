@@ -126,8 +126,6 @@ long range of blocks. This decides whether the later stages are worth doing.
    Anything else stops the block:
    - An upgrade itself. Blocks between scheduling one and its height run.
    - Transactions while the fee market is off.
-   - Storing packed code that is corrupt, for which Go's error has where, or that
-     has exactly the maximum size.
    - Transactions with a gas price of zero.
    - Transactions for which Go panics while it reads them. None is known.
 
