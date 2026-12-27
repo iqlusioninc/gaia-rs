@@ -9,10 +9,12 @@ pub(crate) mod light_clients;
 mod proofs;
 pub(crate) mod queries;
 mod recover;
+mod redundant;
 mod upgrade;
 mod validate;
 
 pub(crate) use recover::{MsgRecoverClient, recover_client};
+pub(crate) use redundant::check_redundant;
 pub(crate) use upgrade::{MsgUpgradeClient, check_later, read_as, upgrade_client};
 pub(crate) use validate::{as_in_v10, client_identifier, connection_counterparty, validate_basic};
 
@@ -281,7 +283,7 @@ fn update(ctx: &mut Context<'_>, contracts: &Contracts, id: &str, any: Option<&A
         let client = WasmClient { contracts, id };
         let status = client.status(ctx)?;
         check_active("update", id, &status)?;
-        (light_client::CLIENT_TYPE, client.update(ctx, message)?)
+        (light_client::CLIENT_TYPE, client.update(ctx, &message)?)
     } else {
         (TENDERMINT, update_tendermint(ctx, id, any)?)
     };
@@ -493,10 +495,13 @@ fn packet_event(name: &str, packet: &Packet, channel: &Channel, ack: Option<&[u8
 }
 
 fn open_channel(ctx: &mut Context<'_>, port: &str, id: &str) -> Result<Channel> {
-    let channel = channel::get_channel(ctx, port, id)?
-        .ok_or_else(|| channel_errors::channel_not_found(id))?;
+    let channel = find_channel(ctx, port, id)?;
     check_open(&channel)?;
     Ok(channel)
+}
+
+fn find_channel(ctx: &mut Context<'_>, port: &str, id: &str) -> Result<Channel> {
+    channel::get_channel(ctx, port, id)?.ok_or_else(|| channel_errors::channel_not_found(id))
 }
 
 pub(crate) fn connection_of(ctx: &mut Context<'_>, channel: &Channel) -> Result<ConnectionEnd> {
@@ -1066,6 +1071,17 @@ fn receive(
     verify(ctx, contracts, &connection, claim, proof)
         .map_err(|e| e.wrap("couldn't verify counterparty packet commitment"))?;
 
+    let is_new = mark_received(ctx, packet, &channel)?;
+    if is_new {
+        ctx.events
+            .emit_all(packet_event("recv_packet", packet, &channel, None));
+    }
+    Ok(is_new.then_some(channel))
+}
+
+/// `applyReplayProtection`. Returns whether the packet is new.
+fn mark_received(ctx: &mut Context<'_>, packet: &Packet, channel: &Channel) -> Result<bool> {
+    let (port, id) = (&packet.destination_port, &packet.destination_channel);
     check_start_sequence(ctx, packet)?;
     if channel.ordering() == Order::Ordered {
         let next = channel::get_next_sequence_recv(ctx, port, id)?.ok_or_else(|| {
@@ -1074,19 +1090,17 @@ fn receive(
             ))
         })?;
         if packet.sequence < next {
-            return Ok(None);
+            return Ok(false);
         }
         check_order("receive", packet.sequence, next)?;
         channel::set_next_sequence_recv(ctx, port, id, next.wrapping_add(1))?;
     } else {
         if channel::has_packet_receipt(ctx, port, id, packet.sequence)? {
-            return Ok(None);
+            return Ok(false);
         }
         channel::set_packet_receipt(ctx, port, id, packet.sequence)?;
     }
-    ctx.events
-        .emit_all(packet_event("recv_packet", packet, &channel, None));
-    Ok(Some(channel))
+    Ok(true)
 }
 
 pub(crate) fn recv_packet(
