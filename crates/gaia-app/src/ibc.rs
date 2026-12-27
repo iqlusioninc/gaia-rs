@@ -309,7 +309,7 @@ fn update(ctx: &mut Context<'_>, contracts: &Contracts, id: &str, any: Option<&A
 
 /// The configuration that IBC v2 has for a client.
 #[derive(Clone, PartialEq, Message)]
-struct Config {
+pub(crate) struct Config {
     #[prost(string, repeated, tag = "1")]
     allowed_relayers: Vec<String>,
 }
@@ -318,12 +318,17 @@ impl Config {
     fn key(client: &str) -> Vec<u8> {
         [host::client_store_prefix(client).as_bytes(), b"config"].concat()
     }
+
+    /// `GetConfig`.
+    pub(crate) fn load(ctx: &mut Context<'_>, client: &str) -> Result<Self> {
+        let config = ctx.get(STORE, &Self::key(client))?.unwrap_or_default();
+        Self::decode(config.as_slice()).map_err(|e| go_panic(e.to_string()))
+    }
 }
 
 /// `Config.IsAllowedRelayer`: a client can have a list of who may update it.
 pub(crate) fn check_relayer(ctx: &mut Context<'_>, id: &str, signer: &str) -> Result<()> {
-    let config = ctx.get(STORE, &Config::key(id))?.unwrap_or_default();
-    let config = Config::decode(config.as_slice()).map_err(|e| go_panic(e.to_string()))?;
+    let config = Config::load(ctx, id)?;
     if config.allowed_relayers.is_empty() {
         return Ok(());
     }
