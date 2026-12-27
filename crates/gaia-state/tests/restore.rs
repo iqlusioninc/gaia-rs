@@ -124,9 +124,9 @@ fn restores_and_continues_the_chain() {
     assert_eq!(restored.commit, source.last_commit_id().unwrap());
     assert_eq!(restored.nodes["params"], 0);
     assert!(restored.nodes["bank"] > 400);
-    let code = fs::read(state.join("wasm").join(hex::encode(sha256(CONTRACT))));
+    let code = gaia_state::read_code(&state, "wasm", &sha256(CONTRACT));
     assert_eq!(code.unwrap(), CONTRACT);
-    let code = fs::read(state.join("08-wasm").join(hex::encode(sha256(CLIENT))));
+    let code = gaia_state::read_code(&state, "08-wasm", &sha256(CLIENT));
     assert_eq!(code.unwrap(), CLIENT);
 
     // The next commit has the same hash as on the node that never restored.
@@ -184,7 +184,7 @@ fn rejects_bad_snapshots_and_leaves_nothing() {
             &STORES,
         ),
         (
-            "extra bytes after code",
+            "extra bytes after gzip extension",
             &trailing,
             none,
             4,
@@ -362,4 +362,34 @@ fn checked_chunks_are_required_for_serving_and_installation() {
         Incoming::new(&to, offer).unwrap(),
         Err(Refusal::Invalid(_))
     ));
+}
+
+#[test]
+fn loading_code_checks_the_file_again_after_restore() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state = tmp.path();
+    let digest = sha256(CONTRACT);
+    let path = state.join("wasm").join(hex::encode(digest));
+    fs::create_dir(state.join("wasm")).unwrap();
+    fs::write(&path, CLIENT).unwrap();
+    assert!(gaia_state::read_code(state, "wasm", &digest).is_err());
+    fs::File::create(&path)
+        .unwrap()
+        .set_len((64 << 20) + 1)
+        .unwrap();
+    let error = gaia_state::read_code(state, "wasm", &digest).unwrap_err();
+    assert!(error.to_string().contains("file size"));
+    fs::write(&path, CONTRACT).unwrap();
+    assert!(gaia_state::read_code(state, "wasm/.", &digest).is_err());
+    assert_eq!(
+        gaia_state::read_code(state, "wasm", &digest).unwrap(),
+        CONTRACT
+    );
+    #[cfg(unix)]
+    {
+        let other = state.join("original");
+        fs::rename(&path, &other).unwrap();
+        std::os::unix::fs::symlink(other, &path).unwrap();
+        assert!(gaia_state::read_code(state, "wasm", &digest).is_err());
+    }
 }

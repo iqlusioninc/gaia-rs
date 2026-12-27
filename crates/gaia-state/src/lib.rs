@@ -12,12 +12,10 @@ mod sync;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::Read;
 use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
-use flate2::bufread::GzDecoder;
 use kvdb::{DbOptions, KvBackend};
 use multistore::{CommitId, PruningOptions, Store, StoreKind, StoreOptions};
 use sha2::{Digest as _, Sha256};
@@ -34,7 +32,7 @@ const CODE_EXTENSIONS: [&str; 2] = ["08-wasm", "wasm"];
 /// The only format of both (gzipped code, one contract per payload).
 const CODE_FORMAT: u32 = 1;
 /// Largest accepted code, uncompressed.
-const CODE_BYTES_MAX: u64 = 64 << 20;
+const CODE_BYTES_MAX: usize = 64 << 20;
 /// Name of the state database.
 const DATABASE: &str = "application";
 
@@ -175,7 +173,7 @@ fn restore_into(
             Item::ExtensionPayload(p) => {
                 let name = current.as_ref().context("payload before an extension")?;
                 let codes = codes.get_mut(name).context("payload in a store")?;
-                let code = gunzip(&p.payload)?;
+                let code = snapshots::decode_gzip_extension(&p.payload, CODE_BYTES_MAX)?;
                 let hash: [u8; 32] = Sha256::digest(&code).into();
                 ensure!(codes.insert(hash), "duplicate {name} code");
                 fs::write(dir.join(name).join(hex::encode(hash)), &code)?;
@@ -207,16 +205,16 @@ fn restore_into(
     })
 }
 
-fn gunzip(payload: &[u8]) -> Result<Vec<u8>> {
-    let mut code = Vec::new();
-    let mut decoder = GzDecoder::new(payload);
-    decoder
-        .by_ref()
-        .take(CODE_BYTES_MAX + 1)
-        .read_to_end(&mut code)?;
-    ensure!(code.len() as u64 <= CODE_BYTES_MAX, "code is too large");
-    ensure!(!code.is_empty(), "empty code");
-    ensure!(decoder.into_inner().is_empty(), "extra bytes after code");
+/// Read one contract or light client from the local state. Authenticate
+/// the file again when it is opened, even after a successful restore.
+pub fn read_code(state: &Path, name: &str, hash: &[u8; 32]) -> Result<Vec<u8>> {
+    ensure!(CODE_EXTENSIONS.contains(&name), "unknown code extension");
+    let path = state.join(name).join(hex::encode(hash));
+    let code = snapshots::read_snapshot_file(&path, CODE_BYTES_MAX)?;
+    ensure!(
+        <[u8; 32]>::from(Sha256::digest(&code)) == *hash,
+        "its file has other code"
+    );
     Ok(code)
 }
 

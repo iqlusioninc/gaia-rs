@@ -111,13 +111,7 @@ impl Contracts {
     }
 
     fn code(&self, kind: &str, checksum: Checksum) -> core::result::Result<Vec<u8>, String> {
-        let path = self.dir.join(kind).join(checksum.to_hex());
-        let code = std::fs::read(path).map_err(|e| e.to_string())?;
-        if Checksum::generate(&code) == checksum {
-            Ok(code)
-        } else {
-            Err("its file has other code".into())
-        }
+        gaia_state::read_code(&self.dir, kind, checksum.as_ref()).map_err(|e| e.to_string())
     }
 
     /// `GetByteCode` of one of wasmd's contracts.
@@ -163,12 +157,11 @@ impl Contracts {
         let dir = self.dir.join(kind);
         std::fs::create_dir_all(&dir)?;
         let path = dir.join(checksum.to_hex());
-        let unfinished = path.with_extension("tmp");
-        let mut file = File::create(&unfinished)?;
+        let mut file = tempfile::NamedTempFile::new_in(&dir)?;
         file.write_all(code)?;
         // The state that needs the file must not outlive it.
-        file.sync_all()?;
-        std::fs::rename(unfinished, path)?;
+        file.as_file().sync_all()?;
+        file.persist(path).map_err(|error| error.error)?;
         File::open(dir)?.sync_all()
     }
 
@@ -711,4 +704,22 @@ impl BackendApi for Api {
 
 fn to_bech32(address: &[u8]) -> String {
     sdk::address::to_bech32(sdk::address::prefixes().acc, address)
+}
+
+#[test]
+fn publishing_code_twice_leaves_one_authenticated_file() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let contracts = Contracts::new(tmp.path().to_owned());
+    let bytes = b"code";
+    let checksum = Checksum::generate(bytes);
+    for kind in ["wasm", "08-wasm"] {
+        contracts.save(kind, checksum, bytes)?;
+        contracts.save(kind, checksum, bytes)?;
+        assert_eq!(
+            contracts.code(kind, checksum).as_deref(),
+            Ok(bytes.as_slice())
+        );
+        assert_eq!(std::fs::read_dir(tmp.path().join(kind))?.count(), 1);
+    }
+    Ok(())
 }
