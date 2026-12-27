@@ -11,6 +11,12 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Gaia installs peer snapshots into its RocksDB node directory. Offline SDK
+# dump consumers can use the same importer with kvdb's pure Rust backend.
+default = ["sync"]
+sync = ["kvdb/rocksdb"]
+
 [dependencies]
 anyhow.workspace = true
 hex.workspace = true

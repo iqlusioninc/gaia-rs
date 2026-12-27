@@ -46,7 +46,7 @@ ctypes = { git = "https://github.com/zmanian/celestia-rs", rev = "5c4a239ace36e1
 iavl = { git = "https://github.com/zmanian/celestia-rs", rev = "5c4a239ace36e1dbaa19e94d200ee6b941631290" }
 grpc-query = { git = "https://github.com/zmanian/celestia-rs", rev = "5c4a239ace36e1dbaa19e94d200ee6b941631290", default-features = false }
 ics23-proofs = { git = "https://github.com/zmanian/celestia-rs", rev = "5c4a239ace36e1dbaa19e94d200ee6b941631290" }
-kvdb = { git = "https://github.com/zmanian/celestia-rs", rev = "5c4a239ace36e1dbaa19e94d200ee6b941631290", features = ["rocksdb"] }
+kvdb = { git = "https://github.com/zmanian/celestia-rs", rev = "5c4a239ace36e1dbaa19e94d200ee6b941631290" }
 light = { git = "https://github.com/zmanian/celestia-rs", rev = "5c4a239ace36e1dbaa19e94d200ee6b941631290" }
 multistore = { git = "https://github.com/zmanian/celestia-rs", rev = "5c4a239ace36e1dbaa19e94d200ee6b941631290" }
 sdk = { git = "https://github.com/zmanian/celestia-rs", rev = "5c4a239ace36e1dbaa19e94d200ee6b941631290" }

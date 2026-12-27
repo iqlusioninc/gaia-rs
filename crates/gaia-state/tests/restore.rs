@@ -12,10 +12,9 @@ use std::path::Path;
 
 use flate2::Compression;
 use flate2::write::{GzEncoder, ZlibEncoder};
-use gaia_state::{
-    Added, DESCRIPTOR_FILE, Incoming, Refusal, open, open_database, restore, snapshot_chunk,
-    snapshots as list,
-};
+#[cfg(feature = "sync")]
+use gaia_state::{Added, Incoming, Refusal, open_database, snapshot_chunk, snapshots as list};
+use gaia_state::{DESCRIPTOR_FILE, open, restore};
 use multistore::{Store, StoreKind};
 use prost::Message as _;
 use sha2::{Digest as _, Sha256};
@@ -145,6 +144,28 @@ fn restores_and_continues_the_chain() {
 }
 
 #[test]
+fn offline_import_preserves_roots_with_a_different_cache_and_code_limit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (dir, state) = (tmp.path().join("snapshot"), tmp.path().join("state"));
+    let source = source();
+    dump(&source, &all_code(), &dir);
+    let commit = source.last_commit_id().unwrap();
+    let options = multistore::StoreOptions {
+        node_cache_size: 16,
+        value_cache_size: 0,
+        ..gaia_state::store_options()
+    };
+    let imported =
+        gaia_state::restore_with_options(&dir, 4, &commit.hash, &STORES, &state, options).unwrap();
+    assert_eq!(imported.commit, commit);
+    let reopened = open(&state, &STORES).unwrap();
+    assert_eq!(reopened.working_hash().unwrap(), commit.hash);
+    let read = |limit| gaia_state::read_code_with_limit(&state, "wasm", &sha256(CONTRACT), limit);
+    assert!(read(CONTRACT.len() - 1).is_err());
+    assert_eq!(read(CONTRACT.len()).unwrap(), CONTRACT);
+}
+
+#[test]
 fn rejects_bad_snapshots_and_leaves_nothing() {
     let source = source();
     let app_hash = source.last_commit_id().unwrap().hash;
@@ -250,6 +271,7 @@ fn does_not_overwrite_a_state() {
     assert!(error.to_string().contains("already exists"));
 }
 
+#[cfg(feature = "sync")]
 /// A state directory with a snapshot for others, and its app hash.
 fn node_with_snapshot(state: &Path) -> [u8; 32] {
     let source = source();
@@ -258,6 +280,7 @@ fn node_with_snapshot(state: &Path) -> [u8; 32] {
     source.last_commit_id().unwrap().hash
 }
 
+#[cfg(feature = "sync")]
 /// Gives the snapshot of `from` to `to`, as nodes do.
 fn send(from: &Path, to: &Path) -> Incoming {
     let [offered] = list(from).unwrap().try_into().unwrap();
@@ -280,6 +303,7 @@ fn send(from: &Path, to: &Path) -> Incoming {
     incoming
 }
 
+#[cfg(feature = "sync")]
 #[test]
 fn syncs_from_another_node() {
     let tmp = tempfile::tempdir().unwrap();
@@ -307,6 +331,7 @@ fn syncs_from_another_node() {
     assert!(!to.join("snapshots/4/99").exists());
 }
 
+#[cfg(feature = "sync")]
 #[test]
 fn refuses_snapshots_of_other_nodes() {
     let tmp = tempfile::tempdir().unwrap();
@@ -332,6 +357,7 @@ fn refuses_snapshots_of_other_nodes() {
     }
 }
 
+#[cfg(feature = "sync")]
 #[test]
 fn checked_chunks_are_required_for_serving_and_installation() {
     let tmp = tempfile::tempdir().unwrap();
@@ -379,6 +405,8 @@ fn loading_code_checks_the_file_again_after_restore() {
         .unwrap();
     let error = gaia_state::read_code(state, "wasm", &digest).unwrap_err();
     assert!(error.to_string().contains("file size"));
+    let raised = gaia_state::read_code_with_limit(state, "wasm", &digest, usize::MAX).unwrap_err();
+    assert!(raised.to_string().contains("file size"));
     fs::write(&path, CONTRACT).unwrap();
     assert!(gaia_state::read_code(state, "wasm/.", &digest).is_err());
     assert_eq!(

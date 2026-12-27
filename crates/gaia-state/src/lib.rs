@@ -3,11 +3,12 @@
 //! [`restore`] imports a cosmos-sdk state-sync snapshot and [`open`] opens
 //! the result. A state directory holds:
 //!
-//! - `application.rocksdb/`: the IAVL stores;
+//! - IAVL stores in `application.rocksdb/` or, for offline use, `application.redb`
 //! - `wasm/<sha256>`: the CosmWasm contracts' code;
 //! - `08-wasm/<sha256>`: the IBC light clients' code;
 //! - `snapshots/<height>/`: the snapshots that other nodes can get.
 
+#[cfg(feature = "sync")]
 mod sync;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -22,6 +23,7 @@ use sha2::{Digest as _, Sha256};
 use snapshots::proto::snapshot_item::Item;
 
 pub use snapshots::DUMP_DESCRIPTOR_FILE as DESCRIPTOR_FILE;
+#[cfg(feature = "sync")]
 pub use sync::{Added, Description, Incoming, Refusal, snapshot_chunk, snapshots};
 
 /// Maximum bytes emitted by the SDK dump's zlib stream.
@@ -61,6 +63,20 @@ pub fn restore(
     stores: &[&str],
     state: &Path,
 ) -> Result<Restored> {
+    restore_with_options(snapshot, height, app_hash, stores, state, store_options())
+}
+
+/// Restore a verified SDK dump with the caller's cache and pruning settings.
+/// The same store options apply during import and the check after reopening.
+/// Both the store list and expected root come from the importing chain.
+pub fn restore_with_options(
+    snapshot: &Path,
+    height: i64,
+    app_hash: &[u8],
+    stores: &[&str],
+    state: &Path,
+    options: StoreOptions,
+) -> Result<Restored> {
     ensure!(!state.try_exists()?, "{} already exists", state.display());
     ensure!(height > 0, "invalid snapshot height");
     ensure!(app_hash.len() == 32, "invalid app hash");
@@ -78,11 +94,11 @@ pub fn restore(
         temp.permissions(fs::Permissions::from_mode(0o700));
     }
     let staging = temp.tempdir_in(parent)?;
-    let result = restore_into(snapshot, height, app_hash, stores, staging.path())?;
+    let result = restore_into(snapshot, height, app_hash, stores, staging.path(), options)?;
     // State sync uses the same restore path as the CLI. Check the
     // persisted roots before either can install the database.
     {
-        let reopened = open(staging.path(), stores)?;
+        let reopened = open_with_options(staging.path(), stores, options)?;
         ensure!(
             reopened.last_commit_id()? == result.commit,
             "restored commit changed on reopen"
@@ -124,10 +140,11 @@ fn restore_into(
     app_hash: &[u8],
     stores: &[&str],
     dir: &Path,
+    options: StoreOptions,
 ) -> Result<Restored> {
     let mut items =
         snapshots::SnapshotItems::open_dump(snapshot, u64::try_from(height)?, DECODED_BYTES_MAX)?;
-    let mut store = mount(dir, stores)?;
+    let mut store = mount(dir, stores, options)?;
     let mut restorer = store.restore(height)?;
     let mut nodes: BTreeMap<String, u64> = BTreeMap::new();
     let mut codes: BTreeMap<String, BTreeSet<[u8; 32]>> = BTreeMap::new();
@@ -208,9 +225,20 @@ fn restore_into(
 /// Read one contract or light client from the local state. Authenticate
 /// the file again when it is opened, even after a successful restore.
 pub fn read_code(state: &Path, name: &str, hash: &[u8; 32]) -> Result<Vec<u8>> {
+    read_code_with_limit(state, name, hash, CODE_BYTES_MAX)
+}
+
+/// Read and authenticate one code file, applying the smaller of the caller's
+/// VM limit and the snapshot code limit before allocating its contents.
+pub fn read_code_with_limit(
+    state: &Path,
+    name: &str,
+    hash: &[u8; 32],
+    limit: usize,
+) -> Result<Vec<u8>> {
     ensure!(CODE_EXTENSIONS.contains(&name), "unknown code extension");
     let path = state.join(name).join(hex::encode(hash));
-    let code = snapshots::read_snapshot_file(&path, CODE_BYTES_MAX)?;
+    let code = snapshots::read_snapshot_file(&path, limit.min(CODE_BYTES_MAX))?;
     ensure!(
         <[u8; 32]>::from(Sha256::digest(&code)) == *hash,
         "its file has other code"
@@ -257,8 +285,8 @@ pub fn store_options() -> StoreOptions {
     }
 }
 
-fn mount(dir: &Path, stores: &[&str]) -> Result<Store> {
-    let mut store = Store::open(open_database(dir)?, store_options());
+fn mount(dir: &Path, stores: &[&str], options: StoreOptions) -> Result<Store> {
+    let mut store = Store::open(open_database(dir)?, options);
     for name in stores {
         store.mount_store(*name, StoreKind::Iavl)?;
     }
@@ -267,10 +295,14 @@ fn mount(dir: &Path, stores: &[&str]) -> Result<Store> {
 
 /// Opens the state that [`restore`] wrote, at its latest version.
 pub fn open(state: &Path, stores: &[&str]) -> Result<Store> {
+    open_with_options(state, stores, store_options())
+}
+
+fn open_with_options(state: &Path, stores: &[&str], options: StoreOptions) -> Result<Store> {
     if !state.is_dir() {
         bail!("no state in {}", state.display());
     }
-    let mut store = mount(state, stores)?;
+    let mut store = mount(state, stores, options)?;
     store.load_latest_version()?;
     Ok(store)
 }
