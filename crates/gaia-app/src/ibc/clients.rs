@@ -138,7 +138,7 @@ fn creator_key(id: &str) -> Vec<u8> {
 }
 
 /// `GetClientCreator`: the address, which is empty for clients from before v10.
-fn creator(ctx: &mut Context<'_>, id: &str) -> Result<Vec<u8>> {
+pub(super) fn creator(ctx: &mut Context<'_>, id: &str) -> Result<Vec<u8>> {
     Ok(ctx.get(STORE, &creator_key(id))?.unwrap_or_default())
 }
 
@@ -147,7 +147,7 @@ fn address(signer: &str) -> Result<Vec<u8>> {
 }
 
 /// Go's `String` of an address.
-fn text(address: &[u8]) -> Result<String> {
+pub(super) fn text(address: &[u8]) -> Result<String> {
     if address.is_empty() {
         return Ok(String::new());
     }

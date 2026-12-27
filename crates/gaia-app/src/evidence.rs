@@ -1,6 +1,8 @@
 //! `x/evidence`'s begin blocker: what becomes of validators that signed two
 //! blocks of the same height, or attacked light clients.
 
+pub(crate) mod queries;
+
 use sdk::{Context, Result};
 
 pub(crate) fn begin_block(ctx: &mut Context<'_>) -> Result<()> {

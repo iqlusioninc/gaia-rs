@@ -19,11 +19,12 @@ use x_ibc::errors::client as client_errors;
 use x_ibc::{height, host};
 
 pub(crate) mod code;
+pub(crate) mod queries;
 
 use super::request::Request;
 use super::response::{self, ContractResult, Response};
 use super::vm::{Contracts, Host, Keys, Owner};
-use super::{Env, PINNED_INSTANCE_COST, charge, go_json, query, vm_gas_left};
+use super::{Env, PINNED_INSTANCE_COST, charge, go_json, nanoseconds, query, vm_gas_left};
 use crate::go_json::{self as json, Bytes, List, structs};
 use crate::ibc::{self, MsgUpgradeClient, Status, check_later, read_as};
 
@@ -263,6 +264,9 @@ impl WasmClient<'_> {
     ) -> Called<R> {
         // Unlike in wasmd, this is before the cost of loading the contract.
         let gas_limit = vm_gas_left(ctx);
+        if nanoseconds(ctx) < 0 {
+            return Err(go_panic("block (unix) time must never be negative "));
+        }
         let env = Env::new(ctx, None, self.id.to_owned());
         let env = go_json(&env).map_err(|failure| failure.error)?;
         charge(ctx, PINNED_INSTANCE_COST, reason)?;
@@ -525,39 +529,26 @@ impl WasmClient<'_> {
         self.sudo(ctx, &state, &message).map(drop)
     }
 
-    /// Verifies a client message and updates the client. Returns the new
-    /// heights, or `None` if the message proves misbehaviour.
-    pub(crate) fn update(
+    /// `VerifyClientMessage`.
+    pub(crate) fn verify_message(
         self,
         ctx: &mut Context<'_>,
-        message: ClientMessage,
-    ) -> Result<Option<Vec<Height>>> {
-        let client_message = &Binary::new(message.data);
-        // Go loads the state again for each step, which costs gas.
+        message: &ClientMessage,
+    ) -> Result<()> {
         let state = self.state(ctx)?;
+        let client_message = &Binary::from(&*message.data);
         let verify = QueryMsg::VerifyClientMessage(Update { client_message });
-        self.query(ctx, &state, &verify)??;
+        self.query(ctx, &state, &verify)?.map(drop)
+    }
 
-        let state = self.state(ctx)?;
-        let check = QueryMsg::CheckForMisbehaviour(Update { client_message });
-        let misbehaves = match self.query(ctx, &state, &check)? {
-            Ok(answer) => json::read_as::<MisbehaviourResult>(&answer)
-                .is_ok_and(|result| result.found_misbehaviour),
-            Err(_) => false,
-        };
-
-        let state = self.state(ctx)?;
-        let panics = |e: SdkError| {
-            if e.is_panic() {
-                return e;
-            }
-            go_panic(format!("{} [{MODULE}/{}]", e.log, place(&e)))
-        };
-        if misbehaves {
-            let update = SudoMsg::UpdateStateOnMisbehaviour(Update { client_message });
-            self.sudo(ctx, &state, &update).map_err(panics)?;
-            return Ok(None);
-        }
+    /// `UpdateState`, which panics for any error.
+    pub(crate) fn update_state(
+        self,
+        ctx: &mut Context<'_>,
+        message: &ClientMessage,
+    ) -> Result<Vec<Height>> {
+        let state = self.state(ctx).map_err(panics)?;
+        let client_message = &Binary::from(&*message.data);
         let update = SudoMsg::UpdateState(Update { client_message });
         let result = self.sudo(ctx, &state, &update).map_err(panics)?;
         let result: UpdateResult =
@@ -566,8 +557,44 @@ impl WasmClient<'_> {
             revision_number: h.revision_number,
             revision_height: h.revision_height,
         });
-        Ok(Some(heights.collect()))
+        Ok(heights.collect())
     }
+
+    /// Verifies a client message and updates the client. Returns the new
+    /// heights, or `None` if the message proves misbehaviour.
+    pub(crate) fn update(
+        self,
+        ctx: &mut Context<'_>,
+        message: &ClientMessage,
+    ) -> Result<Option<Vec<Height>>> {
+        // Go loads the state again for each step, which costs gas.
+        self.verify_message(ctx, message)?;
+
+        let client_message = &Binary::from(&*message.data);
+        let state = self.state(ctx)?;
+        let check = QueryMsg::CheckForMisbehaviour(Update { client_message });
+        let misbehaves = match self.query(ctx, &state, &check)? {
+            Ok(answer) => json::read_as::<MisbehaviourResult>(&answer)
+                .is_ok_and(|result| result.found_misbehaviour),
+            Err(_) => false,
+        };
+
+        if misbehaves {
+            let state = self.state(ctx)?;
+            let update = SudoMsg::UpdateStateOnMisbehaviour(Update { client_message });
+            self.sudo(ctx, &state, &update).map_err(panics)?;
+            return Ok(None);
+        }
+        self.update_state(ctx, message).map(Some)
+    }
+}
+
+/// An error that Go panics with.
+fn panics(e: SdkError) -> SdkError {
+    if e.is_panic() {
+        return e;
+    }
+    go_panic(format!("{} [{MODULE}/{}]", e.log, place(&e)))
 }
 
 #[derive(Clone, Copy)]

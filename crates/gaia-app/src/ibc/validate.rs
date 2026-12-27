@@ -15,7 +15,10 @@ use super::MsgUpgradeClient;
 use crate::router::decode;
 
 /// Makes the shortest identifiers that v10 allows long enough for v8.
-const PADDING: &str = ".....";
+pub(super) const PADDING: &str = ".....";
+
+/// In v8's error for an identifier that is too short.
+pub(super) const SHORTEST_IN_V8: &str = "must be between 9-64 characters";
 
 /// `ClientIdentifierValidator`: 4 characters are enough, not 9.
 pub(crate) fn client_identifier(id: &str) -> Result<()> {
@@ -102,9 +105,10 @@ fn pad_misbehaviour(message: Option<&mut Any>) {
 /// The error of v10 for one of v8.
 pub(crate) fn as_in_v10(mut error: SdkError) -> SdkError {
     const TRUST_LEVEL: &str = "trustLevel must be within";
-    let v8 = "must be between 9-64 characters";
-    if error.log.contains(v8) {
-        error.log = error.log.replace(v8, "must be between 4-64 characters");
+    if error.log.contains(SHORTEST_IN_V8) {
+        error.log = error
+            .log
+            .replace(SHORTEST_IN_V8, "must be between 4-64 characters");
     }
     if error.codespace == "host" {
         error.log = error.log.replace(PADDING, "");
