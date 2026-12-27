@@ -4,11 +4,17 @@
 // client_code_test.go into a directory of their own below app/ and run
 //
 //	OUT=<path of signed.json> go test -run Signed ./app/<directory>/
+//
+// SEED and MARKETS change the random settings of the fee market, and how many
+// there are.
 package clientcode
 
 import (
 	"fmt"
+	"math/rand"
+	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -43,6 +49,8 @@ import (
 	govv1 "github.com/cosmos/cosmos-sdk/x/gov/types/v1"
 
 	clienttypes "github.com/cosmos/ibc-go/v10/modules/core/02-client/types"
+
+	feemarket "github.com/skip-mev/feemarket/x/feemarket/types"
 
 	gaia "github.com/cosmos/gaia/v29/app"
 )
@@ -505,6 +513,81 @@ func TestSigned(t *testing.T) {
 			c.change(&s)
 			run(fmt.Sprintf("%s: %s", mode, c.name), s, c.state)
 		}
+	}
+	// Other settings of the fee market, which nothing checks
+	seed := int64(1)
+	if n, err := strconv.ParseInt(os.Getenv("SEED"), 10, 64); err == nil {
+		seed = n
+	}
+	rng, markets := rand.New(rand.NewSource(seed)), 300
+	if n, err := strconv.Atoi(os.Getenv("MARKETS")); err == nil {
+		markets = n
+	}
+	pick := func(usual string, others ...string) string {
+		if rng.Intn(3) > 0 {
+			return usual
+		}
+		return others[rng.Intn(len(others))]
+	}
+	for i := range markets {
+		// More than the balances above, for calculations that are too large
+		rich := rng.Intn(8) == 0
+		huge := "1" + strings.Repeat("0", 60)
+		denom := pick("stake", "other", "stake", "unknown", "", "a", "x/y")
+		enabled := rng.Intn(2) == 0
+		price := pick("0.005", "0", "0", "0", "0.000000000000000001", "0.01", "1", "-0.005", "100000000000000000000000000000000000000")
+		least := pick("0.005", "0", "0.000000000000000001", "0.01", "-0.005", "100000000000000000000000000000000000000")
+		window := []uint64{0, 1, 5}[rng.Intn(3)]
+		index := uint64(rng.Intn(3)) * uint64(rng.Intn(2))
+		if rng.Intn(4) > 0 {
+			window, index = 5, 1
+		}
+		most := pick("100000000", "0", "80000", "90000")
+		distribute, height := rng.Intn(2) == 0, int64(rng.Intn(4))
+		state := func(ctx sdk.Context) {
+			params, err := app.FeeMarketKeeper.GetParams(ctx)
+			require.NoError(t, err)
+			params.Enabled, params.FeeDenom, params.DistributeFees = enabled, denom, distribute
+			params.MinBaseGasPrice = math.LegacyMustNewDecFromStr(least)
+			params.MaxBlockUtilization, err = strconv.ParseUint(most, 10, 64)
+			require.NoError(t, err)
+			require.NoError(t, app.FeeMarketKeeper.SetParams(ctx, params))
+			market := feemarket.NewState(window, math.LegacyMustNewDecFromStr(price), params.MinLearningRate)
+			market.Index = index
+			require.NoError(t, app.FeeMarketKeeper.SetState(ctx, market))
+			if height > 0 {
+				app.FeeMarketKeeper.SetEnabledHeight(ctx, height)
+			}
+			if rich {
+				fund(alice.address(), huge+"stake")(ctx)
+				fund(bob.address(), huge+"stake")(ctx)
+			}
+			if i%3 == 0 {
+				grant(&feegrant.BasicAllowance{})(ctx)
+			}
+		}
+		s := normal(alice)
+		amount := pick("5000", "0", "1500", "1499", "3000", "10000001", "9223372036854775807", "9223372036854775808", huge)
+		if rich && rng.Intn(2) == 0 {
+			amount = huge
+		}
+		s.fee.Amount = coins(amount + pick("stake", "other", "a", "unknown"))
+		switch rng.Intn(12) {
+		case 0:
+			s.fee.Amount = nil
+		case 1:
+			s.fee.Amount = coins("5000other,5000stake")
+		case 2:
+			s.fee.GasLimit = uint64(50000 + rng.Intn(60000))
+		case 3:
+			s.fee.GasLimit = 1<<63 - 1
+		case 4:
+			s.body.Messages = pack(t, send(alice, "1stake"), send(alice, "10000000000other"))
+		}
+		if rng.Intn(4) == 0 || i%3 == 0 {
+			s.fee.Granter = pick(bob.address().String(), dave.address().String(), alice.address().String())
+		}
+		run(fmt.Sprint("fee market ", i), s, state)
 	}
 	for _, mode := range []int32{0, 4, 100, 127, 191, -1} {
 		run(fmt.Sprint("mode ", mode), normal(in(alice, signing.SignMode(mode))), nil)

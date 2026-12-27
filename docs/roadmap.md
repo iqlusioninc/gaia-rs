@@ -109,9 +109,10 @@ long range of blocks. This decides whether the later stages are worth doing.
    And with 3,073 transactions, of every type and also changed at random: whether
    they can be read, what their messages are then, `ValidateBasic`, who has to
    sign them, and what amino JSON and `SIGN_MODE_TEXTUAL` signatures are for.
-   And with 650 signed transactions, with their fees, sequences, timeouts, memos,
+   And with 950 signed transactions, with their fees, sequences, timeouts, memos,
    and keys of each kind, also several in one: their results and gas, and the
-   accounts afterwards.
+   accounts afterwards. Among them are 300 with the fee market off, or with
+   random settings of it.
    And with messages inside others that Celestia does not know, among them those of
    the removed interchain security module and old kinds of proposals.
    And with 10,053 URLs and names of Docker images, which can say how a contract was
@@ -125,8 +126,7 @@ long range of blocks. This decides whether the later stages are worth doing.
    other than minting and burning.
    Anything else stops the block:
    - An upgrade itself. Blocks between scheduling one and its height run.
-   - Transactions while the fee market is off.
-   - Transactions with a gas price of zero.
+   - A window of the fee market of more than 1,000,000 blocks.
    - Transactions for which Go panics while it reads them. None is known.
 
 | Modules | Starting point |
