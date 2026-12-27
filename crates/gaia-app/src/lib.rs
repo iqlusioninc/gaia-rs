@@ -4,9 +4,9 @@
 //! yet, and checks transactions for the mempool. Always
 //! compare the app hash with the next header's before [`App::commit`].
 //!
-//! The cosmos-sdk modules come from celestia-rs, which ports Celestia's SDK
-//! fork. They run with the rules of celestia-app v12, the first version on
-//! upstream cosmos-sdk v0.53, which Gaia v29 uses as well.
+//! Gaia v29 uses the upstream Cosmos SDK v0.53.9. Shared keepers resolve
+//! its rules at startup, independently of the app version used by the
+//! Celestia compatibility layer.
 
 mod accounts;
 mod distribution;
@@ -53,7 +53,11 @@ use sdk::error::sdk as errors;
 use sdk::store::{Kind, MultiStore};
 use sdk::{Context, ExecMode, Header, Result};
 
-/// The celestia-app version whose rules the shared modules run with.
+/// Exact SDK in Gaia's Go module graph.
+pub const SDK_VERSION: sdk::version::SdkVersion = sdk::version::SdkVersion::UpstreamV0_53_9;
+
+/// Select the Celestia compatibility paths for app-level gates such as
+/// message encoding. The SDK itself is selected by [`SDK_VERSION`].
 const SHARED_MODULE_RULES: u64 = 12;
 
 /// `orderBeginBlockers`, without the modules that have no begin blocker.
@@ -385,6 +389,8 @@ const MAX_METADATA_LEN: usize = 10_200;
 /// The shared crates use Celestia's messages and address prefixes unless told
 /// otherwise.
 fn configure_shared_crates() -> Result<()> {
+    sdk::version::set_sdk_source(sdk::version::SdkSource::Fixed(SDK_VERSION))
+        .map_err(errors::logic)?;
     celestia_proto::extension::register_with(MESSAGES, REPLACED).map_err(errors::logic)?;
     celestia_proto::extension::replace_registry(interchain::registry()).map_err(errors::logic)?;
     sdk::address::set_prefixes(sdk::address::Prefixes {
@@ -397,17 +403,9 @@ fn configure_shared_crates() -> Result<()> {
         .map_err(|_| errors::logic("other module accounts are in use"))?;
     x_gov::keeper::set_max_metadata_len(MAX_METADATA_LEN)
         .map_err(|_| errors::logic("another limit for metadata is in use"))?;
-    x_gov::keeper::set_keeps_error_texts(true)
-        .map_err(|_| errors::logic("errors of proposals are shortened"))?;
     x_ibc::commitment::set_checks_as_v10(true)
         .map_err(|_| errors::logic("proofs are checked as in ibc-go v8"))?;
-    x_staking::msgs::set_unlimited_commission(true)
-        .map_err(|_| errors::logic("commissions are limited"))?;
-    x_ante::signing::set_descriptors(&DESCRIPTORS).map_err(errors::logic)?;
-    x_ante::set_sdk_v053(true)
-        .map_err(|_| errors::logic("signatures are those of another cosmos-sdk"))?;
-    grpc_query::set_sdk_v053(true)
-        .map_err(|_| errors::logic("queries are those of another cosmos-sdk"))
+    x_ante::signing::set_descriptors(&DESCRIPTORS).map_err(errors::logic)
 }
 
 /// `StakingKeeper.SetHooks` in Gaia's order.

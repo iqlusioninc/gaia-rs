@@ -12,6 +12,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+cosmos-sdk-slashing.workspace = true
 base64.workspace = true
 blst.workspace = true
 celestia-core-proto.workspace = true

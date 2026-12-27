@@ -1,7 +1,10 @@
 # gaia-rs
 
 A Rust implementation of the Cosmos Hub, built on the crates of
-[celestia-rs](https://github.com/celestiaorg/celestia-rs).
+[celestia-rs](https://github.com/celestiaorg/celestia-rs) and
+[cosmos-sdk-rs](https://github.com/iqlusioninc/cosmos-sdk-rs). Gaia v29
+selects the upstream SDK v0.53.9 for store keys, vote accounting, signatures
+and query rules. The app supplies Hub-specific hooks and module wiring.
 
 **Status: early.** Today this verifies blocks read from an untrusted RPC server,
 restores the Hub's state from a snapshot, and executes blocks with the more

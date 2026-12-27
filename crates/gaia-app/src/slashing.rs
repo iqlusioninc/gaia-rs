@@ -1,18 +1,14 @@
-//! `x/slashing`'s begin blocker. Celestia moved the bitmap of missed blocks to
-//! another key, so the shared one does not find Gaia's.
+//! Gaia's x/slashing begin blocker. The shared SDK supplies the window
+//! cursor, key layout and bitmap codec. Gaia owns the events and penalties.
 
+use cosmos_sdk_slashing::{CHUNK_BITS, Chunk, MissedBlocks};
 use sdk::error::sdk as errors;
 use sdk::event::event;
 use sdk::{Context, Result};
 use x_slashing::STORE_KEY;
 use x_staking::addr::cons_to_string;
 
-const MISSED_BLOCKS: u8 = 2;
-/// Bits in a chunk of the bitmap.
-const CHUNK_BITS: i64 = 1024;
-/// A chunk is stored as its number of bits, then big-endian words of 64 bits.
-const CHUNK_HEADER: usize = 8;
-const CHUNK_LEN: usize = CHUNK_HEADER + 1024 / 8;
+const MISSED: MissedBlocks = MissedBlocks::for_sdk(crate::SDK_VERSION);
 
 pub(crate) fn begin_block(ctx: &mut Context<'_>) -> Result<()> {
     for vote in ctx.vote_infos.clone() {
@@ -32,12 +28,16 @@ fn handle_signature(ctx: &mut Context<'_>, address: &[u8], power: i64, missed: b
         .ok_or_else(x_slashing::errors::no_signing_info_found)?;
     let params = x_slashing::get_params(ctx)?;
     let window = params.signed_blocks_window;
-    let index = info
-        .index_offset
-        .checked_rem(window)
+    let vote = MISSED
+        .position(
+            window,
+            ctx.header.height,
+            info.start_height,
+            info.index_offset,
+        )
         .ok_or_else(|| errors::logic("the window of signed blocks is empty"))?;
-    info.index_offset += 1;
-    if set_missed(ctx, address, index, missed)? {
+    info.index_offset = vote.next_offset;
+    if set_missed(ctx, address, vote.index, missed)? {
         info.missed_blocks_counter += if missed { 1 } else { -1 };
     }
 
@@ -74,7 +74,7 @@ fn handle_signature(ctx: &mut Context<'_>, address: &[u8], power: i64, missed: b
             sdk::time::add_duration(&ctx.header.time, &params.downtime_jail_duration);
         info.missed_blocks_counter = 0;
         info.index_offset = 0;
-        let mut chunks = ctx.prefix_iter(STORE_KEY, &bitmap_key(address))?;
+        let mut chunks = ctx.prefix_iter(STORE_KEY, &bitmap_key(address)?)?;
         while let Some((key, _)) = chunks.next(ctx)? {
             ctx.delete(STORE_KEY, &key)?;
         }
@@ -89,33 +89,32 @@ fn is_jailed(ctx: &mut Context<'_>, address: &[u8]) -> Result<bool> {
 }
 
 /// `ValidatorMissedBlockBitmapPrefixKey`.
-fn bitmap_key(address: &[u8]) -> Vec<u8> {
-    [&[MISSED_BLOCKS], &*sdk::codec::length_prefixed(address)].concat()
+fn bitmap_key(address: &[u8]) -> Result<Vec<u8>> {
+    MISSED
+        .validator_prefix(address)
+        .map_err(|e| errors::logic(e.to_string()))
 }
 
-/// Records whether a validator missed the block at `index` of the window.
-/// Returns whether that differs from what was recorded there.
+/// Record the vote, writing only when it differs from the previous window.
 fn set_missed(ctx: &mut Context<'_>, address: &[u8], index: i64, missed: bool) -> Result<bool> {
-    let mut key = bitmap_key(address);
-    key.extend((index / CHUNK_BITS).to_le_bytes());
-    let mut chunk = ctx.get(STORE_KEY, &key)?.unwrap_or_else(|| {
-        let mut chunk = vec![0; CHUNK_LEN];
-        chunk[..CHUNK_HEADER].copy_from_slice(&CHUNK_BITS.to_be_bytes());
-        chunk
-    });
+    let key = MISSED
+        .key(address, index)
+        .map_err(|e| errors::logic(e.to_string()))?;
+    let stored = ctx.get(STORE_KEY, &key)?;
     let bit = usize::try_from(index % CHUNK_BITS).map_err(|e| errors::logic(e.to_string()))?;
-    // The bytes of a word are in reverse order.
-    let byte = CHUNK_HEADER + ((bit / 8) ^ 7);
-    let mask = 1 << (bit % 8);
-    if chunk.len() != CHUNK_LEN {
-        return Err(errors::logic("failed to decode bitmap chunk"));
+    let mut chunk = stored
+        .as_deref()
+        .map(Chunk::from_fixed)
+        .transpose()
+        .map_err(|e| errors::logic(e.to_string()))?
+        .unwrap_or_default();
+    let changed = chunk
+        .set(bit, missed)
+        .map_err(|e| errors::logic(e.to_string()))?;
+    if changed {
+        ctx.set(STORE_KEY, key, chunk.encode())?;
     }
-    if (chunk[byte] & mask != 0) == missed {
-        return Ok(false);
-    }
-    chunk[byte] ^= mask;
-    ctx.set(STORE_KEY, key, chunk)?;
-    Ok(true)
+    Ok(changed)
 }
 
 #[cfg(test)]
@@ -134,12 +133,29 @@ mod tests {
     const DELEGATOR: [u8; 20] = [1; 20];
 
     fn missed_chunks(ctx: &mut Context<'_>, address: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)> {
-        let mut chunks = ctx.prefix_iter(STORE_KEY, &bitmap_key(address)).unwrap();
+        let mut chunks = ctx
+            .prefix_iter(STORE_KEY, &bitmap_key(address).unwrap())
+            .unwrap();
         let mut found = vec![];
         while let Some(chunk) = chunks.next(ctx).unwrap() {
             found.push(chunk);
         }
         found
+    }
+
+    /// Gaia's own begin blocker and the shared keeper hooks see the same
+    /// keys on all workers, independent of the app version in the header.
+    #[test]
+    fn keeper_hooks_use_the_upstream_layout() {
+        crate::configure_shared_crates().unwrap();
+        let address = [9; 20];
+        assert_eq!(sdk::version::sdk_version(1), crate::SDK_VERSION);
+        assert_eq!(
+            x_slashing::missed_bitmap_key(&address, 1),
+            MISSED.key(&address, 1025).unwrap()
+        );
+        let worker = std::thread::spawn(|| sdk::version::sdk_version(9));
+        assert_eq!(worker.join().unwrap(), crate::SDK_VERSION);
     }
 
     #[test]
