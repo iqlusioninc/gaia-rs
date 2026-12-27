@@ -159,11 +159,47 @@ fn rejects_bad_snapshots_and_leaves_nothing() {
         fs::write(dir.join("1"), chunk).unwrap();
     };
     let remove: Damage = |dir| fs::remove_file(dir.join("1")).unwrap();
-    let cases: [Case<'_>; 9] = [
-        ("app hash is", &all_code(), none, 4, &[0; 32], &STORES),
-        ("not 5", &all_code(), none, 5, &app_hash, &STORES),
+    let wrong_hash: Damage = |dir| {
+        let path = dir.join(DESCRIPTOR_FILE);
+        let mut descriptor = Snapshot::decode(fs::read(&path).unwrap().as_slice()).unwrap();
+        descriptor.hash[0] ^= 1;
+        fs::write(path, descriptor.encode_to_vec()).unwrap();
+    };
+    let mut trailing = all_code();
+    if let Some(Item::ExtensionPayload(item)) = trailing.last_mut() {
+        item.payload.push(1);
+    }
+    let mut duplicate = all_code();
+    duplicate.push(duplicate.last().unwrap().clone());
+    let cases: [Case<'_>; 12] = [
         (
-            "chunk 1 has another",
+            "snapshot hash mismatch",
+            &all_code(),
+            wrong_hash,
+            4,
+            &app_hash,
+            &STORES,
+        ),
+        (
+            "extra bytes after code",
+            &trailing,
+            none,
+            4,
+            &app_hash,
+            &STORES,
+        ),
+        ("duplicate", &duplicate, none, 4, &app_hash, &STORES),
+        ("app hash is", &all_code(), none, 4, &[0; 32], &STORES),
+        (
+            "expected height 5",
+            &all_code(),
+            none,
+            5,
+            &app_hash,
+            &STORES,
+        ),
+        (
+            "chunk 1 hash mismatch",
             &all_code(),
             flip,
             4,
