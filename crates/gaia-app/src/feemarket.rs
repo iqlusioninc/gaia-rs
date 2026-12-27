@@ -16,8 +16,11 @@ const STORE: &str = "feemarket";
 const PARAMS_KEY: &[u8] = &[1];
 const STATE_KEY: &[u8] = &[2];
 const ENABLED_HEIGHT_KEY: &[u8] = &[3];
-/// How many blocks are allowed for the price's window here. Go has no limit.
-const MAX_WINDOW: usize = 1_000_000;
+/// The largest window whose memory, 32 GiB, a node should have. Go crashes
+/// without it.
+const MAX_WINDOW: u64 = 1 << 32;
+/// The largest value that the SDK's stores take.
+const MAX_VALUE: usize = (1 << 31) - 1;
 /// The largest window that Go tries to have memory for. It panics above that.
 const MAX_ALLOCATED: u64 = (1 << 48) / 8;
 /// The module account that holds a transaction's fee while it runs.
@@ -115,10 +118,14 @@ pub(crate) fn update_params(ctx: &mut Context<'_>, msg: &MsgParams) -> Result<Ms
         let log = "runtime error: makeslice: len out of range";
         return Err(sdk::error::go_panic(log));
     }
-    let window = usize::try_from(new.window)
-        .ok()
-        .filter(|window| *window <= MAX_WINDOW)
-        .ok_or_else(|| unsupported("a very long window of the fee market"))?;
+    if new.window > MAX_WINDOW {
+        return Err(unsupported("a window that needs over 32 GiB of memory"));
+    }
+    let window = usize::try_from(new.window).map_err(|e| sdk::error::go_panic(e.to_string()))?;
+    // Go writes at least a byte for each block.
+    if window > MAX_VALUE {
+        return Err(too_large());
+    }
     let old: Params = load(ctx, STORE, PARAMS_KEY)?;
     if !old.enabled && new.enabled {
         let height = ctx.height().to_string().into_bytes();
@@ -131,8 +138,19 @@ pub(crate) fn update_params(ctx: &mut Context<'_>, msg: &MsgParams) -> Result<Ms
         window: vec![0; window],
         index: 0,
     };
-    ctx.set(STORE, STATE_KEY.to_vec(), state.encode_to_vec())?;
+    save(ctx, &state)?;
     Ok(MsgParamsResponse {})
+}
+
+fn save(ctx: &mut Context<'_>, state: &State) -> Result<()> {
+    if state.encoded_len() > MAX_VALUE {
+        return Err(too_large());
+    }
+    ctx.set(STORE, STATE_KEY.to_vec(), state.encode_to_vec())
+}
+
+fn too_large() -> SdkError {
+    sdk::error::go_panic("value is too large")
 }
 
 fn dec(bytes: &[u8]) -> math::Result<LegacyDec> {
@@ -186,17 +204,22 @@ fn base_gas_price(state: &State, params: &Params, current: u64) -> math::Result<
 }
 
 /// Updates the learning rate, then the price, then moves to the next slot of
-/// the window. `None` if the window is empty or the index is outside it.
+/// the window. `None` if Go divides by zero when it logs the utilization, from
+/// which it does not recover.
 fn next(mut state: State, params: &Params) -> Option<State> {
-    let index = usize::try_from(state.index).ok()?;
-    let current = *state.window.get(index)?;
+    if state.window.is_empty() || params.max_block_utilization == 0 {
+        return None;
+    }
+    let index = usize::try_from(state.index).ok();
+    let current = index.and_then(|index| state.window.get(index).copied());
     // Go recovers from any arithmetic panic by using the minimum.
     state.learning_rate = learning_rate(&state, params)
         .map_or_else(|_| params.min_learning_rate.clone(), |rate| rate.marshal());
-    state.base_gas_price = base_gas_price(&state, params, current)
-        .map_or_else(|_| params.min_base_gas_price.clone(), |p| p.marshal());
-    let index = (index + 1) % state.window.len();
-    state.index = index as u64;
+    state.base_gas_price = current
+        .and_then(|current| base_gas_price(&state, params, current).ok())
+        .map_or_else(|| params.min_base_gas_price.clone(), |p| p.marshal());
+    state.index = state.index.wrapping_add(1) % state.window.len() as u64;
+    let index = usize::try_from(state.index).ok()?;
     *state.window.get_mut(index)? = 0;
     Some(state)
 }
@@ -485,7 +508,7 @@ pub(crate) fn pay_fee(ctx: &mut Context<'_>, tx: &Tx) -> Result<()> {
         ))
         .wrap("unable to update fee market state"));
     }
-    ctx.set(STORE, STATE_KEY.to_vec(), state.encode_to_vec())
+    save(ctx, &state)
 }
 
 /// `UpdateFeeMarket`.
@@ -495,13 +518,17 @@ pub(crate) fn end_block(ctx: &mut Context<'_>) -> Result<()> {
         return Ok(());
     }
     let state = next(load(ctx, STORE, STATE_KEY)?, &params)
-        .ok_or_else(|| errors::logic("feemarket: index outside the window"))?;
-    ctx.set(STORE, STATE_KEY.to_vec(), state.encode_to_vec())
+        .ok_or_else(|| sdk::error::go_panic("division by zero"))?;
+    save(ctx, &state)
 }
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "tests fail by panicking")]
 mod tests {
+    use sdk::store::{Kind, MultiStore};
+    use sdk::{ExecMode, Header};
+    use sha2::{Digest, Sha256};
+
     use super::*;
 
     fn d(s: &str) -> Vec<u8> {
@@ -568,13 +595,81 @@ mod tests {
 
     #[test]
     fn falls_back_to_the_minimum_like_go() {
-        // Division by zero.
-        let params = Params {
-            max_block_utilization: 0,
+        let crowded = |max_block_utilization| Params {
+            max_block_utilization,
+            min_learning_rate: d("0.3"),
             ..params()
         };
-        let next = next(state(&[0]), &params).unwrap();
-        assert_eq!(next.learning_rate, params.min_learning_rate);
-        assert_eq!(next.base_gas_price, params.min_base_gas_price);
+        // The target is zero.
+        let next = |params| super::next(state(&[0]), &params);
+        let state = next(crowded(1)).unwrap();
+        assert_eq!(state.base_gas_price, params().min_base_gas_price);
+        // Go halts.
+        assert_eq!(next(crowded(0)), None);
+    }
+
+    #[test]
+    fn updates_as_gaia_does() {
+        let fixtures = include_str!("../testdata/market_blocks.json");
+        crate::go_cases::repeat(fixtures, 1_700_000_000);
+    }
+
+    /// Runs a proposal's message with this window. The hashes of the state then
+    /// and after the block, or a panic, are from Gaia v29.2.1.
+    fn state_with(window: u64, check: impl FnOnce(&mut Context<'_>, Result<()>)) {
+        crate::configure_shared_crates().unwrap();
+        let mut stores = MultiStore::new();
+        stores.mount(STORE, Kind::Iavl).unwrap();
+        let ctx = &mut Context::new(&mut stores, Header::default(), ExecMode::Finalize);
+        ctx.set(STORE, PARAMS_KEY.to_vec(), params().encode_to_vec())
+            .unwrap();
+        let one = || d("1");
+        let new = Params {
+            alpha: one(),
+            beta: one(),
+            gamma: d("0.25"),
+            delta: one(),
+            min_base_gas_price: one(),
+            min_learning_rate: one(),
+            max_learning_rate: one(),
+            max_block_utilization: 30_000_000,
+            window,
+            fee_denom: "stake".into(),
+            enabled: true,
+            distribute_fees: false,
+        };
+        let msg = MsgParams {
+            params: Some(new),
+            authority: x_staking::msgs::gov_authority().unwrap(),
+        };
+        let result = update_params(ctx, &msg).map(|_| ());
+        check(ctx, result);
+    }
+
+    #[test]
+    fn takes_long_windows() {
+        let hash = |ctx: &mut Context<'_>| {
+            let state = ctx.get(STORE, STATE_KEY).unwrap().unwrap();
+            hex::encode(Sha256::digest(state))
+        };
+        state_with(3_000_000, |ctx, result| {
+            result.unwrap();
+            let expected = "53c026e0ec0afea6a65048bb9dde32897462b27073bfd7f9275286c5f39f310f";
+            assert_eq!(hash(ctx), expected);
+            end_block(ctx).unwrap();
+            let expected = "f5476616878da731428900e5002588de0d94b29e830c06f34b60061f4468c120";
+            assert_eq!(hash(ctx), expected);
+        });
+    }
+
+    #[test]
+    fn refuses_windows_that_do_not_fit() {
+        for window in [1 << 31, MAX_WINDOW, MAX_ALLOCATED + 1] {
+            state_with(window, |_, result| assert!(result.unwrap_err().is_panic()));
+            assert_eq!(crate::UNSUPPORTED.take(), None);
+        }
+        // This depends on the memory of the node.
+        state_with(MAX_WINDOW + 1, |_, result| assert!(result.is_err()));
+        assert!(crate::UNSUPPORTED.take().is_some());
     }
 }
