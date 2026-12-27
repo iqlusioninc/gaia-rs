@@ -171,3 +171,68 @@ fn proves_present_and_absent_keys() {
         assert!(get(&source, b"\x00uatom").is_err());
     }
 }
+
+#[test]
+fn checks_the_trust_settings_before_fetching_a_block() {
+    let source = Recorded(BTreeMap::new());
+    let hash = [0; 32];
+    let invalid = |height, hash: &[u8], config| {
+        Follower::new(&source, height, hash, config)
+            .unwrap_err()
+            .to_string()
+    };
+    let config = Config::default();
+    assert!(invalid(0, &hash, config).contains("trust height"));
+    assert!(invalid(HEIGHT, &hash[..31], config).contains("32-byte"));
+    for trusting_period_ns in [-1, 0, 21 * 24 * 3600 * 1_000_000_000_i64] {
+        let bad = Config {
+            trusting_period_ns,
+            ..config
+        };
+        assert!(invalid(HEIGHT, &hash, bad).contains("trust period"));
+    }
+    let bad = Config {
+        max_clock_drift_ns: -1,
+        ..config
+    };
+    assert!(invalid(HEIGHT, &hash, bad).contains("negative clock drift"));
+}
+
+#[test]
+fn checks_the_abci_response_before_using_a_proof() {
+    let app_hash = app_hash();
+    let path = format!(
+        "/abci_query?path=%22/store/bank/key%22&data=0x007561746f6d&height={HEIGHT}&prove=true"
+    );
+    let cases: [(&str, Value, &str); 6] = [
+        ("/response/code", 1.into(), "ABCI query failed"),
+        (
+            "/response/height",
+            (HEIGHT - 1).to_string().into(),
+            "response height",
+        ),
+        ("/response/height", Value::Null, "response height"),
+        ("/response/key", "AA==".into(), "response key"),
+        (
+            "/response/proofOps/ops/0/type",
+            "ics23:simple".into(),
+            "IAVL proof",
+        ),
+        (
+            "/response/proofOps/ops/1/type",
+            "ics23:iavl".into(),
+            "multistore proof",
+        ),
+    ];
+    for (pointer, value, expected) in cases {
+        let source = Recorded::tampered(&path, pointer, value);
+        let error = state::get(&source, "bank", b"\x00uatom", HEIGHT, &app_hash).unwrap_err();
+        assert!(error.to_string().contains(expected), "{pointer}: {error}");
+    }
+
+    let path =
+        format!("/abci_query?path=%22/store/bank/key%22&data=0x00&height={HEIGHT}&prove=true");
+    let source = Recorded::tampered(&path, "/response/height", HEIGHT - 1);
+    let error = state::store_roots(&source, &state::STORES_V29, HEIGHT, &app_hash).unwrap_err();
+    assert!(error.to_string().contains("response height"), "{error}");
+}

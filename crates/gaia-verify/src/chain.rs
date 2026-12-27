@@ -72,6 +72,16 @@ impl Follower {
         trusted_hash: &[u8],
         config: Config,
     ) -> Result<Self> {
+        ensure!(height > 0, "trust height must be positive");
+        ensure!(
+            trusted_hash.len() == 32,
+            "expected a 32-byte checkpoint hash"
+        );
+        ensure!(
+            (1..21 * 24 * 3600 * SECOND_NS).contains(&config.trusting_period_ns),
+            "trust period must be positive and below 21 days"
+        );
+        ensure!(config.max_clock_drift_ns >= 0, "negative clock drift");
         let block = source::light_block(source, height)?;
         block
             .validate_basic(CHAIN_ID)
@@ -127,6 +137,16 @@ impl Follower {
         )
         .map_err(|e| anyhow!("header {height}: {e}"))?;
         let head = header(&next)?;
+        let parent = self
+            .trusted
+            .commit
+            .as_ref()
+            .context("missing trusted commit")?;
+        ensure!(
+            head.last_block_id == parent.block_id,
+            "block {height} does not extend the trusted block"
+        );
+        ensure!(head.app_hash.len() == 32, "invalid app hash at {height}");
         let signed_id = &next.commit.as_ref().context("no commit")?.block_id;
 
         let txs = check_block(source, height, signed_id)?;
