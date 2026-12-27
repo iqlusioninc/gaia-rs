@@ -152,7 +152,10 @@ fn with_chain<T>(run: impl FnOnce(&mut Context<'_>, &Contracts) -> T) -> T {
     for store in [STORE, x_bank::STORE_KEY, x_auth::STORE_KEY, "ibc"] {
         stores.mount(store, Kind::Iavl).unwrap();
     }
-    let ctx = &mut Context::new(&mut stores, Header::default(), ExecMode::Finalize);
+    let mut header = Header::default();
+    // Contracts cannot run in a block without a time.
+    header.time.nanos = 1;
+    let ctx = &mut Context::new(&mut stores, header, ExecMode::Finalize);
     let params = Params {
         default_send_enabled: true,
         ..Params::default()

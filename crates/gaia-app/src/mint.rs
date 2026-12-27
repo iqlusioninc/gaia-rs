@@ -1,5 +1,7 @@
 //! cosmos-sdk `x/mint`.
 
+pub(crate) mod queries;
+
 pub(crate) use celestia_proto::cosmos::mint::v1beta1::MsgUpdateParams;
 use celestia_proto::cosmos::mint::v1beta1::MsgUpdateParamsResponse;
 use math::{Int, LegacyDec};

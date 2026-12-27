@@ -13,7 +13,7 @@ use crate::{CODE_EXTENSIONS, DESCRIPTOR_FILE, Restored, restore};
 
 /// Where a state directory keeps its snapshots, each in a directory named by
 /// its height, like an unpacked archive of `gaiad snapshots dump`.
-const SNAPSHOTS: &str = "snapshots";
+pub(crate) const SNAPSHOTS: &str = "snapshots";
 /// A snapshot that is being received.
 const INCOMING: &str = "incoming";
 /// Where a snapshot is restored, and the state that comes of it.
@@ -213,7 +213,7 @@ impl Incoming {
     }
 }
 
-fn remove(dir: &Path) -> Result<()> {
+pub(crate) fn remove(dir: &Path) -> Result<()> {
     if dir.exists() {
         fs::remove_dir_all(dir).with_context(|| format!("remove {}", dir.display()))?;
     }
