@@ -111,12 +111,13 @@ fn validators_at(source: &dyn Source, height: i64) -> Result<ValidatorSet> {
         );
         let list = answer["validators"].as_array().context("validators")?;
         let count = usize::try_from(int(&answer["count"])?)?;
-        // Each previous page was full, or the loop already returned.
+        // Servers may impose a smaller page size. Require forward
+        // progress without accepting more than we asked for.
         let remaining = total
             .checked_sub(validators.len())
             .context("too many validators")?;
         ensure!(
-            count == list.len() && count == remaining.min(VALIDATORS_PER_PAGE),
+            count == list.len() && (1..=remaining.min(VALIDATORS_PER_PAGE)).contains(&count),
             "wrong validator count on page {page}"
         );
         for v in list {

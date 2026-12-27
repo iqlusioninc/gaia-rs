@@ -390,9 +390,9 @@ fn pins_validator_pages_and_params_to_the_requested_height() -> Result<()> {
         assert!(e.to_string().contains(reason), "{e}");
         assert_eq!(follower.trusted_header()?.height, HEIGHT);
     }
-    // A short nonfinal page and an extra record both disagree with the
+    // An empty page and an extra record both disagree with the
     // requested page boundaries, even when count matches the array.
-    for n in [99, 101] {
+    for n in [0, 101] {
         let mut bad = Recorded::load();
         let page = bad.0.get_mut(first).context("missing fixture")?;
         page["count"] = Value::from(n);
@@ -401,6 +401,20 @@ fn pins_validator_pages_and_params_to_the_requested_height() -> Result<()> {
         assert!(e.to_string().contains("wrong validator count"), "{e}");
         assert_eq!(follower.trusted_header()?.height, HEIGHT);
     }
-    assert_eq!(follower.advance(&good, NOW)?.height, HEIGHT + 1);
+    // The Celestia HTTP provider accepts servers that lower per_page.
+    // Return the same authenticated set in two pages of 90 instead of
+    // the usual 100 and 80.
+    let mut smaller = good;
+    let head = smaller.0.get_mut(first).context("first page")?;
+    let mut rest = head["validators"]
+        .as_array_mut()
+        .context("first list")?
+        .split_off(90);
+    head["count"] = Value::from(90);
+    let tail = smaller.0.get_mut(second).context("second page")?;
+    rest.append(tail["validators"].as_array_mut().context("second list")?);
+    tail["validators"] = Value::Array(rest);
+    tail["count"] = Value::from(90);
+    assert_eq!(follower.advance(&smaller, NOW)?.height, HEIGHT + 1);
     Ok(())
 }
