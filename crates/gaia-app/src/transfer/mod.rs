@@ -5,6 +5,7 @@ pub(crate) mod channels;
 pub(crate) mod encoding;
 mod format;
 pub(crate) mod forward;
+pub(crate) mod queries;
 pub(crate) mod send;
 pub(crate) mod v2;
 

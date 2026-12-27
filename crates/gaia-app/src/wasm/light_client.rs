@@ -19,11 +19,12 @@ use x_ibc::errors::client as client_errors;
 use x_ibc::{height, host};
 
 pub(crate) mod code;
+pub(crate) mod queries;
 
 use super::request::Request;
 use super::response::{self, ContractResult, Response};
 use super::vm::{Contracts, Host, Keys, Owner};
-use super::{Env, PINNED_INSTANCE_COST, charge, go_json, query, vm_gas_left};
+use super::{Env, PINNED_INSTANCE_COST, charge, go_json, nanoseconds, query, vm_gas_left};
 use crate::go_json::{self as json, Bytes, List, structs};
 use crate::ibc::{self, MsgUpgradeClient, Status, check_later, read_as};
 
@@ -263,6 +264,9 @@ impl WasmClient<'_> {
     ) -> Called<R> {
         // Unlike in wasmd, this is before the cost of loading the contract.
         let gas_limit = vm_gas_left(ctx);
+        if nanoseconds(ctx) < 0 {
+            return Err(go_panic("block (unix) time must never be negative "));
+        }
         let env = Env::new(ctx, None, self.id.to_owned());
         let env = go_json(&env).map_err(|failure| failure.error)?;
         charge(ctx, PINNED_INSTANCE_COST, reason)?;
