@@ -79,7 +79,7 @@ long range of blocks. This decides whether the later stages are worth doing.
    they are asked. Most cases are states or messages that do not fit.
    And with 455 messages about upgrading such clients, and about replacing one
    that is frozen or expired. The contracts there are also stand-ins.
-   And with 3,566 messages with a query by an interchain account, of all 49 that
+   And with 3,782 messages with a query by an interchain account, of all 49 that
    Gaia allows. For these the test also compares the answers, and the gas of those
    that fail without a panic.
    And with about 700 queries that a contract makes, of every kind that Gaia
@@ -124,7 +124,6 @@ long range of blocks. This decides whether the later stages are worth doing.
    acknowledge later, coins that they burn, and tokenfactory's JSON messages
    other than minting and burning.
    Anything else stops the block:
-   - Queries by an interchain account for a page whose key is present but empty.
    - An upgrade itself. Blocks between scheduling one and its height run.
    - Transactions while the fee market is off.
    - Storing packed code that is corrupt, for which Go's error has where, or that

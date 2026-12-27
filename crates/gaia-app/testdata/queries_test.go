@@ -7,6 +7,7 @@
 package clientcode
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
@@ -319,6 +320,12 @@ func TestQueries(t *testing.T) {
 		}
 		for _, page := range pages {
 			ask(path, request(page))
+		}
+		// Go would not write a key that is empty. To it, that is no key.
+		data, page := marshal(request(&query.PageRequest{Limit: 1})), []byte{2, 0x18, 1}
+		require.Equal(t, 1, bytes.Count(data, page))
+		for _, other := range [][]byte{{0x0a, 0}, {0x0a, 0, 0x10, 1}, {0x0a, 0, 0x28, 1}, {0x0a, 0, 0x18, 2, 0x28, 1}, {0x0a, 0, 0x10, 1, 0x18, 1, 0x20, 1, 0x28, 1}, {0x0a, 1, 7, 0x0a, 0, 0x10, 1}} {
+			raw(fmt.Sprintf("%s %v with the page %x", path, request(nil), other), hosttypes.QueryRequest{Path: path, Data: bytes.Replace(data, page, append([]byte{byte(len(other))}, other...), 1)})
 		}
 	}
 	addresses := []string{"", " ", "cosmos1", "cosmos1abc", vals[0].String(), str(user), str(relayer), str(module("nobody"))}
