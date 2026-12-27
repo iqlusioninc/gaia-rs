@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 
 use super::{STORE, address_key, error};
 
-const RECORD: u8 = 1;
+pub(super) const RECORD: u8 = 1;
 const BY_OWNER: &[u8] = &[2];
 const BY_DENOM: &[u8] = &[3];
 const LAST_ID: &[u8] = &[4];
@@ -30,15 +30,7 @@ pub(super) struct TokenizeShareRecord {
 impl TokenizeShareRecord {
     /// A record with the next number, which [`add`] stores.
     pub(super) fn next(ctx: &mut Context<'_>, owner: &str, validator: &str) -> Result<Self> {
-        let last = match ctx.get(STORE, LAST_ID)? {
-            Some(bytes) => u64::from_be_bytes(
-                bytes
-                    .try_into()
-                    .map_err(|_| errors::logic("liquid: last record number"))?,
-            ),
-            None => 0,
-        };
-        let id = last.wrapping_add(1);
+        let id = last_id(ctx)?.wrapping_add(1);
         ctx.set(STORE, LAST_ID.to_vec(), id.to_be_bytes().to_vec())?;
         Ok(Self {
             id,
@@ -65,6 +57,15 @@ impl TokenizeShareRecord {
     }
 }
 
+pub(super) fn last_id(ctx: &mut Context<'_>) -> Result<u64> {
+    let Some(bytes) = ctx.get(STORE, LAST_ID)? else {
+        return Ok(0);
+    };
+    let bytes = bytes.try_into();
+    let bytes = bytes.map_err(|_| errors::logic("liquid: last record number"))?;
+    Ok(u64::from_be_bytes(bytes))
+}
+
 fn key(id: u64) -> Vec<u8> {
     codec::key(&[&[RECORD], &id.to_be_bytes()])
 }
@@ -89,11 +90,22 @@ fn id_value(value: u64) -> Vec<u8> {
 
 pub(super) fn get(ctx: &mut Context<'_>, id: u64) -> Result<Option<TokenizeShareRecord>> {
     ctx.get(STORE, &key(id))?
-        .map(|bytes| {
-            TokenizeShareRecord::decode(bytes.as_slice())
-                .map_err(|e| errors::logic(format!("liquid: {e}")))
-        })
+        .map(|bytes| decode(&bytes))
         .transpose()
+}
+
+fn decode(record: &[u8]) -> Result<TokenizeShareRecord> {
+    TokenizeShareRecord::decode(record).map_err(|e| errors::logic(format!("liquid: {e}")))
+}
+
+/// `GetAllTokenizeShareRecords`.
+pub(super) fn all(ctx: &mut Context<'_>) -> Result<Vec<TokenizeShareRecord>> {
+    let mut all = vec![];
+    let mut stored = ctx.prefix_iter(STORE, &[RECORD])?;
+    while let Some((_, record)) = stored.next(ctx)? {
+        all.push(decode(&record)?);
+    }
+    Ok(all)
 }
 
 /// `GetTokenizeShareRecord`.

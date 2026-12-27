@@ -8,6 +8,7 @@ use celestia_core_proto::abci::{ExecTxResult, Misbehavior};
 use celestia_core_proto::tendermint::types::EvidenceParams;
 use celestia_proto::Any;
 use cosmwasm_std::Binary;
+use grpc_query::QueryError;
 use kvstore::GasMeter;
 use kvstore::unwind::{self, Unwind};
 use prost::Message;
@@ -142,10 +143,15 @@ fn state(ctx: &mut Context<'_>) -> State {
     all
 }
 
+fn is_query(kind: &str) -> bool {
+    kind.contains(".Query/")
+}
+
 /// Runs a message like a transaction does, without a limit if it is zero. Also
 /// returns the gas that this takes.
 fn run(
     ctx: &mut Context<'_>,
+    contracts: &Contracts,
     router: &Router<'_>,
     message: &Any,
     limit: u64,
@@ -178,6 +184,9 @@ fn run(
             crate::upgrade::pre_block(ctx, node).map(|()| vec![])
         }
         "FeeMarket" => crate::feemarket::end_block(ctx).map(|()| vec![]),
+        path if is_query(path) => crate::query::answer(ctx, contracts, path, &message.value)
+            .unwrap_or_else(|| Err(QueryError::Plain("not implemented".into())))
+            .map_err(crate::query::to_sdk),
         _ => router.handle(ctx, message).map(|answer| answer.value),
     });
     let result = match (unwound, result) {
@@ -186,6 +195,9 @@ fn run(
             Err(SdkError::new("sdk", 11, location))
         }
         (Some(Unwind::Panic(log)), Err(e)) if e.is_panic() && e.log.contains(&log) => Err(e),
+        (Some(Unwind::Panic(log)), _) if is_query(&message.type_url) => {
+            Err(QueryError::Panic(log).to_sdk())
+        }
         (Some(Unwind::Panic(log)), _) => Err(SdkError::new("undefined", 111_222, log)),
         (None, result) => result,
     };
@@ -237,7 +249,7 @@ pub(crate) fn repeat(fixtures: &str, seconds: i64) {
         for limited in &case.limits {
             let branch = ctx.branch();
             let depth = ctx.multistore().depth();
-            let (result, gas) = run(ctx, router, &message, limited.limit);
+            let (result, gas) = run(ctx, &contracts, router, &message, limited.limit);
             while ctx.multistore().depth() > depth {
                 ctx.multistore().discard_branch();
             }
@@ -265,16 +277,26 @@ pub(crate) fn repeat(fixtures: &str, seconds: i64) {
                 ));
             }
         }
-        let (result, mut gas) = run(ctx, router, &message, case.limit);
-        if ["Evidence", "FeeMarket", "Proposals", "Upgrade"].contains(&case.r#type.as_str()) {
-            // There is no limit or record of it when a block begins or ends,
-            // and Go reads some values more often.
+        let (result, mut gas) = run(ctx, &contracts, router, &message, case.limit);
+        let kind = &*case.r#type;
+        if ["Evidence", "FeeMarket", "Proposals", "Upgrade"].contains(&kind) || is_query(kind) {
+            // There is no limit or record of it in queries and when a block
+            // begins or ends, and Go reads some values more often.
             gas = case.gas;
         }
         let mut events = take_events(ctx);
         for (_, attributes) in &mut events {
             for (_, value) in attributes {
                 *value = as_json_has_it(value);
+            }
+        }
+        if is_query(kind) {
+            // What it stores is only for itself.
+            for (store, key, _) in state(ctx) {
+                ctx.delete(store, &key).unwrap();
+            }
+            for (store, key, value) in &before {
+                ctx.set(store, key.clone(), value.clone()).unwrap();
             }
         }
         let after = state(ctx);
@@ -319,8 +341,10 @@ pub(crate) fn repeat(fixtures: &str, seconds: i64) {
                 case.name, case.events, case.gas
             ));
         }
-        let is_query = case.r#type.ends_with(".MsgModuleQuerySafe");
-        if is_query && data.as_deref() != case.data.as_deref() {
+        let is_query = is_query(&case.r#type) || case.r#type.ends_with(".MsgModuleQuerySafe");
+        if is_query
+            && data.as_deref().unwrap_or_default() != case.data.as_deref().unwrap_or_default()
+        {
             differences.push(format!(
                 "{}: answered {} instead of {}",
                 case.name,

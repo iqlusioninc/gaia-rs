@@ -5,11 +5,19 @@
 //! [`Query::answer`] does the work on a view of the state that does not change,
 //! so that no block has to wait for it.
 
+mod types;
+
+pub(crate) use types::{run, types};
+
+use std::collections::HashSet;
 use std::path::Path;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{LazyLock, Mutex, PoisonError};
 
 use celestia_core_proto::abci::{RequestQuery, ResponseQuery};
 use celestia_core_proto::tendermint::crypto::{ProofOp, ProofOps};
+use celestia_proto::Any;
+use celestia_proto::cosmos::gov;
+use grpc_query::util::decode;
 use grpc_query::{QResult, QueryError};
 use kvstore::unwind::{self, Unwind};
 use multistore::VersionPin;
@@ -20,7 +28,10 @@ use sdk::store::MultiStore;
 use sdk::{Context, ExecMode, Header, Result, SdkError};
 
 use crate::wasm::{self, Contracts};
-use crate::{App, CODESPACE, SHARED_MODULE_RULES, UNSUPPORTED, ibc, liquid};
+use crate::{
+    App, CODESPACE, SHARED_MODULE_RULES, UNSUPPORTED, evidence, feemarket, ibc, ibc_v2, interchain,
+    liquid, mint, ratelimit, sdk_messages, tokenfactory, transfer,
+};
 
 /// The services of the shared crates that answer as Gaia does.
 const SHARED: &[&str] = &[
@@ -35,10 +46,22 @@ const SHARED: &[&str] = &[
     "/cosmos.slashing.v1beta1.Query/",
     "/cosmos.staking.v1beta1.Query/",
     "/cosmos.upgrade.v1beta1.Query/",
+    "/ibc.applications.interchain_accounts.host.v1.Query/",
     "/ibc.core.channel.v1.Query/",
     "/ibc.core.client.v1.Query/",
     "/ibc.core.connection.v1.Query/",
 ];
+
+/// The queries that a node of Gaia knows, from `testdata/query_paths_test.go`.
+static KNOWN: LazyLock<HashSet<&str>> =
+    LazyLock::new(|| include_str!("query/paths.txt").lines().collect());
+
+types! { "cosmwasm.wasm.v1"
+    QueryWasmLimitsConfigRequest {}
+    QueryWasmLimitsConfigResponse {
+        config: String = (string, tag = "1"),
+    }
+}
 
 /// `time.Time{}`, the year 1. A height from a snapshot has it in Go.
 const NO_TIME: Timestamp = Timestamp {
@@ -178,6 +201,9 @@ impl App {
                 "unknown query path"
             }));
         }
+        if KNOWN.contains(&*request.path) {
+            return self.view(chain_id, request).map(Box::new).map(Work::Module);
+        }
         let path = request.path.strip_prefix('/').unwrap_or(&request.path);
         let mut parts = path.split('/');
         match parts.next().unwrap_or_default() {
@@ -216,9 +242,6 @@ impl App {
                     "path should be p2p filter <addr|id> <parameter>",
                 )),
             },
-            service if service.contains('.') => {
-                self.view(chain_id, request).map(Box::new).map(Work::Module)
-            }
             _ => Err(errors::unknown_request("unknown query path")),
         }
     }
@@ -303,6 +326,10 @@ impl App {
     }
 }
 
+fn is_plain(error: &SdkError) -> bool {
+    (error.codespace, error.code) == ("undefined", 1)
+}
+
 fn no_proof() -> SdkError {
     store_error(
         7,
@@ -367,9 +394,19 @@ impl Query {
             Some(Err(error)) if error.is_panic() => failed(&error.to_sdk()),
             Some(Err(error)) => ResponseQuery {
                 height,
-                ..failed(&error.to_sdk())
+                ..failed(&to_sdk(error))
             },
         }
+    }
+}
+
+/// `gRPCErrorToSDKError`.
+pub(crate) fn to_sdk(error: QueryError) -> SdkError {
+    match error {
+        // An error that the SDK does not know, such as `errors.New`. Go tells
+        // it from one that has no code of its own.
+        QueryError::Sdk(error) if is_plain(&error) => QueryError::Plain(error.log).to_sdk(),
+        error => error.to_sdk(),
     }
 }
 
@@ -382,13 +419,93 @@ pub(crate) fn answer(
 ) -> Option<QResult<Vec<u8>>> {
     wasm::queries::answer(ctx, contracts, path, request)
         .or_else(|| wasm::query::answer_smart(ctx, contracts, path, request))
-        .or_else(|| liquid::queries::answer(ctx, path, request))
-        .or_else(|| ibc::queries::answer(ctx, contracts, path, request))
+        .or_else(|| wasm_limits(ctx, path, request))
+        .or_else(|| wasm::light_client::queries::answer(ctx, contracts, path, request))
+        .or_else(|| evidence::queries::answer(ctx, path, request))
+        .or_else(|| feemarket::queries::answer(ctx, path, request))
+        .or_else(|| ibc_v2::queries::answer(ctx, path, request))
+        .or_else(|| interchain::accounts::answer(ctx, path, request))
+        .or_else(|| liquid::queries::answer_outside(ctx, path, request))
+        .or_else(|| mint::queries::answer(ctx, path, request))
+        .or_else(|| ratelimit::queries::answer(ctx, path, request))
+        .or_else(|| tokenfactory::queries::answer(ctx, path, request))
+        .or_else(|| transfer::queries::answer(ctx, path, request))
         .or_else(|| {
             let is_shared = SHARED.iter().any(|service| path.starts_with(service));
-            let handler = is_shared.then(|| grpc_query::router().route(path))??;
-            Some(handler(ctx, request))
+            let handler = is_shared
+                .then(|| grpc_query::router().route(path))
+                .flatten();
+            let shared = |ctx: &mut Context<'_>, request: &[u8]| match handler {
+                Some(handler) => handler(ctx, request),
+                None => Err(errors::unknown_request("unknown query path").into()),
+            };
+            ibc::queries::answer_outside(ctx, contracts, path, request, shared)
+                .or_else(|| Some(as_in_gaia(path, handler?(ctx, request))))
         })
+}
+
+/// Gaia leaves wasmvm's limits as they are, and reports none.
+fn wasm_limits(ctx: &mut Context<'_>, path: &str, request: &[u8]) -> Option<QResult<Vec<u8>>> {
+    (path == "/cosmwasm.wasm.v1.Query/WasmLimitsConfig").then(|| {
+        run(ctx, request, |_, _: QueryWasmLimitsConfigRequest| {
+            let config = "{}".into();
+            Ok(QueryWasmLimitsConfigResponse { config })
+        })
+    })
+}
+
+/// The answer of Gaia's version of the SDK for that of Celestia's.
+fn as_in_gaia(path: &str, answer: QResult<Vec<u8>>) -> QResult<Vec<u8>> {
+    match (path, answer) {
+        ("/cosmos.distribution.v1beta1.Query/DelegationRewards", Err(QueryError::Sdk(error)))
+            if error == x_distribution::errors::no_delegation_exists() =>
+        {
+            Err(x_staking::errors::no_delegation().into())
+        }
+        ("/cosmos.gov.v1.Query/Proposal", Ok(answer)) => {
+            let mut response: gov::v1::QueryProposalResponse = decode(&answer)?;
+            if let Some(proposal) = &mut response.proposal {
+                proposal.messages.iter_mut().for_each(empty_removed);
+            }
+            Ok(response.encode_to_vec())
+        }
+        ("/cosmos.gov.v1.Query/Proposals", Ok(answer)) => {
+            let mut response: gov::v1::QueryProposalsResponse = decode(&answer)?;
+            for proposal in &mut response.proposals {
+                proposal.messages.iter_mut().for_each(empty_removed);
+            }
+            Ok(response.encode_to_vec())
+        }
+        ("/cosmos.gov.v1beta1.Query/Proposal", Ok(answer)) => {
+            let mut response: gov::v1beta1::QueryProposalResponse = decode(&answer)?;
+            if let Some(proposal) = &mut response.proposal {
+                proposal.content.iter_mut().for_each(empty_removed);
+            }
+            Ok(response.encode_to_vec())
+        }
+        ("/cosmos.gov.v1beta1.Query/Proposals", Ok(answer)) => {
+            let mut response: gov::v1beta1::QueryProposalsResponse = decode(&answer)?;
+            for proposal in &mut response.proposals {
+                proposal.content.iter_mut().for_each(empty_removed);
+            }
+            Ok(response.encode_to_vec())
+        }
+        (_, answer) => answer,
+    }
+}
+
+/// Gaia does not know what the messages of the interchain security contained,
+/// and leaves it out.
+fn empty_removed(message: &mut Any) {
+    if sdk_messages::is_removed(&message.type_url) {
+        message.value.clear();
+    } else if let Some(Ok(mut legacy)) = message.unpack::<gov::v1::MsgExecLegacyContent>()
+        && let Some(content) = legacy.content.as_mut()
+        && sdk_messages::is_removed(&content.type_url)
+    {
+        content.value.clear();
+        message.value = legacy.encode_to_vec();
+    }
 }
 
 impl KeyQuery {
@@ -485,6 +602,62 @@ mod tests {
     }
 
     #[test]
+    fn leaves_out_what_removed_messages_contain() {
+        let removed = Any {
+            type_url: format!("{}MsgRemoveConsumer", sdk_messages::REMOVED),
+            value: vec![1],
+        };
+        let empty = Any {
+            value: vec![],
+            ..removed.clone()
+        };
+        let legacy = |content: &Any| {
+            Any::pack(&gov::v1::MsgExecLegacyContent {
+                content: Some(content.clone()),
+                authority: "gov".into(),
+            })
+        };
+        let other = Any {
+            type_url: "/other".into(),
+            value: vec![1],
+        };
+        let answer = |messages| {
+            let proposal = gov::v1::Proposal {
+                id: 7,
+                messages,
+                ..gov::v1::Proposal::default()
+            };
+            let proposal = Some(proposal);
+            gov::v1::QueryProposalResponse { proposal }.encode_to_vec()
+        };
+        let before = answer(vec![removed.clone(), legacy(&removed), other.clone()]);
+        let after = answer(vec![empty.clone(), legacy(&empty), other]);
+        let path = "/cosmos.gov.v1.Query/Proposal";
+        assert_eq!(as_in_gaia(path, Ok(before)), Ok(after));
+    }
+
+    #[test]
+    fn knows_no_queries_of_ibc_v8() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = app(dir.path());
+        for path in [
+            "/ibc.core.channel.v1.Query/ChannelParams",
+            "/ibc.core.channel.v1.Query/Upgrade",
+            "/ibc.core.channel.v1.Query/UpgradeError",
+        ] {
+            let answer = ask(&app, path, b"", 0, false);
+            assert_eq!((answer.code, answer.height), (6, 0));
+            assert_eq!(answer.log, "unknown query path: unknown request");
+        }
+    }
+
+    #[test]
+    fn answers_as_gaia_does() {
+        let fixtures = include_str!("../testdata/module_queries.json");
+        crate::go_cases::repeat(fixtures, 1_700_000_000);
+    }
+
+    #[test]
     fn proves_what_is_stored() {
         let dir = tempfile::tempdir().unwrap();
         let app = app(dir.path());
@@ -549,7 +722,8 @@ mod tests {
             (params, -1, false, "sdk", 18),
             (params, 3, false, "sdk", 26),
             (params, 1, true, "sdk", 18),
-            ("/cosmos.other.v1.Query/Params", 0, false, CODESPACE, 1),
+            ("/cosmos.other.v1.Query/Params", 0, false, "sdk", 6),
+            ("/cosmos.tx.v1beta1.Service/GetTx", 0, false, CODESPACE, 1),
         ] {
             let answer = ask(&app, path, b"a", height, prove);
             assert_eq!(
