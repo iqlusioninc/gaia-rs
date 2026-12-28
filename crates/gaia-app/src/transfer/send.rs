@@ -431,12 +431,12 @@ pub(super) fn refund(
         )));
     }
     let (port, channel) = (&packet.source_port, &packet.source_channel);
-    let denom = Denom::parse(&data.denom)?;
+    let local = IbcGo::V10.refund_denom((port, channel), &data.denom);
+    let denom = Denom::from_trace(local.trace());
     let coin = relay::new_coin(&denom.local_name(), amount)?;
-    if denom.came_through(port, channel) {
-        mint(ctx, &coin, &sender)
-    } else {
-        release(ctx, port, channel, &coin, &sender)
+    match local.action {
+        ReceiveAction::Mint => mint(ctx, &coin, &sender),
+        ReceiveAction::Unescrow => release(ctx, port, channel, &coin, &sender),
     }
 }
 
@@ -542,6 +542,25 @@ mod tests {
         let total = x_transfer::get_total_escrow_for_denom(ctx, name).unwrap();
         assert_eq!(total.amount, "40");
         let supply = x_bank::get_supply(ctx, name).unwrap();
+        assert_eq!(supply.amount, Int::from_u64(100));
+    }
+
+    #[test]
+    fn refund_keeps_the_full_voucher_trace_on_another_channel() {
+        let denom = Denom::parse("transfer/channel-5/transfer/channel-141/uatom").unwrap();
+        let name = denom.local_name();
+        let stores = &mut stores();
+        let coin = Coin::new(&name, 100);
+        let ctx = &mut context(stores, &coin);
+        let escrow = x_transfer::escrow_address(PORT, "channel-141");
+        take_tokens(ctx, "channel-141", &denom, Int::from_u64(40), &SENDER).unwrap();
+        assert_eq!(balance(ctx, &escrow, &coin), "40");
+        refund(ctx, &packet(), &data(&denom), Int::from_u64(40)).unwrap();
+        assert_eq!(balance(ctx, &SENDER, &coin), "100");
+        assert_eq!(balance(ctx, &escrow, &coin), "0");
+        let total = x_transfer::get_total_escrow_for_denom(ctx, &name).unwrap();
+        assert_eq!(total.amount, "0");
+        let supply = x_bank::get_supply(ctx, &name).unwrap();
         assert_eq!(supply.amount, Int::from_u64(100));
     }
 

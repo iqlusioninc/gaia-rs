@@ -417,13 +417,7 @@ fn release(
     receiver: &[u8],
 ) -> Result<()> {
     let escrow = x_transfer::escrow_address(port, channel);
-    x_bank::send_coins(ctx, &escrow, receiver, &Coins(vec![coin.clone()])).map_err(|e| {
-        e.wrap(
-            "unable to unescrow tokens, this may be caused by a malicious counterparty module \
-                 or a bug: please open an issue on counterparty module",
-        )
-    })?;
-    relay::sub_escrow(ctx, coin)
+    relay::unescrow_token(ctx, &escrow, receiver, coin)
 }
 
 /// `IsBlockedAddr`: unlike other modules' accounts, this one's may send and
