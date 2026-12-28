@@ -229,7 +229,9 @@ impl Mempool {
         }))
     }
 
-    pub(crate) fn limits(&self) -> MempoolLimits {
+    /// How much it holds.
+    #[must_use]
+    pub fn limits(&self) -> MempoolLimits {
         self.0.limits
     }
 
@@ -243,6 +245,25 @@ impl Mempool {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+
+    /// How many bytes they have together.
+    #[must_use]
+    pub fn bytes(&self) -> usize {
+        lock(&self.0.list).bytes
+    }
+
+    /// The first transactions, up to this number.
+    #[must_use]
+    pub fn first(&self, count: usize) -> Vec<Arc<[u8]>> {
+        let list = lock(&self.0.list);
+        let first = list.txs.values().take(count);
+        first.map(|waiting| Arc::clone(&waiting.tx)).collect()
+    }
+
+    /// Only asks the application about a transaction.
+    pub fn ask(&self, tx: &[u8]) -> Result<ResponseCheckTx, String> {
+        lock(&self.0.rules).check(tx, false)
     }
 
     /// Asks the application about a transaction, and takes it if the answer has code 0.

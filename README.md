@@ -26,7 +26,8 @@ secure funds.
 - **`sync`** executes new blocks after a restored state as a node does, without
   CometBFT: it checks each one against its own state of the chain, stores it, and
   continues after a crash. The blocks come from an RPC server, or from CometBFT
-  v0.38 nodes over their P2P network. It also gives its blocks to other nodes.
+  v0.38 nodes over their P2P network. It also gives its blocks to other nodes, and
+  can answer clients as the RPC server of CometBFT does.
 - **`serve`** executes the blocks of a CometBFT v0.38 node, which gets them from
   the P2P network, after a restored state. It checks the transactions that
   the node takes, and answers queries of the state. An
@@ -80,6 +81,18 @@ target/release/gaia-rs sync --rpc <url> --trust-height <height> \
   --trust-hash <header hash> --state state \
   --peer <node id>@<host>:26656 --listen tcp://0.0.0.0:26656
 ```
+
+With `--rpc-listen 127.0.0.1:26657`, clients can ask it for blocks, transactions and
+the state, submit transactions, and subscribe to events, as with a CometBFT node:
+
+```sh
+gaiad query bank total-supply --node tcp://127.0.0.1:26657
+curl 'http://127.0.0.1:26657/tx_search?query="tx.height>34394000"'
+```
+
+It finds the transactions of the blocks that it executed with this option. There is no
+TLS, CORS or gRPC, and no genesis document. Only let clients connect that you trust not
+to overload it.
 
 With `--validator-key` and `--validator-state` it signs as a validator. That is only
 for test networks so far.

@@ -27,6 +27,9 @@ use tokio::runtime::Handle;
 use crate::Mempool;
 use crate::blocksync::lock;
 
+/// Is called with what happens in consensus. This must not take long.
+pub type Listener = Box<dyn Fn(&RoundState, &Event) + Send + Sync>;
+
 pub(crate) const STATE_CHANNEL: u8 = 0x20;
 pub(crate) const DATA_CHANNEL: u8 = 0x21;
 pub(crate) const VOTE_CHANNEL: u8 = 0x22;
@@ -82,6 +85,7 @@ pub struct Consensus {
     peers: Mutex<HashMap<NodeId, Arc<PeerState>>>,
     /// If the validators only make blocks when there are transactions.
     txs: OnceLock<Mempool>,
+    listener: OnceLock<Listener>,
     switch: Mutex<WeakSwitch>,
     runtime: OnceLock<Handle>,
     me: Weak<Self>,
@@ -137,6 +141,7 @@ impl Consensus {
             received: Mutex::new(received),
             peers: Mutex::default(),
             txs: OnceLock::new(),
+            listener: OnceLock::new(),
             switch: Mutex::default(),
             runtime: OnceLock::new(),
             me: me.clone(),
@@ -146,6 +151,16 @@ impl Consensus {
     /// Tells the state machine when there are transactions in this.
     pub(crate) fn wait_for(&self, txs: Mempool) {
         let _ = self.txs.set(txs);
+    }
+
+    /// Also tells this what happens, from now on.
+    pub(crate) fn listen(&self, listener: Listener) {
+        let _ = self.listener.set(listener);
+    }
+
+    /// What the peer said about itself.
+    pub(crate) fn peer(&self, peer: &NodeId) -> Option<Arc<PeerState>> {
+        lock(&self.peers).get(peer).cloned()
     }
 
     /// The height that the peer said it is at.
@@ -165,6 +180,9 @@ impl Consensus {
         // an answer, and they would not send it again. `start` tells them.
         if !self.started() {
             return;
+        }
+        if let Some(listener) = self.listener.get() {
+            listener(rs, event);
         }
         match event {
             Event::NewRoundStep => {
@@ -322,7 +340,7 @@ impl Consensus {
         drop(old);
     }
 
-    fn started(&self) -> bool {
+    pub(crate) fn started(&self) -> bool {
         self.started.load(Ordering::SeqCst)
     }
 

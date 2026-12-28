@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/gaia-app", "crates/gaia-consensus", "crates/gaia-execution", "crates/gaia-network", "crates/gaia-rs", "crates/gaia-state", "crates/gaia-verify"]
+members = ["crates/gaia-app", "crates/gaia-consensus", "crates/gaia-execution", "crates/gaia-network", "crates/gaia-rpc", "crates/gaia-rs", "crates/gaia-state", "crates/gaia-verify"]
 
 [workspace.package]
 version = "0.1.0"
@@ -48,6 +48,7 @@ prost = { git = "https://github.com/zmanian/celestia-rs", rev = "40d5dc0bdcaaa6c
 nodestore = { git = "https://github.com/zmanian/celestia-rs", rev = "40d5dc0bdcaaa6c6dc1b8978b48371158d4f0df4" }
 p2p = { git = "https://github.com/zmanian/celestia-rs", rev = "40d5dc0bdcaaa6c6dc1b8978b48371158d4f0df4" }
 privval = { git = "https://github.com/zmanian/celestia-rs", rev = "40d5dc0bdcaaa6c6dc1b8978b48371158d4f0df4" }
+rpc = { git = "https://github.com/zmanian/celestia-rs", rev = "40d5dc0bdcaaa6c6dc1b8978b48371158d4f0df4", default-features = false }
 protobuf-wkt = { git = "https://github.com/zmanian/celestia-rs", rev = "40d5dc0bdcaaa6c6dc1b8978b48371158d4f0df4" }
 ctypes = { git = "https://github.com/zmanian/celestia-rs", rev = "40d5dc0bdcaaa6c6dc1b8978b48371158d4f0df4" }
 iavl = { git = "https://github.com/zmanian/celestia-rs", rev = "40d5dc0bdcaaa6c6dc1b8978b48371158d4f0df4" }
@@ -80,9 +81,12 @@ gaia-app = { path = "crates/gaia-app" }
 gaia-consensus = { path = "crates/gaia-consensus" }
 gaia-execution = { path = "crates/gaia-execution" }
 gaia-network = { path = "crates/gaia-network" }
+gaia-rpc = { path = "crates/gaia-rpc" }
 gaia-state = { path = "crates/gaia-state" }
 gaia-verify = { path = "crates/gaia-verify" }
 anyhow = "1"
+# The version of celestia-rs.
+axum = { version = "=0.7.9", default-features = false, features = ["http1", "tokio", "ws"] }
 base64 = "0.23"
 blst = "0.3.14"
 cosmwasm-std = { version = "=2.3.7", default-features = false, features = ["std", "staking", "stargate", "cosmwasm_2_2"] }
@@ -90,7 +94,10 @@ cosmwasm-std = { version = "=2.3.7", default-features = false, features = ["std"
 cosmwasm-vm = { version = "=2.3.7", features = ["staking", "stargate", "iterator"] }
 clap = { version = "4", features = ["derive"] }
 flate2 = "1"
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 hex = "0.4"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["http1", "server", "service", "tokio"] }
 prost-types = "0.13"
 regex = "1.13"
 protox = "0.7"
