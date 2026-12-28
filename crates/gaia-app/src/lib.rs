@@ -146,6 +146,11 @@ impl App {
         Ok(commit.map_err(|e| errors::io(e.to_string()))?.hash)
     }
 
+    /// The state at [`Self::height`], to make a snapshot of it.
+    pub fn snapshot_source(&self) -> Result<gaia_state::Source> {
+        gaia_state::Source::new(self.stores.root()).map_err(|e| errors::io(format!("{e:#}")))
+    }
+
     /// The root hash of each store, including an executed block's changes.
     pub fn store_roots(&self) -> Result<Vec<(String, [u8; 32])>> {
         let root = self.stores.root();

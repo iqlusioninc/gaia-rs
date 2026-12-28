@@ -6,8 +6,10 @@
 //! - `application.rocksdb/`: the IAVL stores;
 //! - `wasm/<sha256>`: the CosmWasm contracts' code;
 //! - `08-wasm/<sha256>`: the IBC light clients' code;
-//! - `snapshots/<height>/`: the snapshots that other nodes can get.
+//! - `snapshots/<height>/`: the snapshots that other nodes can get;
+//! - `making/`: one that is not complete.
 
+mod make;
 mod sync;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -23,6 +25,7 @@ use multistore::{CommitId, PruningOptions, Store, StoreKind, StoreOptions};
 use sha2::{Digest as _, Sha256};
 use snapshots::proto::snapshot_item::Item;
 
+pub use make::{Source, prune_snapshots};
 pub use snapshots::DUMP_DESCRIPTOR_FILE as DESCRIPTOR_FILE;
 pub use sync::{Added, Description, Incoming, Refusal, snapshot_chunk, snapshots};
 
