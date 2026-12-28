@@ -65,8 +65,7 @@ enum Command {
     Restore {
         #[command(flatten)]
         trust: Trust,
-        /// Directory of an unpacked `gaiad snapshots dump` archive. It is not
-        /// trusted.
+        /// A gaiad snapshots dump .tar.gz file or its unpacked directory.
         #[arg(long)]
         snapshot: PathBuf,
         /// Directory to create for the state.

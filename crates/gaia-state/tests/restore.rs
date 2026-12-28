@@ -536,3 +536,29 @@ fn snapshot_never_replaces_an_occupied_height() {
     assert_eq!(fs::read(dest.join("marker")).unwrap(), b"keep");
     assert!(list(state).unwrap().is_empty());
 }
+
+#[cfg(feature = "sync")]
+#[test]
+fn simultaneous_offers_use_distinct_staging_directories() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (from, to) = (tmp.path().join("from"), tmp.path().join("to"));
+    let root = node_with_snapshot(&from);
+    let mut first = send(&from, &to);
+    let mut other = send(&from, &to);
+    first.restore(&root, &STORES).unwrap();
+    other.restore(&root, &STORES).unwrap();
+    first.install().unwrap();
+    fs::write(to.join("wasm/marker"), b"first").unwrap();
+    assert!(other.install().is_err());
+    assert_eq!(fs::read(to.join("wasm/marker")).unwrap(), b"first");
+    assert_eq!(list(&to).unwrap(), list(&from).unwrap());
+    let [offer] = list(&from).unwrap().try_into().unwrap();
+    assert!(matches!(
+        Incoming::new(&to, offer).unwrap(),
+        Err(Refusal::Invalid(_))
+    ));
+    assert_eq!(
+        open(&to, &STORES).unwrap().last_commit_id().unwrap().hash,
+        root
+    );
+}

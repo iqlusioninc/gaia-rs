@@ -35,11 +35,10 @@ pub const SDK_VERSION: SdkVersion = SdkVersion::UpstreamV0_53_9;
 
 /// Restores the snapshot in `snapshot` into the new directory `state`.
 ///
-/// `snapshot` holds the unpacked archive of `gaiad snapshots dump`: the
-/// chunks `0`, `1`, ... and their descriptor. It is not trusted: `state` is
-/// created only if the snapshot has exactly `stores`, its app hash is
-/// `app_hash` (from a verified header `height + 1`), and it has all the code
-/// the state refers to.
+/// Supply the original gzip-compressed tar file produced by gaiad or
+/// its unpacked directory. Both are untrusted. Publication requires
+/// the exact store list, the app hash from the verified next header
+/// and all code referenced by those stores.
 pub fn restore(
     snapshot: &Path,
     height: i64,

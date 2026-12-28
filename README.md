@@ -11,8 +11,10 @@ uses `cosmos-sdk-snapshots` to stage each restore privately and checks
 the mounted stores, Wasm files and persisted roots before publishing
 the restored directory on Linux, macOS and Android. The same adapter
 pins a committed height during snapshot creation and verifies the Wasm
-files before publishing a dump. Gaia selects heights and handles retention
-and peer discovery.
+files before publishing a dump. Its state-sync receiver checks chunk
+indices and checksums in a private directory for each offer. Gaia selects
+heights, controls database installation and handles retention and peer
+discovery. A published snapshot at the same height is preserved.
 
 **Status: early.** Today this verifies blocks read from an untrusted RPC server,
 restores the Hub's state from a snapshot, and executes blocks with the more
@@ -57,17 +59,20 @@ target/release/gaia-rs stores --rpc https://cosmos-rpc.publicnode.com \
   --trust-height <recent height> --trust-hash <header hash>
 ```
 
-To restore a state, first write a snapshot that a Go node has to a directory:
+Pass a Go node's snapshot archive directly to the restore command.
 
 ```sh
 gaiad snapshots list
 gaiad snapshots dump <height> 3 --output snapshot.tar.gz
-mkdir snapshot && tar -xzf snapshot.tar.gz -C snapshot
 target/release/gaia-rs restore --rpc <url> --trust-height <height> \
-  --trust-hash <header hash> --snapshot snapshot --state state
+  --trust-hash <header hash> --snapshot snapshot.tar.gz --state state
 ```
 
-Then execute the blocks after it. This changes the state:
+An unpacked directory also works. For archive input, allow disk space
+beside the new state for the numbered chunks. Restore removes the temporary
+chunks after checking the snapshot.
+
+Replay the following blocks to advance the database.
 
 ```sh
 target/release/gaia-rs replay --rpc <url> --trust-height <height> \
