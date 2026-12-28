@@ -773,7 +773,8 @@ impl Router<'_> {
             code = &uncompressed;
         }
         consume_vm_gas(ctx, COMPILE_COST * code.len() as u64)?;
-        let code_hash = (self.contracts.store(STORE, code)?).map_err(|e| wasm_error(2, &e))?;
+        let code_hash =
+            (self.contracts.store(STORE, code, ctx.mode)?).map_err(|e| wasm_error(2, &e))?;
 
         let code_id = next_id(ctx, NEXT_CODE)?;
         let info = CodeInfo {

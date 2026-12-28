@@ -16,9 +16,11 @@ use std::sync::{LazyLock, Mutex, PoisonError};
 use celestia_core_proto::abci::{RequestQuery, ResponseQuery};
 use celestia_core_proto::tendermint::crypto::{ProofOp, ProofOps};
 use celestia_proto::Any;
+use celestia_proto::cosmos::base::abci::v1beta1::{GasInfo, Result as TxResult, TxMsgData};
 use celestia_proto::cosmos::gov;
+use celestia_proto::cosmos::tx::v1beta1::SimulateResponse;
 use grpc_query::util::decode;
-use grpc_query::{QResult, QueryError};
+use grpc_query::{Code, QResult, QueryError};
 use kvstore::unwind::{self, Unwind};
 use multistore::VersionPin;
 use prost::Message;
@@ -29,8 +31,8 @@ use sdk::{Context, ExecMode, Header, Result, SdkError};
 
 use crate::wasm::{self, Contracts};
 use crate::{
-    App, CODESPACE, SHARED_MODULE_RULES, UNSUPPORTED, evidence, feemarket, ibc, ibc_v2, interchain,
-    liquid, mint, ratelimit, sdk_messages, tokenfactory, transfer,
+    App, CODESPACE, Checks, SHARED_MODULE_RULES, UNSUPPORTED, evidence, feemarket, ibc, ibc_v2,
+    interchain, liquid, mint, ratelimit, sdk_messages, tokenfactory, transfer,
 };
 
 /// The services of the shared crates that answer as Gaia does.
@@ -62,6 +64,9 @@ types! { "cosmwasm.wasm.v1"
         config: String = (string, tag = "1"),
     }
 }
+
+/// Estimates the gas of a transaction.
+const SIMULATE: &str = "/cosmos.tx.v1beta1.Service/Simulate";
 
 /// `time.Time{}`, the year 1. A height from a snapshot has it in Go.
 const NO_TIME: Timestamp = Timestamp {
@@ -99,6 +104,8 @@ enum Work {
     Done(ResponseQuery),
     /// For a module.
     Module(Box<View>),
+    /// For the mempool's state, whatever height is asked for.
+    Simulate(Checks),
     /// `/key` in a store.
     Key(Box<KeyQuery>),
     /// `/subspace` in a store: all keys with a prefix, of the last height.
@@ -202,7 +209,12 @@ impl App {
             }));
         }
         if KNOWN.contains(&*request.path) {
-            return self.view(chain_id, request).map(Box::new).map(Work::Module);
+            let view = self.view(chain_id, request)?;
+            return Ok(if request.path == SIMULATE {
+                Work::Simulate(self.checks()?)
+            } else {
+                Work::Module(Box::new(view))
+            });
         }
         let path = request.path.strip_prefix('/').unwrap_or(&request.path);
         let mut parts = path.split('/');
@@ -214,7 +226,7 @@ impl App {
                     value: concat!("gaia-rs ", env!("CARGO_PKG_VERSION")).into(),
                     ..ResponseQuery::default()
                 })),
-                Some("simulate") => Err(refused("simulations are not implemented".into())),
+                Some("simulate") => Err(refused(format!("not implemented: use {SIMULATE}"))),
                 Some(_) => Err(errors::unknown_request(format!(
                     "unknown query: [{}]",
                     path.replace('/', " ")
@@ -346,6 +358,7 @@ impl Query {
         let answer = match work {
             Work::Done(answer) => return answer.clone(),
             Work::Module(_) => return self.ask_module(queries),
+            Work::Simulate(checks) => return simulate(checks, request),
             Work::Key(query) => query.answer(request),
             Work::Subspace(tree) => read_all(tree, &request.data),
         };
@@ -392,10 +405,7 @@ impl Query {
             },
             // `Query` recovers from it, and then does not have the height.
             Some(Err(error)) if error.is_panic() => failed(&error.to_sdk()),
-            Some(Err(error)) => ResponseQuery {
-                height,
-                ..failed(&to_sdk(error))
-            },
+            Some(Err(error)) => failed_at(height, error),
         }
     }
 }
@@ -407,6 +417,63 @@ pub(crate) fn to_sdk(error: QueryError) -> SdkError {
         // it from one that has no code of its own.
         QueryError::Sdk(error) if is_plain(&error) => QueryError::Plain(error.log).to_sdk(),
         error => error.to_sdk(),
+    }
+}
+
+/// `SimulateRequest`, with the transaction as it was sent. Go tells apart what
+/// is empty and what is not there.
+#[derive(Clone, PartialEq, Message)]
+struct SimulateRequest {
+    #[prost(bytes = "vec", optional, tag = "1")]
+    tx: Option<Vec<u8>>,
+    #[prost(bytes = "vec", optional, tag = "2")]
+    tx_bytes: Option<Vec<u8>>,
+}
+
+/// x/auth's `Service/Simulate`.
+fn simulate(checks: &Checks, request: &RequestQuery) -> ResponseQuery {
+    let answer = SimulateRequest::decode(&*request.data)
+        .map_err(|e| QueryError::Decode(e.to_string()))
+        .and_then(|request| {
+            let empty = || grpc_query::error::invalid_arg("empty txBytes is not allowed");
+            request.tx_bytes.or(request.tx).ok_or_else(empty)
+        });
+    let result = match answer.map(|tx| checks.simulate(&tx)) {
+        Ok(Ok(Ok(result))) => result,
+        Ok(Ok(Err(log))) => return failed(&refused(log)),
+        Ok(Err(error)) => return failed(&error),
+        Err(error) => return failed_at(request.height, error),
+    };
+    if result.code != 0 {
+        let log = format!("{} with gas used: '{}'", result.log, result.gas_used);
+        return failed_at(request.height, QueryError::Status(Code::Unknown, log));
+    }
+    let responses = TxMsgData::decode(&*result.data).unwrap_or_default();
+    #[allow(deprecated, reason = "Go still fills it")]
+    let value = SimulateResponse {
+        gas_info: Some(GasInfo {
+            gas_wanted: result.gas_wanted.cast_unsigned(),
+            gas_used: result.gas_used.cast_unsigned(),
+        }),
+        result: Some(TxResult {
+            data: result.data,
+            log: String::new(),
+            events: result.events,
+            msg_responses: responses.msg_responses,
+        }),
+    };
+    ResponseQuery {
+        height: request.height,
+        value: value.encode_to_vec(),
+        ..ResponseQuery::default()
+    }
+}
+
+/// The error of a service, with the height.
+fn failed_at(height: i64, error: QueryError) -> ResponseQuery {
+    ResponseQuery {
+        height,
+        ..failed(&to_sdk(error))
     }
 }
 
@@ -724,6 +791,8 @@ mod tests {
             (params, 1, true, "sdk", 18),
             ("/cosmos.other.v1.Query/Params", 0, false, "sdk", 6),
             ("/cosmos.tx.v1beta1.Service/GetTx", 0, false, CODESPACE, 1),
+            // Not a request.
+            (SIMULATE, 0, false, "sdk", 18),
         ] {
             let answer = ask(&app, path, b"a", height, prove);
             assert_eq!(
@@ -734,5 +803,8 @@ mod tests {
         }
         let answer = ask(&app, "/store/bank/key", b"", 0, false);
         assert_eq!((&*answer.codespace, answer.code), ("store", 3));
+        // No block was committed since the start.
+        let answer = ask(&app, SIMULATE, &[0x12, 1, 0], 0, false);
+        assert_eq!((&*answer.codespace, answer.code), (CODESPACE, 1));
     }
 }

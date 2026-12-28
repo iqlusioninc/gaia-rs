@@ -3,21 +3,21 @@
 
 use celestia_proto::Any;
 use prost::{Message, Name};
+use sdk::error::go_panic;
 use sdk::router::MsgRouter;
 use sdk::{Context, ExecMode, Result};
-use x_ibc::client::ClientMessage;
 use x_ibc::errors::{channel as channel_errors, client as client_errors};
 use x_ibc::lightclients::tendermint as tm;
 
 use super::{
-    MsgAcknowledgement, MsgRecvPacket, MsgTimeout, MsgTimeoutOnClose, MsgUpdateClient,
-    ResponseResultType, TENDERMINT, check_active, client, client_state, client_status, client_type,
-    find_channel, mark_received, receive, route_any,
+    AnyClientMessage, MsgAcknowledgement, MsgRecvPacket, MsgTimeout, MsgTimeoutOnClose,
+    MsgUpdateClient, ResponseResultType, check_active, client, client_state, client_status,
+    client_type, find_channel, localhost_update, mark_received, receive, route_any,
 };
+use crate::ibc_v2;
 use crate::router::{Router, as_held_by_go, decode};
 use crate::wasm::Contracts;
 use crate::wasm::light_client::{self, WasmClient};
-use crate::{ibc_v2, unsupported};
 
 /// The only field of the responses for packets, of both versions of IBC.
 #[derive(Clone, Copy, PartialEq, Message)]
@@ -94,39 +94,44 @@ fn is_unreceived(
 
 /// `updateClientCheckTx`, which does not look for misbehaviour.
 fn update(ctx: &mut Context<'_>, contracts: &Contracts, msg: &MsgUpdateClient) -> Result<()> {
-    let (id, any) = (&*msg.client_id, msg.client_message.as_ref());
-    let for_contract = light_client::client_message(any)?;
-    let message = match &for_contract {
-        Some(_) => None,
-        None => Some(ClientMessage::from_any(any)?),
-    };
+    let id = &*msg.client_id;
+    let message = AnyClientMessage::unpack(msg.client_message.as_ref())?;
     let status = client_status(ctx, contracts, id)?;
     check_active("update", id, &status)?;
     route_any(ctx, id)?;
 
     let is_first = ctx.mode == ExecMode::Check;
-    match (client_type(id), message, for_contract) {
-        (Some(client::LOCALHOST_CLIENT_ID), ..) if is_first => {
-            Err(client_errors::update_client_failed(
-                "client message verification is unsupported by the localhost client",
-            ))
-        }
-        (Some(client::LOCALHOST_CLIENT_ID), ..) => Ok(()),
-        (Some(TENDERMINT), Some(ClientMessage::Tendermint(message)), _) => {
-            if is_first {
-                let state = client_state(ctx, id)?;
-                tm::verify_client_message(ctx, id, &state, &message)?;
-            }
-            let state = client_state(ctx, id)?;
-            tm::update_state(ctx, id, &state, &message).map(drop)
-        }
-        (Some(light_client::CLIENT_TYPE), _, Some(message)) => {
+    match client_type(id) {
+        Some(client::LOCALHOST_CLIENT_ID) if is_first => Err(localhost_update()),
+        Some(client::LOCALHOST_CLIENT_ID) => Ok(()),
+        Some(light_client::CLIENT_TYPE) => {
             let client = WasmClient { contracts, id };
+            let got = message.go_type();
+            let message = match message.for_contract(ctx, client) {
+                // Go only looks at the type while it updates the state.
+                Err(e) if !is_first && !e.is_panic() => {
+                    let log = format!("expected type *types.ClientMessage, got {got}");
+                    return Err(go_panic(log));
+                }
+                message => message?,
+            };
             if is_first {
                 client.verify_message(ctx, &message)?;
             }
             client.update_state(ctx, &message).map(drop)
         }
-        _ => Err(unsupported("a client message for a client of another type")),
+        _ => {
+            let message = message.for_tendermint();
+            if is_first {
+                let state = client_state(ctx, id)?;
+                let message = message.ok_or_else(|| client_errors::invalid_client_type(""))?;
+                tm::verify_client_message(ctx, id, &state, message)?;
+            }
+            let state = client_state(ctx, id)?;
+            // Go ignores what is not a header.
+            message.map_or(Ok(()), |message| {
+                tm::update_state(ctx, id, &state, message).map(drop)
+            })
+        }
     }
 }
