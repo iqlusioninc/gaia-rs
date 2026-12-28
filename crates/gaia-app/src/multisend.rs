@@ -103,6 +103,26 @@ mod tests {
         }
     }
 
+    /// A transfer rewrites a pre-migration balance in the current encoding.
+    #[test]
+    fn multisend_spends_a_legacy_balance_and_writes_plain_amounts() {
+        use prost::Message as _;
+
+        let stores = &mut stores();
+        let ctx = &mut context(stores);
+        delegate(ctx);
+        let key = x_bank::balance_key(&SENDER, "uatom");
+        let legacy = Coin::new("uatom", 4000).to_proto().encode_to_vec();
+        ctx.set(x_bank::STORE_KEY, key.clone(), legacy).unwrap();
+        multi_send(ctx, &message(&[[8; 20], [9; 20]])).unwrap();
+        let stored = ctx.get(x_bank::STORE_KEY, &key).unwrap();
+        assert_eq!(stored.as_deref(), Some(b"3990".as_slice()));
+        for recipient in [[8; 20], [9; 20]] {
+            let received = x_bank::get_balance(ctx, &recipient, "uatom").unwrap();
+            assert_eq!(received, Coin::new("uatom", 5));
+        }
+    }
+
     #[test]
     fn sends_to_several_accounts() {
         let stores = &mut stores();
