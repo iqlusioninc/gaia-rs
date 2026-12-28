@@ -262,6 +262,11 @@ fn checks_transactions_as_gaia_does() {
     crate::go_cases::repeat_transactions(include_str!("../testdata/checks.json"));
 }
 
+#[test]
+fn simulates_transactions_as_gaia_does() {
+    crate::go_cases::repeat_transactions(include_str!("../testdata/simulations.json"));
+}
+
 /// The numbers and types of all fields are Gaia's.
 #[test]
 fn has_gaias_fields() {

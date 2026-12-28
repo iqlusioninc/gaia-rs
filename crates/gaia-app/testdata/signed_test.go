@@ -135,7 +135,7 @@ type spec struct {
 
 type signedRecorder struct {
 	*Recorder
-	// "Tx" for blocks, or "Check" or "Recheck" for the mempool
+	// "Tx" for blocks, "Check" or "Recheck" for the mempool, or "Simulate"
 	mode string
 
 	alice, bob, carol, dave, edwards, r1 signer
@@ -239,9 +239,13 @@ func (r signedRecorder) deliver(name string, bz []byte, change func(sdk.Context)
 	original := r.dump(block)
 	set(block, r.app, kvs(original, before))
 	c := Case{Name: name, Type: r.mode, Value: bz, Events: [][]any{}, Before: kvs(previous, before)}
-	if r.mode == "Tx" {
+	switch r.mode {
+	case "Tx":
 		r.finalize(&c)
-	} else {
+	case "Simulate":
+		info, result, err := r.app.Simulate(bz)
+		c.add(info, result, err)
+	default:
 		r.check(&c)
 	}
 	after := r.dump(block)
@@ -279,7 +283,7 @@ func (r signedRecorder) check(c *Case) {
 	require.NoError(r.t, err)
 	c.Gas, c.Wanted, c.Data = uint64(res.GasUsed), uint64(res.GasWanted), res.Data
 	if res.Code != 0 {
-		text, _, _ := strings.Cut(res.Log, "\nstack:")
+		text, _, _ := strings.Cut(strings.ReplaceAll(res.Log, "\u00a0", " "), "\nstack:")
 		c.Error = []any{res.Codespace, res.Code, text}
 	}
 	// Go has them after some errors as well.
@@ -296,6 +300,10 @@ func (r signedRecorder) finalize(c *Case) {
 	} else {
 		info, result, err = r.app.SimTxFinalizeBlock(func(sdk.Tx) ([]byte, error) { return bz, nil }, nil)
 	}
+	c.add(info, result, err)
+}
+
+func (c *Case) add(info sdk.GasInfo, result *sdk.Result, err error) {
 	c.Gas, c.Wanted = info.GasUsed, info.GasWanted
 	if err != nil {
 		space, code, _ := errorsmod.ABCIInfo(err, true)
