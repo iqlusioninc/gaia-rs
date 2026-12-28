@@ -254,7 +254,7 @@ fn escape_html(json: &str) -> String {
 /// which has none.
 fn nanoseconds(ctx: &Context<'_>) -> i128 {
     let time = &ctx.header.time;
-    i128::from(time.seconds) * 1_000_000_000 + i128::from(time.nanos)
+    cosmos_sdk_types::time::unix_nanos(time.seconds, time.nanos)
 }
 
 /// `Env`, in Go's order.
