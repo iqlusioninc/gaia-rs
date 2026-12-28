@@ -26,6 +26,7 @@ gaia-rpc.workspace = true
 gaia-state.workspace = true
 gaia-verify.workspace = true
 hex.workspace = true
+nodestore.workspace = true
 privval.workspace = true
 protobuf-wkt.workspace = true
 sdk.workspace = true

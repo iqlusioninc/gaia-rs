@@ -566,6 +566,48 @@ fn continues_after_a_crash_anywhere() {
     assert!(crashes > 400, "{crashes}");
 }
 
+/// The genesis file can describe a state that the application already has.
+#[test]
+fn starts_with_the_state_of_the_application() {
+    let mut crashes = 0;
+    for chain in &recordings() {
+        let genesis = state(&chain.state);
+        let before = genesis.initial_height - 1;
+        if before == 0 {
+            continue;
+        }
+        let on = Power::default();
+        let blocks = &chain.blocks[..1];
+        let disk = new_disk(chain);
+        *disk.app.lock().unwrap() = (before, genesis.app_hash.clone());
+        let whole = disk.copy();
+        run(chain, blocks, &whole, &on).unwrap();
+        for at in 0.. {
+            let disk = disk.copy();
+            let power = Power::default();
+            *power.0.lock().unwrap() = Some(at);
+            if run(chain, blocks, &disk, &power).is_ok() {
+                break;
+            }
+            crashes += 1;
+            run(chain, blocks, &disk, &on).unwrap();
+            assert_eq!(*disk.app.lock().unwrap(), *whole.app.lock().unwrap());
+            assert!(disk.databases() == whole.databases(), "crash at {at}");
+        }
+
+        for height in [before - 1, before + 1] {
+            *disk.app.lock().unwrap() = (height, genesis.app_hash.clone());
+            let other = open(chain, &disk, &on, false);
+            // At 0, the application has no state yet.
+            assert!(height == 0 || matches!(other, Err(OpenError::Height { .. })));
+        }
+        *disk.app.lock().unwrap() = (before, vec![7; 32]);
+        let other = open(chain, &disk, &on, false);
+        assert!(matches!(other, Err(OpenError::AppHash { .. })));
+    }
+    assert!(crashes > 5, "{crashes}");
+}
+
 /// An application may have lost its last blocks, for example if its state is from a
 /// copy.
 #[test]

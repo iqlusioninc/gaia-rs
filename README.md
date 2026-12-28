@@ -100,6 +100,11 @@ to overload it.
 With `--validator-key` and `--validator-state` it signs as a validator. That is only
 for test networks so far.
 
+`gaia-rs start --genesis genesis.json --state state` runs a node of another network that
+goes on from the Hub's state, with the same options. The genesis file has the app hash
+of the state. `crates/gaia-rs/testdata/network.sh` makes such a network of two `gaiad` and
+two gaia-rs validators.
+
 Or let a CometBFT node execute new blocks with it. In the home directory of a
 Go node that has no blocks, set `rpc_servers`, `trust_height` and `trust_hash`
 under `[statesync]` in `config.toml`, but leave it disabled, and set

@@ -199,7 +199,12 @@ celestia-rs ports Celestia's CometBFT fork. Known differences to handle:
    (`gaia-rpc`) answers 964 recorded requests and 38 WebSocket messages as CometBFT
    does, byte for byte. With 200 of the Hub's blocks, it also sent the same events to
    subscribers. It has no TLS, CORS, gRPC or unsafe routes.
-5. A node that follows mainnet, then test networks together with Go nodes.
+5. A node that follows mainnet, and test networks together with Go nodes.
+   **Started**: a network of two `gaiad` validators and two of gaia-rs goes on from the
+   Hub's state at 34394000 (`crates/gaia-rs/testdata/network.sh`). All got the same
+   blocks and results, with transactions of 14 kinds, while one of each kind was killed.
+   This found two differences that the Hub's blocks do not show: what happens to fees
+   in a block without votes, and to more than 200 grants that expire at once.
 
 A validator comes last, with small stake, after long mixed Go and Rust test
 networks.
