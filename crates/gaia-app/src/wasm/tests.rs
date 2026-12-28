@@ -177,6 +177,44 @@ fn with_chain<T>(run: impl FnOnce(&mut Context<'_>, &Contracts) -> T) -> T {
     run(ctx, &Contracts::new(dir.path().to_owned()))
 }
 
+#[test]
+fn bank_query_bytes_follow_wasmd_in_raw_key_order() {
+    with_chain(|ctx, contracts| {
+        let query = |ctx: &mut Context<'_>, value: serde_json::Value| {
+            let raw = serde_json::to_vec(&serde_json::json!({"bank":value})).unwrap();
+            let request = super::request::parse(&raw).unwrap();
+            Router::new(contracts, Some(0), 9)
+                .answer(ctx, &CONTRACT, request)
+                .unwrap()
+        };
+        let owner = bech32(&SENDER);
+        assert_eq!(
+            query(
+                ctx,
+                serde_json::json!({"all_balances":{"address":bech32(&RECIPIENT)}})
+            ),
+            br#"{"amount":[]}"#
+        );
+        assert_eq!(
+            query(
+                ctx,
+                serde_json::json!({"balance":{"address":owner,"denom":"uatom"}})
+            ),
+            br#"{"amount":{"denom":"uatom","amount":"100"}}"#
+        );
+        // Exercise Go string quoting on a raw keeper key, separately
+        // from the validation of a denomination supplied by a contract.
+        let mut key = x_bank::balance_key(&SENDER, "x_y");
+        let pos = key.len() - 2;
+        key[pos] = 0xff;
+        ctx.set(x_bank::STORE_KEY, key, b"9".to_vec()).unwrap();
+        assert_eq!(
+            query(ctx, serde_json::json!({"all_balances":{"address":owner}})),
+            br#"{"amount":[{"denom":"uatom","amount":"100"},{"denom":"x\ufffdy","amount":"9"}]}"#
+        );
+    });
+}
+
 fn balance(ctx: &mut Context<'_>, address: &[u8]) -> String {
     let coin = x_bank::get_balance(ctx, address, "uatom").unwrap();
     coin.amount.to_string()
