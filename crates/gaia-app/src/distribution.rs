@@ -392,4 +392,38 @@ mod tests {
         assert!(!missing.is_panic());
         Ok(())
     }
+
+    #[test]
+    fn gaia_checks_reference_count_after_increment() -> Result<()> {
+        crate::configure_shared_crates()?;
+        sdk::version::set_app_version(crate::SHARED_MODULE_RULES);
+        let mut stores = MultiStore::new();
+        stores.mount(STORE_KEY, Kind::Iavl)?;
+        let ctx = &mut Context::new(&mut stores, Header::default(), ExecMode::Finalize);
+        let val = [3; 20];
+        let mut record = store::get_historical(ctx, &val, 24)?;
+        record.reference_count = 1;
+        store::set_historical(ctx, &val, 24, &record)?;
+        keeper::increment_reference_count(ctx, &val, 24)?;
+        assert_eq!(store::get_historical(ctx, &val, 24)?.reference_count, 2);
+        let failure = keeper::increment_reference_count(ctx, &val, 24).unwrap_err();
+        assert!(failure.is_panic());
+        assert!(
+            failure
+                .log
+                .contains("reference count should never exceed 2")
+        );
+        assert_eq!(store::get_historical(ctx, &val, 24)?.reference_count, 2);
+
+        // SDK v0.53.9 increments a uint32 before it checks the bound.
+        record.reference_count = u32::MAX;
+        store::set_historical(ctx, &val, 25, &record)?;
+        keeper::increment_reference_count(ctx, &val, 25)?;
+        assert!(
+            ctx.get(STORE_KEY, &store::historical_key(&val, 25))?
+                .is_some()
+        );
+        assert_eq!(store::get_historical(ctx, &val, 25)?.reference_count, 0);
+        Ok(())
+    }
 }
