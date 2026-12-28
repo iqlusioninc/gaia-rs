@@ -2,6 +2,7 @@
 
 use celestia_proto::Any;
 use celestia_proto::cosmos::base::v1beta1::Coin;
+use cosmos_sdk_store::wasmd;
 use kvstore::GasMeter;
 use prost::Message;
 use sdk::coins::Coins;
@@ -18,7 +19,7 @@ use super::administer::{
 use super::json::check_json;
 use super::{
     COMPILE_COST, CodeInfo, ContractInfo, Failure, MsgExecuteContract, Result, STORE, charge,
-    code_key, consume_vm_gas, decode_stored, find_contract, get_code, go_json, gzip, is_unwinding,
+    consume_vm_gas, decode_stored, find_contract, get_code, go_json, gzip, is_unwinding,
     message_info, parse_address, setup_cost, transfer_coins, wasm_error,
 };
 use crate::router::{Router, decode};
@@ -31,10 +32,6 @@ const MAX_SALT_SIZE: usize = 64;
 const MAX_ADDRESSES: usize = 50;
 
 // The keys of what is stored, and what they start with.
-const CONTRACT: u8 = 2;
-pub(super) const HISTORY: u8 = 5;
-pub(super) const BY_CODE: u8 = 6;
-pub(super) const BY_CREATOR: u8 = 9;
 const PARAMS: &[u8] = &[0x10];
 const NEXT_CODE: &[u8] = b"\x04lastCodeId";
 const NEXT_CONTRACT: &[u8] = b"\x04lastContractId";
@@ -171,8 +168,8 @@ pub(super) struct Position {
 }
 
 impl Position {
-    fn to_bytes(&self) -> Vec<u8> {
-        [self.block_height.to_be_bytes(), self.tx_index.to_be_bytes()].concat()
+    fn to_bytes(&self) -> [u8; 16] {
+        wasmd::position(self.block_height, self.tx_index)
     }
 }
 
@@ -582,24 +579,22 @@ pub(super) fn set_contract(
     contract: &[u8],
     info: &ContractInfo,
 ) -> sdk::Result<()> {
-    ctx.set(
-        STORE,
-        [&[CONTRACT], contract].concat(),
-        info.encode_to_vec(),
-    )
+    ctx.set(STORE, wasmd::contract_key(contract), info.encode_to_vec())
 }
 
 /// `GetContractByCreatedSecondaryIndexKey`.
 fn by_code_key(contract: &[u8], entry: &HistoryEntry) -> Vec<u8> {
     let position = entry.updated.clone().unwrap_or_default().to_bytes();
-    [&code_key(BY_CODE, entry.code_id), &position[..], contract].concat()
+    wasmd::by_code_key(entry.code_id, &position, contract)
 }
 
 /// `GetContractByCreatorSecondaryIndexKey`.
 fn by_creator_key(contract: &[u8], creator: &[u8], created: &Position) -> Vec<u8> {
-    // An address has at most 255 bytes.
-    let len = creator.len() as u8;
-    [&[BY_CREATOR, len], creator, &created.to_bytes(), contract].concat()
+    wasmd::by_creator_key(
+        &sdk::codec::length_prefixed(creator),
+        &created.to_bytes(),
+        contract,
+    )
 }
 
 /// The last entry of a contract's history, and its position.
@@ -607,7 +602,7 @@ fn last_history_entry(
     ctx: &mut Context<'_>,
     contract: &[u8],
 ) -> Result<Option<(u64, HistoryEntry)>> {
-    let prefix = [&[HISTORY], contract].concat();
+    let prefix = wasmd::history_prefix(contract);
     let end = cosmos_sdk_store::prefix_end(&prefix);
     let mut entries = ctx.reverse_iterator(STORE, Some(&prefix), end.as_deref())?;
     while let Some((key, entry)) = entries.next(ctx)? {
@@ -622,7 +617,7 @@ fn last_history_entry(
 /// `appendToContractHistory`.
 fn append_history(ctx: &mut Context<'_>, contract: &[u8], entry: &HistoryEntry) -> Result<()> {
     let last = last_history_entry(ctx, contract)?.map_or(0, |(position, _)| position);
-    let key = [&[HISTORY], contract, &(last + 1).to_be_bytes()].concat();
+    let key = wasmd::history_key(contract, last + 1);
     Ok(ctx.set(STORE, key, entry.encode_to_vec())?)
 }
 
@@ -782,7 +777,7 @@ impl Router<'_> {
             creator: sender,
             instantiate_config: Some(access),
         };
-        ctx.set(STORE, code_key(1, code_id), info.encode_to_vec())?;
+        ctx.set(STORE, wasmd::code_key(code_id), info.encode_to_vec())?;
         // Go means to add the required capabilities, but does not.
         ctx.events.emit(sdk::event::event(
             "store_code",
@@ -858,7 +853,7 @@ impl Router<'_> {
                 predictable_address(&code.code_hash, &creator, salt, msg)
             }
         };
-        if ctx.has(STORE, &[&[CONTRACT], &contract[..]].concat())? {
+        if ctx.has(STORE, &wasmd::contract_key(&contract))? {
             let log = "contract address already exists, try a different combination of creator, \
                        checksum and salt";
             return Err(wasm_error(15, log).into());
@@ -949,7 +944,7 @@ impl Router<'_> {
 
         let mut info = modifiable_contract(ctx, &contract, &sender, governance, "can not migrate")?;
         let sender = x_auth::bech32(&sender)?;
-        let new_code = match ctx.get(STORE, &code_key(1, msg.code_id))? {
+        let new_code = match ctx.get(STORE, &wasmd::code_key(msg.code_id))? {
             Some(code) => decode_stored::<CodeInfo>(&code)?,
             None => return Err(errors::invalid_request("unknown code").into()),
         };

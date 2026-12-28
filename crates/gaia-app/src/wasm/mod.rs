@@ -30,6 +30,7 @@ mod vm;
 use celestia_core_proto::abci::Event;
 use celestia_proto::Any;
 use celestia_proto::cosmos::base::v1beta1::Coin;
+use cosmos_sdk_store::wasmd::{self, STORE, storage_prefix};
 use cosmwasm_std::Binary;
 use kvstore::GasMeter;
 use prost::Message;
@@ -49,7 +50,6 @@ use self::vm::{ContractInstance, Host, Keys, Owner};
 use crate::go_json;
 use crate::router::Router;
 
-const STORE: &str = "wasm";
 /// The VM's gas for one unit of the SDK's (`DefaultGasMultiplier`).
 const GAS_MULTIPLIER: u64 = 140_000;
 /// `DefaultInstanceCost`.
@@ -380,17 +380,8 @@ fn consume_vm_gas(ctx: &mut Context<'_>, used: u64) -> sdk::Result<()> {
     Ok(())
 }
 
-fn code_key(prefix: u8, code_id: u64) -> Vec<u8> {
-    [&[prefix][..], &code_id.to_be_bytes()].concat()
-}
-
-/// `GetContractStorePrefix`.
-fn storage_prefix(contract: &[u8]) -> Vec<u8> {
-    [&[3], contract].concat()
-}
-
 fn find_contract(ctx: &mut Context<'_>, contract: &[u8]) -> Result<Option<ContractInfo>> {
-    let info = ctx.get(STORE, &[&[2], contract].concat())?;
+    let info = ctx.get(STORE, &wasmd::contract_key(contract))?;
     info.as_deref().map(decode_stored).transpose()
 }
 
@@ -409,7 +400,7 @@ fn no_contract(addr: String) -> Failure {
 }
 
 fn get_code(ctx: &mut Context<'_>, code_id: u64) -> Result<CodeInfo> {
-    let Some(info) = ctx.get(STORE, &code_key(1, code_id))? else {
+    let Some(info) = ctx.get(STORE, &wasmd::code_key(code_id))? else {
         return Err(Failure {
             error: wasm_error(28, &format!("code id {code_id}")),
             kind: FailureKind::System(cosmwasm_std::SystemError::NoSuchCode { code_id }),
@@ -423,7 +414,7 @@ fn decode_stored<M: Message + Default>(stored: &[u8]) -> Result<M> {
 }
 
 fn is_pinned(ctx: &mut Context<'_>, code_id: u64) -> sdk::Result<bool> {
-    ctx.has(STORE, &code_key(7, code_id))
+    ctx.has(STORE, &wasmd::pin_key(code_id))
 }
 
 /// `SetupContractCost`, for a call that is not a reply.

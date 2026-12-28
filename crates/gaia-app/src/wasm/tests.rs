@@ -123,7 +123,7 @@ fn with_contract<T>(response: &str, run: impl FnOnce(&mut Context<'_>, Router<'_
             creator: bech32(&SENDER),
             ..CodeInfo::default()
         };
-        ctx.set(STORE, code_key(1, 5), info.encode_to_vec())
+        ctx.set(STORE, wasmd::code_key(5), info.encode_to_vec())
             .unwrap();
         let info = ContractInfo {
             code_id: 5,
@@ -662,7 +662,7 @@ fn governance_pins_codes() {
         assert!(ctx.gas.consumed() - before > 500_000);
         let attributes = pairs(&[("code_id", "2")]);
         assert_eq!(only_event(ctx), ("pin_code".into(), attributes.clone()));
-        assert_eq!(stored(ctx, 7), [(code_key(7, two), vec![1])]);
+        assert_eq!(stored(ctx, 7), [(wasmd::pin_key(two), vec![1])]);
         let [plain, pinned] = [one, two].map(|id| setup_cost(ctx, id).unwrap());
         assert_eq!((plain, pinned), (60_000, 2_000));
 

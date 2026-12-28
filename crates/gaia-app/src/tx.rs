@@ -545,18 +545,17 @@ fn check_next_height(ctx: &Context<'_>, tx: &Tx) -> Result<()> {
 
 /// wasmd's `CountTXDecorator`: numbers the transactions of a block.
 fn count_tx(ctx: &mut Context<'_>) -> Result<u32> {
-    const STORE: &str = "wasm";
-    const KEY: &[u8] = &[8];
-    let height = ctx.height().to_be_bytes();
+    use cosmos_sdk_store::wasmd::{self, STORE, TX_COUNTER};
+    let height = ctx.height();
     let count = ctx
-        .get(STORE, KEY)?
-        .and_then(|value| {
-            let count = value.strip_prefix(&height)?;
-            Some(u32::from_be_bytes(count.try_into().ok()?))
-        })
+        .get(STORE, TX_COUNTER)?
+        .and_then(|value| wasmd::count_at(height, &value))
         .unwrap_or(0);
-    let next = count.wrapping_add(1).to_be_bytes();
-    ctx.set(STORE, KEY.to_vec(), [&height[..], &next].concat())?;
+    ctx.set(
+        STORE,
+        TX_COUNTER.to_vec(),
+        wasmd::encode_count(height, count.wrapping_add(1)),
+    )?;
     Ok(count)
 }
 
@@ -663,6 +662,39 @@ mod tests {
         });
         x_auth::set_account(ctx, &account).unwrap();
         sigverify::sig_verification(ctx, tx, false, &StoreDeps::new(None))
+    }
+
+    #[test]
+    fn wasm_transaction_index_uses_the_prior_count_only_for_this_height() {
+        configure();
+        let mut stores = MultiStore::new();
+        stores.mount("wasm", Kind::Iavl).unwrap();
+        let header = Header {
+            height: 42,
+            ..Header::default()
+        };
+        let ctx = &mut Context::new(&mut stores, header, ExecMode::Finalize);
+        assert_eq!(count_tx(ctx).unwrap(), 0);
+        assert_eq!(count_tx(ctx).unwrap(), 1);
+        let raw = ctx.get("wasm", &[8]).unwrap().unwrap();
+        assert_eq!(raw, [0, 0, 0, 0, 0, 0, 0, 42, 0, 0, 0, 2]);
+
+        for prior in [
+            vec![0, 0, 0, 0, 0, 0, 0, 41, 0, 0, 0, 9],
+            vec![0, 0, 0, 0, 0, 0, 0, 42, 9],
+            vec![0, 0, 0, 0, 0, 0, 0, 42, 0, 0, 0, 9, 1],
+        ] {
+            ctx.set("wasm", vec![8], prior).unwrap();
+            assert_eq!(count_tx(ctx).unwrap(), 0);
+        }
+        ctx.set(
+            "wasm",
+            vec![8],
+            vec![0, 0, 0, 0, 0, 0, 0, 42, 255, 255, 255, 255],
+        )
+        .unwrap();
+        assert_eq!(count_tx(ctx).unwrap(), u32::MAX);
+        assert_eq!(count_tx(ctx).unwrap(), 0);
     }
 
     #[test]

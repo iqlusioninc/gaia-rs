@@ -3,6 +3,7 @@
 
 use celestia_proto::Any;
 use celestia_proto::cosmos::base::v1beta1::Coin;
+use cosmos_sdk_store::wasmd::{self, PINNED};
 use prost::Message;
 use sdk::Context;
 use sdk::error::sdk as errors;
@@ -14,13 +15,12 @@ use super::manage::{
     validate_addresses, validate_code, validate_label,
 };
 use super::{
-    CodeInfo, Result, STORE, charge, code_key, get_code, instance, parse_address, setup_cost,
-    verification, wasm_error,
+    CodeInfo, Result, STORE, charge, get_code, instance, parse_address, setup_cost, verification,
+    wasm_error,
 };
 use crate::router::Router;
 
 /// `PinnedCodeIndexPrefix`.
-const PINNED: u8 = 7;
 /// `DefaultPinCodeCost` and `DefaultUnpinCodeCost`.
 const PIN_COST: u64 = 500_000;
 /// `maxCodeIDCount`.
@@ -396,7 +396,7 @@ impl Router<'_> {
             get_code(ctx, id)?;
             charge(ctx, PIN_COST, "Loading CosmWasm module: pin code")?;
             check_pinned(ctx, None)?;
-            ctx.set(STORE, code_key(PINNED, id), vec![1])?;
+            ctx.set(STORE, wasmd::pin_key(id), vec![1])?;
             report_code(ctx, "pin_code", id);
         }
         Ok(Any::pack(&MsgPinCodesResponse {}))
@@ -410,7 +410,7 @@ impl Router<'_> {
             get_code(ctx, id)?;
             charge(ctx, PIN_COST, "Loading CosmWasm module: unpin code")?;
             check_pinned(ctx, Some(id))?;
-            ctx.delete(STORE, &code_key(PINNED, id))?;
+            ctx.delete(STORE, &wasmd::pin_key(id))?;
             report_code(ctx, "unpin_code", id);
         }
         Ok(Any::pack(&MsgUnpinCodesResponse {}))
@@ -518,5 +518,5 @@ impl Router<'_> {
 }
 
 fn set_code(ctx: &mut Context<'_>, id: u64, code: &CodeInfo) -> sdk::Result<()> {
-    ctx.set(STORE, code_key(1, id), code.encode_to_vec())
+    ctx.set(STORE, wasmd::code_key(id), code.encode_to_vec())
 }

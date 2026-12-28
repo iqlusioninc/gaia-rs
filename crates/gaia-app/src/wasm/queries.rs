@@ -1,6 +1,7 @@
 //! The queries that interchain accounts can make: `GrpcQuerier`.
 
 use celestia_proto::cosmos::base::query::v1beta1::{PageRequest, PageResponse};
+use cosmos_sdk_store::wasmd;
 use grpc_query::error::invalid_arg;
 use grpc_query::pagination::{DEFAULT_LIMIT, filtered_paginate};
 use grpc_query::util::{decode, go_hex_decode};
@@ -10,11 +11,9 @@ use sdk::address::acc_from_bech32;
 use sdk::error::{go_panic, internal};
 
 use super::json::check_json;
-use super::manage::{
-    BY_CODE, BY_CREATOR, HISTORY, HistoryEntry, Params, predictable_address, validate_salt,
-};
+use super::manage::{HistoryEntry, Params, predictable_address, validate_salt};
 use super::{
-    AccessConfig, CodeInfo, ContractInfo, Contracts, Failure, STORE, charge, code_key, get_code,
+    AccessConfig, CodeInfo, ContractInfo, Contracts, Failure, STORE, charge, get_code,
     get_contract, storage_prefix, wasm_error,
 };
 use crate::query::{run, types};
@@ -228,7 +227,7 @@ fn contract_history(
 ) -> QResult<QueryContractHistoryResponse> {
     let contract = acc_from_bech32(&query.address)?;
     let page = limited(query.pagination)?;
-    let prefix = [&[HISTORY], &contract[..]].concat();
+    let prefix = wasmd::history_prefix(&contract);
     let (entries, pagination) = list(ctx, &prefix, &page, |_, entry| decode(entry))?;
     Ok(QueryContractHistoryResponse {
         entries,
@@ -267,7 +266,7 @@ fn contracts_by_code(
 ) -> QResult<ContractsResponse> {
     check_code_id(query.code_id)?;
     let page = limited(query.pagination)?;
-    list_contracts(ctx, &code_key(BY_CODE, query.code_id), &page)
+    list_contracts(ctx, &wasmd::by_code_prefix(query.code_id), &page)
 }
 
 fn contracts_by_creator(
@@ -276,7 +275,7 @@ fn contracts_by_creator(
 ) -> QResult<ContractsResponse> {
     let page = limited(query.pagination)?;
     let creator = acc_from_bech32(&query.creator_address)?;
-    let prefix = [&[BY_CREATOR], &sdk::codec::length_prefixed(&creator)[..]].concat();
+    let prefix = wasmd::by_creator_prefix(&sdk::codec::length_prefixed(&creator));
     list_contracts(ctx, &prefix, &page)
 }
 
@@ -366,7 +365,7 @@ fn number(key: &[u8]) -> QResult<u64> {
 
 fn codes(ctx: &mut Context<'_>, query: QueryCodesRequest) -> QResult<QueryCodesResponse> {
     let page = limited(query.pagination)?;
-    let (code_infos, pagination) = list(ctx, &[1], &page, |key, info| {
+    let (code_infos, pagination) = list(ctx, &[wasmd::CODE], &page, |key, info| {
         Ok(describe_code(number(key)?, decode(info)?))
     })?;
     Ok(QueryCodesResponse {
@@ -380,7 +379,7 @@ fn pinned_codes(
     query: QueryPinnedCodesRequest,
 ) -> QResult<QueryPinnedCodesResponse> {
     let page = limited(query.pagination)?;
-    let (code_ids, pagination) = list(ctx, &[7], &page, |key, _| number(key))?;
+    let (code_ids, pagination) = list(ctx, &[wasmd::PINNED], &page, |key, _| number(key))?;
     Ok(QueryPinnedCodesResponse {
         code_ids,
         pagination,
