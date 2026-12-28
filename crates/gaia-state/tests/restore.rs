@@ -476,7 +476,12 @@ fn makes_snapshots_that_can_be_restored() {
     let made = made.make(&state, &go).unwrap();
     assert_eq!((made.height, made.format), (4, 3));
     assert_eq!(list(&state).unwrap(), [made]);
-    assert!(!state.join("making").exists());
+    assert!(fs::read_dir(state.join("snapshots")).unwrap().all(|e| {
+        !e.unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".sdk-dump-")
+    }));
     let restored = restore(&state.join("snapshots/4"), 4, &commit.hash, &STORES, &copy).unwrap();
     assert_eq!(restored.commit, commit);
     for name in ["08-wasm", "wasm"] {
@@ -508,5 +513,26 @@ fn leaves_nothing_of_a_snapshot_that_failed() {
     fs::remove_file(code).unwrap();
     assert!(source.make(state, &AtomicBool::new(false)).is_err());
     assert!(list(state).unwrap().is_empty());
-    assert!(!state.join("making").exists());
+    assert!(fs::read_dir(state.join("snapshots")).unwrap().all(|e| {
+        !e.unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".sdk-dump-")
+    }));
+}
+
+#[cfg(feature = "sync")]
+#[test]
+fn snapshot_never_replaces_an_occupied_height() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state = tmp.path();
+    write_code(state);
+    let store = source();
+    let dest = state.join("snapshots").join(store.version().to_string());
+    fs::create_dir_all(&dest).unwrap();
+    fs::write(dest.join("marker"), b"keep").unwrap();
+    let writer = Source::new(&store).unwrap();
+    assert!(writer.make(state, &AtomicBool::new(false)).is_err());
+    assert_eq!(fs::read(dest.join("marker")).unwrap(), b"keep");
+    assert!(list(state).unwrap().is_empty());
 }

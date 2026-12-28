@@ -7,7 +7,7 @@
 //! - `wasm/<sha256>`: the CosmWasm contracts' code;
 //! - `08-wasm/<sha256>`: the IBC light clients' code;
 //! - `snapshots/<height>/`: the snapshots that other nodes can get;
-//! - `making/`: one that is not complete.
+//! - `snapshots/.sdk-dump-*/`: private staging directories ignored by readers.
 
 #[cfg(feature = "sync")]
 mod make;

@@ -9,7 +9,10 @@ The state importer selects the same SDK version. The shared
 `cosmos-sdk-restore` adapter imports format-3 dumps into IAVL. It
 uses `cosmos-sdk-snapshots` to stage each restore privately and checks
 the mounted stores, Wasm files and persisted roots before publishing
-the restored directory on Linux, macOS and Android.
+the restored directory on Linux, macOS and Android. The same adapter
+pins a committed height during snapshot creation and verifies the Wasm
+files before publishing a dump. Gaia selects heights and handles retention
+and peer discovery.
 
 **Status: early.** Today this verifies blocks read from an untrusted RPC server,
 restores the Hub's state from a snapshot, and executes blocks with the more
