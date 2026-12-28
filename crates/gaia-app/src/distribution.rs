@@ -256,23 +256,8 @@ pub(crate) fn withdraw_validator_commission(
 ) -> Result<MsgWithdrawValidatorCommissionResponse> {
     let operator = sdk::address::val_codec_to_bytes(&msg.validator_address)
         .map_err(|e| invalid_address("validator", &e))?;
-    let earned = store::get_commission(ctx, &operator)?;
-    if earned.is_zero() {
-        return Err(distribution_errors::no_validator_commission());
-    }
-    let (commission, remainder) = earned.truncate_decimal()?;
-    store::set_commission(ctx, &operator, &remainder)?;
-    let outstanding = store::get_outstanding(ctx, &operator)?;
-    let left = outstanding.sub(&DecCoins::from_coins(&commission)?)?;
-    store::set_outstanding(ctx, &operator, &left)?;
-    if !commission.is_empty() {
-        let to = chosen_destination(ctx, &operator)?;
-        x_bank::send_from_module_to_account(ctx, MODULE_NAME, &to, &commission)?;
-    }
-    ctx.events.emit(event(
-        "withdraw_commission",
-        [("amount", commission.to_string())],
-    ));
+    let commission =
+        keeper::withdraw_validator_commission_with(ctx, &operator, chosen_destination)?;
     Ok(MsgWithdrawValidatorCommissionResponse {
         amount: commission.to_proto(),
     })
@@ -426,6 +411,42 @@ mod tests {
         assert_eq!(paid.to_string(), "2uatom");
         assert_eq!(store::get_fee_pool(ctx)?, cap);
         assert!(store::get_outstanding(ctx, &operator)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn validator_commission_checks_blocked_destinations_only_for_whole_coins() -> Result<()> {
+        use sdk::dec_coins::DecCoin;
+
+        crate::configure_shared_crates()?;
+        sdk::version::set_app_version(crate::SHARED_MODULE_RULES);
+        let mut stores = MultiStore::new();
+        stores.mount(STORE_KEY, Kind::Iavl)?;
+        let ctx = &mut Context::new(&mut stores, Header::default(), ExecMode::Finalize);
+        let operator = [4; 20];
+        let to = x_auth::module_address("bonded_tokens_pool");
+        assert!(x_bank::is_blocked(&to));
+        store::set_withdraw_addr(ctx, &operator, &to)?;
+        let msg = MsgWithdrawValidatorCommission {
+            validator_address: x_staking::addr::val_to_string(&operator)?,
+        };
+        let coins = |text| {
+            DecCoins(vec![DecCoin::new(
+                "uatom",
+                LegacyDec::from_str_go(text).unwrap(),
+            )])
+        };
+        store::set_outstanding(ctx, &operator, &coins("3.25"))?;
+        store::set_commission(ctx, &operator, &coins("0.25"))?;
+        let empty = withdraw_validator_commission(ctx, &msg)?;
+        assert!(empty.amount.is_empty());
+        assert_eq!(store::get_commission(ctx, &operator)?, coins("0.25"));
+
+        store::set_commission(ctx, &operator, &coins("2.25"))?;
+        let err = withdraw_validator_commission(ctx, &msg).unwrap_err();
+        assert!(err.log.contains("is not allowed to receive funds"));
+        assert_eq!(store::get_commission(ctx, &operator)?, coins("0.25"));
+        assert_eq!(store::get_outstanding(ctx, &operator)?, coins("1.25"));
         Ok(())
     }
 
