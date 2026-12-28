@@ -297,6 +297,33 @@ fn limits_what_can_be_tokenized() {
     tokenize(ctx, &tokenize_message(&operator, 500)).unwrap();
 }
 
+/// The validator has lost a quarter of its stake. The owner's 1,000
+/// shares now represent 750 tokens. The record takes over exactly those shares.
+#[test]
+fn tokenization_redeems_at_the_current_validator_rate() {
+    let stores = &mut stores();
+    let ctx = &mut context(stores);
+    let operator = delegate(ctx);
+    let mut validator = x_staking::store::get_validator(ctx, &OPERATOR)
+        .unwrap()
+        .unwrap();
+    validator.tokens = int(1_500);
+    x_staking::store::set_validator(ctx, &validator).unwrap();
+
+    let err = tokenize(ctx, &tokenize_message(&operator, 751)).unwrap_err();
+    assert_eq!((err.codespace, err.code), ("sdk", 18));
+    assert_eq!(delegated(ctx, &OWNER), Some(int(1_000).to_legacy_dec()));
+    let result = tokenize(ctx, &tokenize_message(&operator, 750)).unwrap();
+    let record = records::must_get(ctx, 1).unwrap();
+    assert_eq!(result.amount, coin(&record.denom(), 1_000));
+    assert_eq!(delegated(ctx, &OWNER), None);
+    assert_eq!(
+        delegated(ctx, &record.account()),
+        Some(int(1_000).to_legacy_dec())
+    );
+    assert_eq!(cap::total(ctx).unwrap(), int(750));
+}
+
 /// Half of the 1000uatom has vested. Of the 800uatom that were delegated while
 /// vesting, 300 are therefore free, besides the 100 that were free before.
 #[test]
@@ -317,7 +344,17 @@ fn tokenizes_only_what_has_vested() {
         }),
         start_time: 50,
     };
-    x_auth::set_account(ctx, &Account::ContinuousVesting(account)).unwrap();
+    // A distribution reward does not extend a Gaia vesting schedule.
+    assert_eq!(ctx.sdk_version(), crate::SDK_VERSION);
+    let mut account = Account::ContinuousVesting(account);
+    x_auth::vesting::update_schedule_for(
+        ctx.sdk_version(),
+        &mut account,
+        &ctx.header.time,
+        &sdk::coins::Coins(vec![Coin::new("uatom", 200)]),
+    )
+    .unwrap();
+    x_auth::set_account(ctx, &account).unwrap();
     let error = tokenize(ctx, &tokenize_message(&operator, 401)).unwrap_err();
     assert_eq!((error.codespace, error.code), (STORE, 105));
     tokenize(ctx, &tokenize_message(&operator, 400)).unwrap();
