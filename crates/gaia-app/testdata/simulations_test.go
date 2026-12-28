@@ -8,12 +8,15 @@ package clientcode
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
 	upgrade "cosmossdk.io/x/upgrade/types"
 
+	wasm "github.com/CosmWasm/wasmd/x/wasm/types"
 	cmtproto "github.com/cometbft/cometbft/proto/tendermint/types"
 
 	sdk "github.com/cosmos/cosmos-sdk/types"
@@ -22,6 +25,7 @@ import (
 )
 
 func TestSimulations(t *testing.T) {
+	recorded = append(recorded, "wasm")
 	r := newSignedRecorder(t, "Simulate")
 	r.signed(40)
 	r.estimated()
@@ -89,4 +93,22 @@ func (r signedRecorder) estimated() {
 	govern := spec{fee: &tx.Fee{}, signers: []signer{r.alice}}
 	govern.body.Messages = pack(t, &upgrade.MsgSoftwareUpgrade{Authority: authority, Plan: upgrade.Plan{Name: "next", Height: 1000}})
 	r.once("a message of governance", unsigned(govern), nil)
+
+	// Code is not kept, so that nothing can use it afterwards.
+	from := r.alice.address().String()
+	code := Contract{response: `{"ok":{"messages":[],"attributes":[],"events":[],"data":null}}`}.code()
+	store := &wasm.MsgStoreCode{Sender: from, WASMByteCode: code}
+	cases := map[string][]sdk.Msg{
+		"":                       {},
+		" twice":                 {store},
+		" and instantiate it":    {&wasm.MsgInstantiateContract{Sender: from, CodeID: 1, Label: "a", Msg: []byte("{}")}},
+		" and instantiate it 2":  {&wasm.MsgInstantiateContract2{Sender: from, CodeID: 1, Label: "a", Msg: []byte("{}"), Salt: []byte("a")}},
+		" and instantiate other": {&wasm.MsgInstantiateContract{Sender: from, CodeID: 2, Label: "a", Msg: []byte("{}")}},
+	}
+	for _, name := range slices.Sorted(maps.Keys(cases)) {
+		messages := cases[name]
+		one := spec{fee: &tx.Fee{}, signers: []signer{r.alice}}
+		one.body.Messages = pack(t, append([]sdk.Msg{store}, messages...)...)
+		r.once("store code"+name, unsigned(one), nil)
+	}
 }
