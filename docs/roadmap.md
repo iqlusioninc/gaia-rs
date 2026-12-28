@@ -166,6 +166,19 @@ celestia-rs ports Celestia's CometBFT fork. Known differences to handle:
   encoding. `gaia-verify` works around this.
 - Celestia's mempool protocol and app-driven timeouts are not CometBFT's.
 
+`gaia-consensus` replaces the Go process in these steps:
+
+1. The round state machine of CometBFT v0.38.27, without I/O. **Done**: with
+   random messages, many of them wrong, it gets the states, votes, timeouts, log
+   entries and halts of Go's. Vote extensions, which the Hub does not enable, are
+   refused.
+2. The write-ahead log, recovery after a crash, and a signer that never signs
+   conflicting votes.
+3. Validating, making, storing and executing blocks with `gaia-app`, and evidence.
+4. The reactors for consensus, the mempool, evidence, block sync and state sync,
+   on the network stack of celestia-rs.
+5. A node that follows mainnet, then test networks together with Go nodes.
+
 A validator comes last, with small stake, after long mixed Go and Rust test
 networks.
 
