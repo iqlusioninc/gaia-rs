@@ -1,10 +1,12 @@
 //! The connections with other nodes.
 
 use std::fmt;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use p2p::node_info::{BLOCK_PROTOCOL, NodeInfoOther, P2P_PROTOCOL};
+use p2p::pex::{AddrBook, PexConfig, PexReactor};
 use p2p::{NodeInfo, NodeKey, ProtocolVersion, Reactor, Switch, SwitchConfig, SwitchError};
 use tokio::runtime::Runtime;
 
@@ -21,13 +23,30 @@ pub struct Config {
     pub key: NodeKey,
     /// Where others can connect, for example `tcp://0.0.0.0:26656`.
     pub listen: Option<String>,
+    /// Where others can really connect, if that is not `listen`.
+    pub external: Option<String>,
     /// The nodes to stay connected with, as `id@host:port`.
     pub peers: Vec<String>,
+    /// How to find more nodes. Without this, there are only those that connect.
+    pub discovery: Option<Discovery>,
     /// Whether several nodes may have the same IP address.
     pub allow_duplicate_ip: bool,
     /// Where clients can ask this node, for example `tcp://127.0.0.1:26657`. Others only
     /// see it.
     pub rpc: Option<String>,
+}
+
+/// Finds nodes by asking those that are connected, and tells them of others (PEX). A
+/// node connects to 10 others, and up to 40 may connect to it.
+#[derive(Debug, Clone, Default)]
+pub struct Discovery {
+    /// The nodes to ask when there are no others, as `id@host:port`.
+    pub seeds: Vec<String>,
+    /// Remembers the nodes in this file, which has the format of CometBFT's
+    /// `addrbook.json`.
+    pub file: Option<PathBuf>,
+    /// Also uses addresses that are not public, for networks without the internet.
+    pub private_addresses: bool,
 }
 
 /// Why the network does not start.
@@ -44,6 +63,7 @@ pub enum StartError {
 /// The running network. It stops when this is dropped.
 pub struct Network {
     switch: Switch,
+    book: Option<Arc<AddrBook>>,
     runtime: Option<Runtime>,
 }
 
@@ -79,11 +99,25 @@ impl Network {
         };
         let switch = SwitchConfig {
             listen_address: config.listen,
+            external_address: config.external,
             allow_duplicate_ip: config.allow_duplicate_ip,
             persistent_peers: config.peers,
             ..SwitchConfig::default()
         };
         let switch = Switch::new(switch, config.key, info).map_err(StartError::Switch)?;
+        let book = config.discovery.map(|discovery| {
+            let book = AddrBook::new(discovery.file, !discovery.private_addresses);
+            (Arc::new(book), discovery.seeds)
+        });
+        if let Some((book, seeds)) = &book {
+            switch.set_addr_book(Arc::clone(book));
+            let config = PexConfig {
+                seeds: seeds.clone(),
+                ..PexConfig::default()
+            };
+            let reactor = PexReactor::new(Arc::clone(book), config);
+            switch.add_reactor(reactor).map_err(StartError::Switch)?;
+        }
         for reactor in reactors {
             switch.add_reactor(reactor).map_err(StartError::Switch)?;
         }
@@ -97,6 +131,7 @@ impl Network {
             .build()?;
         let network = Self {
             switch,
+            book: book.map(|(book, _)| book),
             runtime: Some(runtime),
         };
         if let Some(runtime) = &network.runtime {
@@ -134,5 +169,9 @@ impl Drop for Network {
             self.switch.stop();
         }
         runtime.shutdown_timeout(Duration::from_secs(2));
+        // The task that would do it may not have come to it.
+        if let Some(book) = &self.book {
+            book.save();
+        }
     }
 }

@@ -61,6 +61,9 @@ enum Received {
     },
 }
 
+/// `votesToContributeToBecomeGoodPeer` and `blocksToContributeToBecomeGoodPeer`.
+const GOOD_AFTER: usize = if cfg!(test) { 10 } else { 10_000 };
+
 /// What to do next for a peer.
 #[derive(Debug, PartialEq)]
 pub(crate) enum Next {
@@ -280,7 +283,11 @@ impl Consensus {
     ) -> Result<(), Halt> {
         match message {
             Received::Input(input) => {
+                let vote = matches!(input, Input::Vote(_));
                 let handled = runner.receive(input, &peer.to_string())?;
+                if handled.added {
+                    self.count(peer, vote);
+                }
                 if let Some(refusal) = handled.refusal {
                     tracing::debug!(%peer, %refusal, "a message was refused");
                     if refusal == Refusal::TooManyParts {
@@ -319,6 +326,25 @@ impl Consensus {
             }
         }
         Ok(())
+    }
+
+    /// The peer sent a vote or a part of a block that this node lacked. The address
+    /// book prefers peers that often do (`peerStatsRoutine`).
+    fn count(&self, id: &NodeId, vote: bool) {
+        let Some(state) = self.peer(id) else {
+            return;
+        };
+        let count = if vote {
+            state.record_vote()
+        } else {
+            state.record_block_part()
+        };
+        if count.is_multiple_of(GOOD_AFTER)
+            && let Some(switch) = self.switch()
+            && let Some(peer) = switch.get_peer(id)
+        {
+            switch.mark_peer_as_good(&peer);
+        }
     }
 
     pub(crate) fn state(&self) -> Option<Arc<RoundState>> {
@@ -771,7 +797,10 @@ impl p2p::Reactor for Consensus {
     }
 
     fn init_peer(&self, peer: &Arc<Peer>) -> Result<(), String> {
-        lock(&self.peers).insert(peer.id(), Arc::default());
+        let state = Arc::default();
+        // Evidence is only for peers that have the block before it.
+        consensus::peer_state::attach(peer, &state);
+        lock(&self.peers).insert(peer.id(), state);
         Ok(())
     }
 

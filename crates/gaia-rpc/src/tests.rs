@@ -213,6 +213,8 @@ fn run(
         listen: None,
         peers: vec![],
         allow_duplicate_ip: true,
+        external: None,
+        discovery: None,
         rpc: Some("tcp://127.0.0.1:0".into()),
     };
     let node = Node::start(executor, role, network).unwrap();

@@ -6,8 +6,8 @@
 //!
 //! [`BlockSync`] gets blocks from other nodes and gives them those that it has. Then
 //! [`Consensus`] follows the validators as they agree on new ones, or is one of them.
-//! Transactions for the blocks wait in the [`Mempool`]. [`Node`] does all this. There is no discovery of other nodes yet, so all have to be
-//! configured.
+//! Transactions for the blocks wait in the [`Mempool`], and evidence against validators in a pool. [`Node`]
+//! does all this. It finds other nodes with [`Discovery`].
 
 // The toy chain of the tests is also in an example.
 #[cfg(test)]
@@ -22,7 +22,7 @@ mod rounds;
 
 pub use blocksync::{BlockSync, Status};
 pub use mempool::{Mempool, MempoolLimits, NotTaken};
-pub use network::{Config, Network, StartError};
+pub use network::{Config, Discovery, Network, StartError};
 pub use node::{Node, Role, View};
 pub use p2p::{NodeKey, Reactor};
 pub use rounds::{Consensus, Listener};
