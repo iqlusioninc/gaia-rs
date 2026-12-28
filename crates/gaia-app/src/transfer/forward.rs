@@ -88,7 +88,7 @@ fn receive_and_send(
         )));
     }
 
-    let denom = Denom::received(packet, &data.denom)?.0.local_name();
+    let denom = Denom::received(packet, &data.denom).0.local_name();
     let token = relay::new_coin(&denom, amount(data)?)?;
     let (timeout, retries) = PacketForwardMiddleware::new(()).timeout_and_retries(metadata);
     let original = original_packet(packet, &data.sender, timeout.unsigned_abs(), retries, false);
