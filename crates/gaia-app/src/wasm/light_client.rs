@@ -8,7 +8,8 @@ use blst::BLST_ERROR;
 use blst::min_pk::{AggregatePublicKey, PublicKey, Signature};
 use celestia_proto::Any;
 use celestia_proto::ibc::core::client::v1::Height;
-use celestia_proto::ibc::lightclients::wasm::v1::{ClientMessage, ClientState, ConsensusState};
+pub(crate) use celestia_proto::ibc::lightclients::wasm::v1::ClientMessage;
+use celestia_proto::ibc::lightclients::wasm::v1::{ClientState, ConsensusState};
 use cosmwasm_std::{Binary, QueryRequest};
 use prost::{Message, Name};
 use sdk::error::go_panic;
@@ -223,7 +224,7 @@ type Called<T> = Result<core::result::Result<T, SdkError>>;
 type Read<R> = fn(&[u8]) -> json::Result<R>;
 
 impl WasmClient<'_> {
-    fn state(self, ctx: &mut Context<'_>) -> Result<ClientState> {
+    pub(crate) fn state(self, ctx: &mut Context<'_>) -> Result<ClientState> {
         client_state(ctx, self.id)?.ok_or_else(|| client_errors::client_not_found(self.id))
     }
 
