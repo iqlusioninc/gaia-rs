@@ -3,7 +3,7 @@
 use std::fmt;
 
 use ctypes::proto::types as pb;
-use ctypes::{Block, BlockId, Error, PartSet, Tx, gogo_decode};
+use ctypes::{BLOCK_PART_SIZE_BYTES, Block, BlockId, Error, PartSet, Tx, gogo_decode};
 
 /// A block with its hash.
 #[derive(Clone, PartialEq, Eq)]
@@ -52,6 +52,14 @@ impl Proposed {
     #[must_use]
     pub fn block(&self) -> &Block {
         &self.block
+    }
+
+    /// The block encoded as CometBFT does it, in parts.
+    pub fn parts(&self) -> Result<PartSet, Error> {
+        let mut block = self.block.clone();
+        // CometBFT's data has no such field.
+        block.data.hash = None;
+        block.make_part_set(BLOCK_PART_SIZE_BYTES)
     }
 
     /// The hash of the header.

@@ -90,7 +90,7 @@ enum Command {
     },
     /// Execute new blocks as a node does (Gaia v29): check each against the state of
     /// the chain, store it, execute it, and continue after a crash. The blocks come
-    /// from the RPC server.
+    /// from the RPC server, or from other nodes over their P2P network (--peer).
     ///
     /// The first time, the trusted height must be the state's. After that, only
     /// blocks that the validators in the stored state signed are executed, and the
@@ -108,6 +108,8 @@ enum Command {
         /// The height of the chain's first block, from its genesis file.
         #[arg(long, default_value_t = sync::INITIAL_HEIGHT)]
         initial_height: i64,
+        #[command(flatten)]
+        peers: sync::Peers,
     },
     /// Execute the blocks of a CometBFT v0.38 node, which connects over the
     /// ABCI socket (Gaia v29). The node must start at the state's height, or
@@ -370,7 +372,8 @@ fn main() -> Result<()> {
             state,
             blocks,
             initial_height,
-        } => sync::sync(&trust, &state, blocks, initial_height),
+            peers,
+        } => sync::sync(&trust, &state, blocks, initial_height, peers),
         Command::Serve {
             state,
             listen,

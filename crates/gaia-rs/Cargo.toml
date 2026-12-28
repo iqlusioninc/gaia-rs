@@ -20,12 +20,14 @@ ctypes.workspace = true
 gaia-app.workspace = true
 gaia-consensus.workspace = true
 gaia-execution.workspace = true
+gaia-network.workspace = true
 gaia-state.workspace = true
 gaia-verify.workspace = true
 hex.workspace = true
 protobuf-wkt.workspace = true
 sdk.workspace = true
 tokio.workspace = true
+tracing-subscriber.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

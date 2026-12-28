@@ -185,7 +185,9 @@ celestia-rs ports Celestia's CometBFT fork. Known differences to handle:
    34394001 to 34394321 this way, and was killed 12 times meanwhile. No node has
    proposed a block with `gaia-app` yet.
 4. The reactors for consensus, the mempool, evidence, block sync and state sync,
-   on the network stack of celestia-rs.
+   on the network stack of celestia-rs. **Started** (`gaia-network`): block sync.
+   On one machine, a CometBFT v0.38.27 node gave `gaia-rs sync` 199 of the Hub's
+   blocks, and another one got 197 from it.
 5. A node that follows mainnet, then test networks together with Go nodes.
 
 A validator comes last, with small stake, after long mixed Go and Rust test

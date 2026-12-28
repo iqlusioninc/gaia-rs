@@ -1,13 +1,14 @@
-//! `gaia-rs sync`: a node that gets its blocks from an RPC server.
+//! `gaia-rs sync`: a node that gets its blocks from other nodes or an RPC server.
 
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow, ensure};
 use gaia_app::App;
 use gaia_consensus::{Blocks as _, Proposed};
 use gaia_execution::{Config, Executor, Gaia, Stores, after_snapshot};
+use gaia_network::{BlockSync, Network, NodeKey};
 use gaia_verify::CHAIN_ID;
 use gaia_verify::chain::{now, signed_block};
 use gaia_verify::source::{self, Rpc};
@@ -69,17 +70,87 @@ fn step(rpc: &Rpc, tip: &mut i64, node: &mut Executor<Gaia>) -> Result<bool> {
     node.validate_block(&chain, &block)
         .map_err(|e| anyhow!("invalid block: {e}"))?;
 
-    let started = Instant::now();
     // The node must stop if these fail.
     node.save_block(&block, &parts, commit)?;
     node.apply_block(&chain, &block, &parts)?;
+    print_executed(node, &block);
+    Ok(true)
+}
+
+/// Other nodes.
+#[derive(clap::Args)]
+pub(crate) struct Peers {
+    /// Get the blocks from this node, `id@host:port`, over the P2P network of
+    /// CometBFT. May be repeated. The RPC server is then only used the first time.
+    #[arg(long = "peer")]
+    peers: Vec<String>,
+    /// Let other nodes connect here and give them blocks, for example
+    /// `tcp://0.0.0.0:26656`.
+    #[arg(long)]
+    listen: Option<String>,
+    /// The name that other nodes see.
+    #[arg(long, default_value = "gaia-rs")]
+    moniker: String,
+    /// Connect with several nodes that have the same IP address.
+    #[arg(long)]
+    allow_duplicate_ip: bool,
+}
+
+/// Loads the key that identifies this node to others, or makes one.
+fn node_key(path: &Path) -> Result<NodeKey> {
+    if !path.exists() {
+        let key = NodeKey::generate();
+        key.save(path).map_err(|e| anyhow!("{e}"))?;
+    }
+    NodeKey::load(path).map_err(|e| anyhow!("{}: {e}", path.display()))
+}
+
+/// Executes the blocks that other nodes have.
+fn from_peers(
+    peers: Peers,
+    dir: &Path,
+    blocks: Option<u64>,
+    node: &mut Executor<Gaia>,
+) -> Result<u64> {
+    let sync = BlockSync::new(node);
+    let network = Network::start(
+        gaia_network::Config {
+            chain_id: CHAIN_ID.to_owned(),
+            app_version: node.state().version.app,
+            moniker: peers.moniker,
+            key: node_key(&dir.join("node_key.json"))?,
+            listen: peers.listen,
+            peers: peers.peers,
+            allow_duplicate_ip: peers.allow_duplicate_ip,
+        },
+        vec![sync.clone()],
+    )?;
+    if let Some(address) = network.address() {
+        println!("listening as {address}");
+    }
+    let mut done = 0;
+    while blocks.is_none_or(|n| done < n) {
+        if let Some(block) = sync.step(node, Duration::from_secs(10))? {
+            done += 1;
+            print_executed(node, &block);
+        } else {
+            let (status, connected) = (sync.status(), network.peers());
+            println!(
+                "waiting for block {}; {connected} peers, the highest has {}",
+                status.height, status.highest
+            );
+        }
+    }
+    Ok(done)
+}
+
+fn print_executed(node: &Executor<Gaia>, block: &Proposed) {
     println!(
-        "executed {height} app_hash={} txs={} in {:.1?}",
+        "executed {} app_hash={} txs={}",
+        node.state().last_block_height,
         hex::encode_upper(&node.state().app_hash),
         block.block().data.txs.len(),
-        started.elapsed()
     );
-    Ok(true)
 }
 
 pub(crate) fn sync(
@@ -87,7 +158,16 @@ pub(crate) fn sync(
     dir: &Path,
     blocks: Option<u64>,
     initial_height: i64,
+    peers: Peers,
 ) -> Result<()> {
+    // What the network and the stores report. `RUST_LOG` selects more.
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn"));
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr)
+        .init();
+
     let app = App::open(dir, &STORES_V29)?;
     let stores = Stores::open(&dir.join("node")).map_err(|e| anyhow!(e))?;
     if stores.state().map_err(|e| anyhow!(e))?.is_none() {
@@ -97,10 +177,23 @@ pub(crate) fn sync(
     let mut node = Executor::open(app, (), stores, Config::new(now))?;
     println!("the state is at {}", node.state().last_block_height);
 
-    let rpc = trust.rpc();
+    let done = if peers.peers.is_empty() && peers.listen.is_none() {
+        from_rpc(&trust.rpc(), blocks, &mut node)?
+    } else {
+        from_peers(peers, &dir.join("node"), blocks, &mut node)?
+    };
+    println!(
+        "executed {done} blocks; the state is at {}",
+        node.state().last_block_height
+    );
+    Ok(())
+}
+
+/// Executes the blocks that the RPC server has.
+fn from_rpc(rpc: &Rpc, blocks: Option<u64>, node: &mut Executor<Gaia>) -> Result<u64> {
     let (mut done, mut failures, mut tip) = (0, 0, 0);
     while blocks.is_none_or(|n| done < n) {
-        match step(&rpc, &mut tip, &mut node) {
+        match step(rpc, &mut tip, node) {
             Ok(true) => (done, failures) = (done + 1, 0),
             Ok(false) => std::thread::sleep(TIP_POLL),
             Err(e) => {
@@ -113,9 +206,5 @@ pub(crate) fn sync(
             }
         }
     }
-    println!(
-        "executed {done} blocks; the state is at {}",
-        node.state().last_block_height
-    );
-    Ok(())
+    Ok(done)
 }
