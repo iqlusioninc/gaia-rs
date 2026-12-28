@@ -9,11 +9,16 @@
 use std::fs;
 use std::io::Write as _;
 use std::path::Path;
+#[cfg(feature = "sync")]
+use std::sync::atomic::AtomicBool;
 
 use flate2::Compression;
 use flate2::write::{GzEncoder, ZlibEncoder};
 #[cfg(feature = "sync")]
-use gaia_state::{Added, Incoming, Refusal, open_database, snapshot_chunk, snapshots as list};
+use gaia_state::{
+    Added, Incoming, Refusal, Source, open_database, prune_snapshots, snapshot_chunk,
+    snapshots as list,
+};
 use gaia_state::{DESCRIPTOR_FILE, open, restore};
 use multistore::{Store, StoreKind};
 use prost::Message as _;
@@ -421,4 +426,66 @@ fn loading_code_checks_the_file_again_after_restore() {
         std::os::unix::fs::symlink(other, &path).unwrap();
         assert!(gaia_state::read_code(state, "wasm", &digest).is_err());
     }
+}
+
+/// Puts the code that [`source`] refers to into a state directory.
+#[cfg(feature = "sync")]
+fn write_code(state: &Path) {
+    for (name, code) in [("08-wasm", CLIENT), ("wasm", CONTRACT)] {
+        fs::create_dir_all(state.join(name)).unwrap();
+        fs::write(state.join(name).join(hex::encode(sha256(code))), code).unwrap();
+    }
+}
+
+#[cfg(feature = "sync")]
+#[test]
+fn makes_snapshots_that_can_be_restored() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (state, copy) = (tmp.path().join("state"), tmp.path().join("copy"));
+    write_code(&state);
+    let mut store = source();
+    let commit = store.last_commit_id().unwrap();
+    let made = Source::new(&store).unwrap();
+    // The state goes on meanwhile.
+    let bank = store.get_store_mut("bank").unwrap().tree_mut();
+    bank.set(b"new".to_vec(), b"1".to_vec()).unwrap();
+    store.commit().unwrap();
+
+    let go = AtomicBool::new(false);
+    let made = made.make(&state, &go).unwrap();
+    assert_eq!((made.height, made.format), (4, 3));
+    assert_eq!(list(&state).unwrap(), [made]);
+    assert!(!state.join("making").exists());
+    let restored = restore(&state.join("snapshots/4"), 4, &commit.hash, &STORES, &copy).unwrap();
+    assert_eq!(restored.commit, commit);
+    for name in ["08-wasm", "wasm"] {
+        let files = |dir: &Path| fs::read_dir(dir.join(name)).unwrap().count();
+        assert_eq!(files(&copy), files(&state));
+    }
+
+    // Not twice, and the latest ones are kept.
+    let again = Source::new(&open(&copy, &STORES).unwrap()).unwrap();
+    assert!(again.make(&state, &go).is_err());
+    Source::new(&store).unwrap().make(&state, &go).unwrap();
+    let heights = || -> Vec<u64> { list(&state).unwrap().iter().map(|s| s.height).collect() };
+    assert_eq!(heights(), [5, 4]);
+    prune_snapshots(&state, 1).unwrap();
+    assert_eq!(heights(), [5]);
+}
+
+#[cfg(feature = "sync")]
+#[test]
+fn leaves_nothing_of_a_snapshot_that_failed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state = tmp.path();
+    write_code(state);
+    let source = Source::new(&source()).unwrap();
+    assert!(source.make(state, &AtomicBool::new(true)).is_err());
+    let code = state.join("wasm").join(hex::encode(sha256(CONTRACT)));
+    fs::write(&code, b"other").unwrap();
+    assert!(source.make(state, &AtomicBool::new(false)).is_err());
+    fs::remove_file(code).unwrap();
+    assert!(source.make(state, &AtomicBool::new(false)).is_err());
+    assert!(list(state).unwrap().is_empty());
+    assert!(!state.join("making").exists());
 }

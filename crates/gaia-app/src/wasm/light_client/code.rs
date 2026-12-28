@@ -154,7 +154,7 @@ fn store_code(ctx: &mut Context<'_>, contracts: &Contracts, code: &[u8]) -> Resu
     }
     consume_vm_gas(ctx, COMPILE_COST * code.len() as u64)?;
     contracts
-        .store(STORE, code)?
+        .store(STORE, code, ctx.mode)?
         .map_err(|e| sdk::error::internal(e).wrap(failed))?;
     ctx.set(STORE, checksum_key(&checksum), vec![])?;
     Ok(checksum)
