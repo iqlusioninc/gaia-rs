@@ -6,6 +6,7 @@ use celestia_proto::cosmos::auth::v1beta1::Params;
 use celestia_proto::cosmos::base::abci::v1beta1::TxMsgData;
 use celestia_proto::cosmos::tx::v1beta1::{ModeInfo, mode_info};
 pub(crate) use cosmos_sdk_gas::BlockGas;
+use cosmos_sdk_gas::ante::{charge_size, simulated_signature_bytes};
 use kvstore::GasMeter;
 use kvstore::unwind::{self, Unwind};
 use prost::Message;
@@ -15,7 +16,6 @@ use sdk::router::MsgRouter;
 use sdk::tx::Tx;
 use sdk::{Context, ExecMode, Result, SdkError, time};
 use x_ante::pubkey::PubKey;
-use x_ante::txview::SigData;
 use x_ante::{Fail, StoreDeps, basic, setup, sigverify, txview};
 
 use crate::router::Router;
@@ -485,10 +485,11 @@ fn limit_simulation(ctx: &mut Context<'_>) {
 }
 
 fn pay_for_size(ctx: &mut Context<'_>, params: &Params, bytes: u64) -> Result<()> {
-    let gas = params.tx_size_cost_per_byte.wrapping_mul(bytes);
-    ctx.gas
-        .consume(gas, "txSize")
-        .map_err(|_| errors::out_of_gas("txSize"))
+    charge_size(bytes, params.tx_size_cost_per_byte, |gas, label| {
+        ctx.gas
+            .consume(gas, label)
+            .map_err(|_| errors::out_of_gas(label))
+    })
 }
 
 /// The part of `ConsumeTxSizeGasDecorator` for simulations: wallets leave out
@@ -498,7 +499,7 @@ fn pay_for_missing_signatures(ctx: &mut Context<'_>, tx: &Tx, params: &Params) -
     let signatures = txview::signatures_v2(tx)?;
     for (i, signer) in txview::signers(tx)?.iter().enumerate() {
         let given = signatures.get(i);
-        if given.is_some_and(|given| !is_incomplete(given.data.as_ref())) {
+        if given.is_some_and(|given| !txview::is_incomplete(given.data.as_ref())) {
             continue;
         }
         let account = x_auth::get_account(ctx, signer)?;
@@ -506,28 +507,11 @@ fn pay_for_missing_signatures(ctx: &mut Context<'_>, tx: &Tx, params: &Params) -
             Some(key) => PubKey::from_any(key)?,
             None => PubKey::sim(),
         };
-        // `StdSignature` in amino: the key and 64 bytes, each with a tag and
-        // its length.
-        let encoded = key.amino_bytes()?.len();
-        let key_size = 1 + prost::length_delimiter_len(encoded) + encoded;
-        let mut size = (key_size + 2 + 64 + 6) as u64;
-        if matches!(key, PubKey::Multisig { .. }) {
-            size = size.wrapping_mul(params.tx_sig_limit);
-        }
+        let limit = matches!(key, PubKey::Multisig { .. }).then_some(params.tx_sig_limit);
+        let size = simulated_signature_bytes(&key.amino_bytes()?, limit);
         pay_for_size(ctx, params, size)?;
     }
     Ok(())
-}
-
-/// `isIncompleteSignature`.
-fn is_incomplete(signature: Option<&SigData>) -> bool {
-    match signature {
-        None => true,
-        Some(SigData::Single { signature, .. }) => signature.is_empty(),
-        Some(SigData::Multi { signatures, .. }) => {
-            signatures.is_empty() || signatures.iter().any(|one| is_incomplete(one.as_ref()))
-        }
-    }
 }
 
 /// wasmd's `CountTXDecorator`: numbers the transactions of a block.
