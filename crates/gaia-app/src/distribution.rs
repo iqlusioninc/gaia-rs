@@ -239,12 +239,10 @@ pub(crate) fn withdraw_delegation_rewards(
     delegator: &[u8],
     operator: &[u8],
 ) -> Result<Coins> {
-    let validator = x_staking::store::validator(ctx, operator)?;
-    let delegation = delegation(ctx, delegator, operator)?;
-    let to = chosen_destination(ctx, delegator)?;
-    let paid = withdraw_rewards(ctx, &validator, &delegation, Trigger::Explicit, Some(&to))?;
-    keeper::initialize_delegation(ctx, operator, delegator)?;
-    Ok(paid)
+    keeper::withdraw_delegation_rewards_with(ctx, delegator, operator, |ctx, validator, stake| {
+        let to = chosen_destination(ctx, delegator)?;
+        withdraw_rewards(ctx, validator, stake, Trigger::Explicit, Some(&to))
+    })
 }
 
 pub(crate) fn set_withdraw_address(
@@ -425,6 +423,31 @@ mod tests {
         x_distribution::handle_set_withdraw_address(ctx, &msg).unwrap_err();
         set_withdraw_address(ctx, &msg).unwrap();
         assert_eq!(store::get_withdraw_addr(ctx, &OWNER).unwrap(), [2; 20]);
+    }
+
+    #[test]
+    fn missing_stake_stops_before_the_withdraw_destination() -> Result<()> {
+        crate::configure_shared_crates().unwrap();
+        sdk::version::set_app_version(12);
+        // Only staking is mounted. Reading a destination or accrued rewards
+        // would reach an unrelated module and mask the staking error.
+        let mut stores = MultiStore::new();
+        stores.mount(x_staking::STORE_KEY, Kind::Iavl).unwrap();
+        let ctx = &mut Context::new(&mut stores, Header::default(), ExecMode::Finalize);
+        let operator = [1; 20];
+        let owner = [2; 20];
+        let err = withdraw_delegation_rewards(ctx, &owner, &operator).unwrap_err();
+        assert_eq!(err, x_staking::errors::no_validator_found());
+
+        let validator = Validator::new(
+            x_staking::addr::val_to_string(&operator)?,
+            celestia_proto::Any::default(),
+            Default::default(),
+        );
+        x_staking::store::set_validator(ctx, &validator)?;
+        let err = withdraw_delegation_rewards(ctx, &owner, &operator).unwrap_err();
+        assert_eq!(err, x_staking::errors::no_delegation());
+        Ok(())
     }
 
     #[test]
