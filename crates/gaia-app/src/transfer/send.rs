@@ -4,17 +4,13 @@ use celestia_proto::cosmos::base::v1beta1::Coin as RawCoin;
 use celestia_proto::ibc::applications::transfer;
 use celestia_proto::ibc::applications::transfer::v1::MsgTransferResponse;
 use celestia_proto::ibc::core::client::v1::Height;
-use cosmos_sdk_ibc::transfer::{DestinationError, validate_destination};
+use cosmos_sdk_ibc::transfer::{DestinationError, SendAmount, validate_destination};
 use prost::Name;
 
 use super::*;
 use crate::ibc_v2::{MsgSendPacket, Payload};
 use crate::wasm::Contracts;
 use crate::{ibc, ibc_v2};
-
-/// Stands for all that the sender has: 2^256 - 1.
-const ENTIRE_BALANCE: &str =
-    "115792089237316195423570985008687907853269984665640564039457584007913129639935";
 
 /// v8's has no `encoding`.
 #[derive(Clone, PartialEq, Message)]
@@ -161,16 +157,8 @@ fn transfer_with(
         return Err(transfer_errors::send_disabled(""));
     }
     let sender = sdk::address::acc_codec_to_bytes(&msg.sender)?;
-    let mut coin = Coin::from_proto(&msg.token.clone().unwrap_or_default())?;
-    if coin.amount.to_string() == ENTIRE_BALANCE {
-        coin.amount = spendable(ctx, &sender, &coin.denom)?;
-        if coin.amount.is_zero() {
-            return Err(transfer_errors::invalid_amount(&format!(
-                "empty spendable balance for {}",
-                coin.denom
-            )));
-        }
-    }
+    let coin = Coin::from_proto(&msg.token.clone().unwrap_or_default())?;
+    let coin = resolve_coin(ctx, &sender, coin)?;
     let denom = Denom::of_local(ctx, &coin.denom)?;
     let data = PacketData {
         denom: denom.path(),
@@ -215,6 +203,21 @@ pub(super) fn report_transfer(ctx: &mut Context<'_>, data: PacketData) {
         ),
         event("message", [("module", "transfer")]),
     ]);
+}
+
+// Resolve the limit before building either packet format. Fixed amounts
+// still go through the bank's usual spend checks at debit time.
+fn resolve_coin(ctx: &mut Context<'_>, sender: &[u8], mut coin: Coin) -> Result<Coin> {
+    if IbcGo::V10.send_amount(&coin.amount.to_string()) == SendAmount::SpendableBalance {
+        coin.amount = spendable(ctx, sender, &coin.denom)?;
+        if coin.amount.is_zero() {
+            return Err(transfer_errors::invalid_amount(&format!(
+                "empty spendable balance for {}",
+                coin.denom
+            )));
+        }
+    }
+    Ok(coin)
 }
 
 /// `SpendableCoin`.
@@ -502,6 +505,48 @@ mod tests {
             source_channel: "channel-141".into(),
             ..Packet::default()
         }
+    }
+
+    #[test]
+    fn full_transfer_respects_vesting_while_exact_amounts_stay_literal() {
+        use celestia_proto::cosmos::auth::v1beta1::BaseAccount;
+        use celestia_proto::cosmos::vesting::v1beta1::{BaseVestingAccount, DelayedVestingAccount};
+
+        let mut state = stores();
+        let ctx = &mut context(&mut state, &Coin::new("uatom", 100));
+        let base = BaseAccount {
+            address: x_auth::bech32(&SENDER).unwrap(),
+            ..Default::default()
+        };
+        let lock = |amount| {
+            x_auth::Account::DelayedVesting(DelayedVestingAccount {
+                base_vesting_account: Some(BaseVestingAccount {
+                    base_account: Some(base.clone()),
+                    end_time: i64::MAX,
+                    original_vesting: vec![Coin::new("uatom", amount).to_proto()],
+                    ..Default::default()
+                }),
+            })
+        };
+        let mut all = Coin::new("uatom", 1);
+        all.amount = Int::parse(
+            "115792089237316195423570985008687907853269984665640564039457584007913129639935",
+        )
+        .unwrap();
+        x_auth::set_account(ctx, &lock(17)).unwrap();
+        assert_eq!(
+            resolve_coin(ctx, &SENDER, all.clone()).unwrap().amount,
+            Int::from_u64(83)
+        );
+        x_auth::set_account(ctx, &lock(100)).unwrap();
+        let err = resolve_coin(ctx, &SENDER, all).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("empty spendable balance for uatom"),
+            "{err}"
+        );
+        let exact = Coin::new("uatom", 7);
+        assert_eq!(resolve_coin(ctx, &SENDER, exact.clone()).unwrap(), exact);
     }
 
     #[test]
