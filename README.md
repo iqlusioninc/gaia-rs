@@ -6,7 +6,8 @@ A Rust implementation of the Cosmos Hub, built on the crates of
 **Status: early.** Today this verifies blocks read from an untrusted RPC server,
 restores the Hub's state from a snapshot, and executes blocks with the more
 common transactions, including calls of CosmWasm contracts. It does **not**
-join the P2P network by itself, or validate. Do not use it to secure funds.
+find other nodes by itself, and is not ready to validate. Do not use it to
+secure funds.
 
 ## What works
 
@@ -70,13 +71,17 @@ target/release/gaia-rs replay --rpc <url> --trust-height <height> \
 `sync` takes the same arguments. It also stores the blocks, in `node` in the
 directory of the state, and executes a block before the next header confirms its
 app hash. To get the blocks from other nodes, name them, as there is no discovery
-yet. With `--listen`, other nodes can connect and get the blocks that it stored:
+yet. Once it has them all, it follows the validators as they agree on new ones. With
+`--listen`, other nodes can connect and get blocks from it:
 
 ```sh
 target/release/gaia-rs sync --rpc <url> --trust-height <height> \
   --trust-hash <header hash> --state state \
   --peer <node id>@<host>:26656 --listen tcp://0.0.0.0:26656
 ```
+
+With `--validator-key` and `--validator-state` it signs as a validator. That is only
+for test networks so far.
 
 Or let a CometBFT node execute new blocks with it. In the home directory of a
 Go node that has no blocks, set `rpc_servers`, `trust_height` and `trust_hash`

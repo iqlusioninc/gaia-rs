@@ -1,0 +1,155 @@
+// Command validator is a CometBFT node with the application of `src/toy.rs`, for a
+// network of both. Copy it into a directory of a checkout of CometBFT v0.38.27 and build
+// it there. `examples/validator.rs` is the other half, with the same arguments, and
+// `testdata/mixed.sh` runs both.
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"flag"
+	"fmt"
+	"os"
+	"time"
+
+	abci "github.com/cometbft/cometbft/abci/types"
+	cfg "github.com/cometbft/cometbft/config"
+	"github.com/cometbft/cometbft/crypto/encoding"
+	"github.com/cometbft/cometbft/libs/log"
+	nm "github.com/cometbft/cometbft/node"
+	"github.com/cometbft/cometbft/p2p"
+	"github.com/cometbft/cometbft/privval"
+	pc "github.com/cometbft/cometbft/proto/tendermint/crypto"
+	"github.com/cometbft/cometbft/proxy"
+	"github.com/cometbft/cometbft/types"
+)
+
+func must[T any](v T, err error) T {
+	if err != nil {
+		panic(err)
+	}
+	return v
+}
+
+type app struct {
+	abci.BaseApplication
+	validators   []pc.PublicKey
+	faulty       bool
+	height, next int64
+	hash         []byte
+	nextHash     []byte
+}
+
+const refused = "refuse this"
+
+func (a *app) Info(context.Context, *abci.RequestInfo) (*abci.ResponseInfo, error) {
+	return &abci.ResponseInfo{LastBlockHeight: a.height, LastBlockAppHash: a.hash}, nil
+}
+
+func (a *app) PrepareProposal(_ context.Context, r *abci.RequestPrepareProposal) (*abci.ResponsePrepareProposal, error) {
+	if a.faulty && r.Height%3 == 0 {
+		return &abci.ResponsePrepareProposal{Txs: [][]byte{[]byte(refused)}}, nil
+	}
+	txs := [][]byte{[]byte(fmt.Sprintf("tx %d", r.Height))}
+	if r.Height%5 == 0 {
+		big := make([]byte, 100_000)
+		for i := range big {
+			big[i] = byte(r.Height % 251)
+		}
+		txs = append(txs, big)
+	}
+	return &abci.ResponsePrepareProposal{Txs: txs}, nil
+}
+
+func (a *app) ProcessProposal(_ context.Context, r *abci.RequestProcessProposal) (*abci.ResponseProcessProposal, error) {
+	for _, tx := range r.Txs {
+		if string(tx) == refused {
+			return &abci.ResponseProcessProposal{Status: abci.ResponseProcessProposal_REJECT}, nil
+		}
+	}
+	return &abci.ResponseProcessProposal{Status: abci.ResponseProcessProposal_ACCEPT}, nil
+}
+
+func (a *app) FinalizeBlock(_ context.Context, r *abci.RequestFinalizeBlock) (*abci.ResponseFinalizeBlock, error) {
+	b := append([]byte{}, a.hash...)
+	number := func(n int64) { b = binary.BigEndian.AppendUint64(b, uint64(n)) }
+	number(r.Height)
+	number(r.Time.Unix())
+	number(int64(r.Time.Nanosecond()))
+	b = append(b, r.Hash...)
+	b = append(b, r.ProposerAddress...)
+	b = append(b, r.NextValidatorsHash...)
+	for _, tx := range r.Txs {
+		number(int64(len(tx)))
+		b = append(b, tx...)
+	}
+	number(int64(r.DecidedLastCommit.Round))
+	for _, vote := range r.DecidedLastCommit.Votes {
+		b = append(b, vote.Validator.Address...)
+		number(vote.Validator.Power)
+		number(int64(vote.BlockIdFlag))
+	}
+	number(int64(len(r.Misbehavior)))
+	hash := sha256.Sum256(b)
+	a.next, a.nextHash = r.Height, hash[:]
+	response := &abci.ResponseFinalizeBlock{AppHash: hash[:]}
+	for range r.Txs {
+		response.TxResults = append(response.TxResults, &abci.ExecTxResult{})
+	}
+	if r.Height%4 == 0 {
+		response.ValidatorUpdates = []abci.ValidatorUpdate{{
+			PubKey: a.validators[int(r.Height/4)%len(a.validators)],
+			Power:  10 + r.Height%3,
+		}}
+	}
+	return response, nil
+}
+
+func (a *app) Commit(context.Context, *abci.RequestCommit) (*abci.ResponseCommit, error) {
+	a.height, a.hash = a.next, a.nextHash
+	fmt.Printf("executed %d app_hash=%X\n", a.height, a.hash)
+	return &abci.ResponseCommit{}, nil
+}
+
+func main() {
+	home := flag.String("home", "", "directory with genesis.json and the keys")
+	listen := flag.String("listen", "", "tcp://ip:port")
+	peers := flag.String("peers", "", "id@host:port, separated by commas")
+	faulty := flag.Bool("faulty", false, "propose blocks that others refuse")
+	level := flag.String("log", "error", "log level")
+	flag.Parse()
+
+	c := cfg.DefaultConfig()
+	c.SetRoot(*home)
+	must(0, os.MkdirAll(*home+"/data", 0o700))
+	c.Genesis, c.NodeKey = "genesis.json", "node_key.json"
+	c.PrivValidatorKey, c.PrivValidatorState = "priv_validator_key.json", "priv_validator_state.json"
+	c.P2P.ListenAddress, c.P2P.PersistentPeers = *listen, *peers
+	c.P2P.AllowDuplicateIP, c.P2P.AddrBookStrict, c.P2P.PexReactor = true, false, false
+	c.RPC.ListenAddress = ""
+	c.Mempool.Type = cfg.MempoolTypeNop
+	c.TxIndex.Indexer = "null"
+	// As in `examples/validator.rs`.
+	c.Consensus.TimeoutPropose, c.Consensus.TimeoutProposeDelta = 500*time.Millisecond, 200*time.Millisecond
+	c.Consensus.TimeoutPrevote, c.Consensus.TimeoutPrevoteDelta = 200*time.Millisecond, 100*time.Millisecond
+	c.Consensus.TimeoutPrecommit, c.Consensus.TimeoutPrecommitDelta = 200*time.Millisecond, 100*time.Millisecond
+	c.Consensus.TimeoutCommit = 100 * time.Millisecond
+
+	a := &app{faulty: *faulty}
+	genesis := must(types.GenesisDocFromFile(c.GenesisFile()))
+	// In the order of a validator set, as the state of the other half has them.
+	validators := []*types.Validator{}
+	for _, v := range genesis.Validators {
+		validators = append(validators, types.NewValidator(v.PubKey, v.Power))
+	}
+	for _, v := range types.NewValidatorSet(validators).Validators {
+		a.validators = append(a.validators, must(encoding.PubKeyToProto(v.PubKey)))
+	}
+	logger := log.NewFilter(log.NewTMLogger(log.NewSyncWriter(os.Stderr)), must(log.AllowLevel(*level)))
+	node := must(nm.NewNode(c, privval.LoadOrGenFilePV(c.PrivValidatorKeyFile(), c.PrivValidatorStateFile()),
+		must(p2p.LoadNodeKey(c.NodeKeyFile())), proxy.NewLocalClientCreator(a), nm.DefaultGenesisDocProviderFunc(c),
+		cfg.DefaultDBProvider, nm.DefaultMetricsProvider(c.Instrumentation), logger))
+	must(0, node.Start())
+	select {}
+}

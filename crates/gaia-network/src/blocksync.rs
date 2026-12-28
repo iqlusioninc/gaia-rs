@@ -5,6 +5,7 @@ use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, sync_channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use blocksync::msgs::{self, validate_block_sync_bytes, validate_msg};
@@ -53,6 +54,7 @@ pub struct BlockSync {
     switch: Mutex<WeakSwitch>,
     runtime: OnceLock<Handle>,
     stopped: AtomicBool,
+    thread: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl fmt::Debug for BlockSync {
@@ -77,7 +79,7 @@ struct EncodedMessage {
     block_response: Option<EncodedResponse>,
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -101,6 +103,7 @@ impl BlockSync {
             switch: Mutex::default(),
             runtime: OnceLock::new(),
             stopped: AtomicBool::new(false),
+            thread: Mutex::default(),
         })
     }
 
@@ -113,6 +116,12 @@ impl BlockSync {
             peers: self.pool.num_peers(),
             caught_up: self.pool.is_caught_up(Instant::now()),
         }
+    }
+
+    /// Asks for no more blocks, because consensus takes over. Others still get theirs.
+    pub fn finish(&self) {
+        self.stopped.store(true, Ordering::SeqCst);
+        self.pool.stop();
     }
 
     /// Waits for the next block, checks and executes it. `None` if there was none in
@@ -384,16 +393,21 @@ impl p2p::Reactor for BlockSync {
             .ok_or("block sync cannot start twice")?;
         self.runtime.get_or_init(Handle::current);
         self.pool.start(Instant::now());
-        std::thread::Builder::new()
+        let this = Arc::clone(&self);
+        let thread = std::thread::Builder::new()
             .name("block-sync".into())
-            .spawn(move || self.run(&requests, &errors))
+            .spawn(move || this.run(&requests, &errors))
             .map_err(|e| e.to_string())?;
+        *lock(&self.thread) = Some(thread);
         Ok(())
     }
 
     fn on_stop(&self) {
-        self.stopped.store(true, Ordering::SeqCst);
-        self.pool.stop();
+        self.finish();
+        // It has the databases. RocksDB aborts if the process ends while they close.
+        if let Some(thread) = lock(&self.thread).take() {
+            let _ = thread.join();
+        }
     }
 
     fn add_peer(&self, peer: &Arc<Peer>) {

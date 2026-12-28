@@ -1,18 +1,20 @@
 //! `gaia-rs sync`: a node that gets its blocks from other nodes or an RPC server.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow, ensure};
+use consensus::FileWal;
 use gaia_app::App;
 use gaia_consensus::{Blocks as _, Proposed};
 use gaia_execution::{Config, Executor, Gaia, Stores, after_snapshot};
-use gaia_network::{BlockSync, Network, NodeKey};
+use gaia_network::{Node, NodeKey, Role};
 use gaia_verify::CHAIN_ID;
 use gaia_verify::chain::{now, signed_block};
 use gaia_verify::source::{self, Rpc};
 use gaia_verify::state::STORES_V29;
+use privval::FilePv;
 
 use crate::{FAILURES_MAX, TIP_POLL, Trust};
 
@@ -94,6 +96,14 @@ pub(crate) struct Peers {
     /// Connect with several nodes that have the same IP address.
     #[arg(long)]
     allow_duplicate_ip: bool,
+    /// Take part as the validator with this key, CometBFT's `priv_validator_key.json`.
+    /// No other node may use the key: signing twice costs the validator its place and
+    /// part of its stake. Only for test networks so far.
+    #[arg(long, requires = "validator_state")]
+    validator_key: Option<PathBuf>,
+    /// What the validator signed last, CometBFT's `priv_validator_state.json`.
+    #[arg(long, requires = "validator_key")]
+    validator_state: Option<PathBuf>,
 }
 
 /// Loads the key that identifies this node to others, or makes one.
@@ -105,43 +115,61 @@ fn node_key(path: &Path) -> Result<NodeKey> {
     NodeKey::load(path).map_err(|e| anyhow!("{}: {e}", path.display()))
 }
 
-/// Executes the blocks that other nodes have.
+/// Gets the blocks that other nodes have, and then follows the validators or is one.
 fn from_peers(
     peers: Peers,
     dir: &Path,
     blocks: Option<u64>,
-    node: &mut Executor<Gaia>,
-) -> Result<u64> {
-    let sync = BlockSync::new(node);
-    let network = Network::start(
-        gaia_network::Config {
-            chain_id: CHAIN_ID.to_owned(),
-            app_version: node.state().version.app,
-            moniker: peers.moniker,
-            key: node_key(&dir.join("node_key.json"))?,
-            listen: peers.listen,
-            peers: peers.peers,
-            allow_duplicate_ip: peers.allow_duplicate_ip,
-        },
-        vec![sync.clone()],
-    )?;
-    if let Some(address) = network.address() {
+    executor: Executor<Gaia>,
+) -> Result<(u64, i64)> {
+    let signer = match (peers.validator_key, peers.validator_state) {
+        (Some(key), Some(state)) => {
+            Some(FilePv::load(key, state).map_err(|e| anyhow!("the validator's files: {e}"))?)
+        }
+        _ => None,
+    };
+    let log = dir.join("consensus");
+    std::fs::create_dir_all(&log)?;
+    let role = Role {
+        config: gaia_consensus::Config::default(),
+        log: Box::new(FileWal::open(log.join("wal"), now()).map_err(|e| anyhow!("{e}"))?),
+        signer: signer.map(|signer| Box::new(signer) as _),
+    };
+    let config = gaia_network::Config {
+        chain_id: CHAIN_ID.to_owned(),
+        app_version: executor.state().version.app,
+        moniker: peers.moniker,
+        key: node_key(&dir.join("node_key.json"))?,
+        listen: peers.listen,
+        peers: peers.peers,
+        allow_duplicate_ip: peers.allow_duplicate_ip,
+    };
+    let mut last = executor.state().last_block_height;
+    let mut node = Node::start(executor, role, config)?;
+    if let Some(address) = node.network().address() {
         println!("listening as {address}");
     }
     let mut done = 0;
     while blocks.is_none_or(|n| done < n) {
-        if let Some(block) = sync.step(node, Duration::from_secs(10))? {
+        if node.step(Duration::from_secs(10))? {
+            let executor = node.executor().context("the node halted")?;
+            last = executor.state().last_block_height;
+            let block = executor.stores().block(last).map_err(|e| anyhow!(e))?;
+            print_executed(executor, &block.context("no block")?.0);
             done += 1;
-            print_executed(node, &block);
         } else {
-            let (status, connected) = (sync.status(), network.peers());
+            let connected = node.network().peers();
+            let highest = node.sync_status().map_or_else(
+                || "consensus runs".to_owned(),
+                |status| format!("the highest has {}", status.highest),
+            );
             println!(
-                "waiting for block {}; {connected} peers, the highest has {}",
-                status.height, status.highest
+                "waiting for block {}; {connected} peers, {highest}",
+                last + 1
             );
         }
     }
-    Ok(done)
+    Ok((done, last))
 }
 
 fn print_executed(node: &Executor<Gaia>, block: &Proposed) {
@@ -177,15 +205,13 @@ pub(crate) fn sync(
     let mut node = Executor::open(app, (), stores, Config::new(now))?;
     println!("the state is at {}", node.state().last_block_height);
 
-    let done = if peers.peers.is_empty() && peers.listen.is_none() {
-        from_rpc(&trust.rpc(), blocks, &mut node)?
+    let (done, last) = if peers.peers.is_empty() && peers.listen.is_none() {
+        let done = from_rpc(&trust.rpc(), blocks, &mut node)?;
+        (done, node.state().last_block_height)
     } else {
-        from_peers(peers, &dir.join("node"), blocks, &mut node)?
+        from_peers(peers, &dir.join("node"), blocks, node)?
     };
-    println!(
-        "executed {done} blocks; the state is at {}",
-        node.state().last_block_height
-    );
+    println!("executed {done} blocks; the state is at {last}");
     Ok(())
 }
 

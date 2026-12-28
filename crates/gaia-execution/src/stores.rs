@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use ctypes::{BlockId, Commit};
+use ctypes::{BlockId, Commit, Part};
 use gaia_consensus::Proposed;
 use kvdb::{DbOptions, KvBackend, MemBackend};
 use nodestore::{BlockStore, State, StateStore};
@@ -82,6 +82,24 @@ impl Stores {
         (self.blocks.base(), self.blocks.height())
     }
 
+    /// The identifier of the block.
+    pub fn block_id(&self, height: i64) -> Result<Option<BlockId>, String> {
+        let meta = self.blocks.load_block_meta(height);
+        Ok(meta.map_err(|e| e.to_string())?.map(|meta| meta.block_id))
+    }
+
+    /// A part of the encoded block.
+    pub fn part(&self, height: i64, index: usize) -> Result<Option<Part>, String> {
+        let part = self.blocks.load_block_part(height, index);
+        part.map_err(|e| e.to_string())
+    }
+
+    /// The commit for the block that the next one has.
+    pub fn commit_in_next_block(&self, height: i64) -> Result<Option<Commit>, String> {
+        let commit = self.blocks.load_block_commit(height);
+        commit.map_err(|e| e.to_string())
+    }
+
     /// The encoded block with its identifier.
     pub fn encoded_block(&self, height: i64) -> Result<Option<(Vec<u8>, BlockId)>, String> {
         let load = || -> nodestore::Result<_> {
@@ -115,10 +133,7 @@ impl Stores {
     pub fn commit(&self, height: i64) -> Result<Option<Commit>, String> {
         let seen = self.blocks.load_seen_commit(height);
         match seen.map_err(|e| e.to_string())? {
-            None => self
-                .blocks
-                .load_block_commit(height)
-                .map_err(|e| e.to_string()),
+            None => self.commit_in_next_block(height),
             seen => Ok(seen),
         }
     }
