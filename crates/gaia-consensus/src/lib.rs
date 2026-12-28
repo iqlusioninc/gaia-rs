@@ -13,8 +13,8 @@
 //! [`Proposed::decode`].
 //!
 //! [`Runner`] runs the machine with a write-ahead log and a signer, and restores
-//! it from them after a crash. `gaia-execution` has the blocks. There is no
-//! networking yet, so this is not a node.
+//! it from them after a crash. `gaia-execution` has the blocks, and `gaia-network`
+//! exchanges the messages with other nodes.
 
 mod block;
 mod host;

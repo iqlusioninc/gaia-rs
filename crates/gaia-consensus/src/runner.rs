@@ -195,10 +195,10 @@ impl<B: Blocks> Runner<B> {
                 }
                 Err(Replay::NoEnd(height)) => {
                     // The node crashed after it saved the block and before it logged
-                    // that, or it did not make this height itself. Go goes on without
+                    // that, or block sync got this height. Go goes on without
                     // the end, so that it cannot replay the next height either, and
                     // does not notice if the log is corrupt.
-                    tracing::warn!(
+                    tracing::info!(
                         height,
                         "the write-ahead log lacks the end of the last height"
                     );
