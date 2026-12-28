@@ -12,6 +12,8 @@ pub(crate) mod v2;
 use celestia_proto::cosmos::bank::v1beta1::Metadata;
 use celestia_proto::ibc::applications::transfer::v1::DenomTrace;
 use celestia_proto::ibc::core::channel::v1::Packet;
+use cosmos_sdk_ibc::IbcGo;
+pub(crate) use cosmos_sdk_ibc::transfer::is_valid_client_id as is_client_id;
 use gojson::Kind;
 use kvstore::unwind::{self, Unwind};
 use math::Int;
@@ -63,30 +65,16 @@ struct Hop {
 impl Denom {
     /// `ExtractDenomFromPath`.
     pub(crate) fn parse(path: &str) -> Result<Self> {
-        let mut base = path;
-        let mut trace = vec![];
-        // Consume only recognized hops. A factory denomination can have
-        // many slashes of its own and the suffix must be preserved verbatim.
-        while let Some((port, rest)) = base.split_once('/') {
-            let (channel, after) = match rest.split_once('/') {
-                Some(pair) => pair,
-                // ibc-go checks the component count of the original path.
-                // A final hop after an earlier one can leave a blank base.
-                None if !trace.is_empty() => (rest, ""),
-                None => break,
-            };
-            // IBC v2 has client IDs in place of channel IDs.
-            if !x_ibc::channel::is_valid_channel_id(channel) && !is_client_id(channel) {
-                break;
-            }
-            trace.push(Hop {
+        let parsed = IbcGo::V10.parse_denom(path);
+        let trace = parsed
+            .hops()
+            .map(|(port, channel)| Hop {
                 port_id: port.to_owned(),
                 channel_id: channel.to_owned(),
-            });
-            base = after;
-        }
+            })
+            .collect();
         Ok(Self {
-            base: base.to_owned(),
+            base: parsed.base.to_owned(),
             trace,
         })
     }
@@ -215,21 +203,6 @@ impl Denom {
             ..shared
         }
     }
-}
-
-/// `IsValidClientID`.
-pub(crate) fn is_client_id(id: &str) -> bool {
-    let is_word = |c: char| c.is_ascii_alphanumeric() || c == '_';
-    let Some((name, number)) = id.rsplit_once('-') else {
-        return false;
-    };
-    id == "09-localhost"
-        || name.starts_with(is_word)
-            && name.ends_with(is_word)
-            && name.chars().all(|c| is_word(c) || c == '-')
-            && number.len() <= 20
-            && number.chars().all(|c| c.is_ascii_digit())
-            && number.parse::<u64>().is_ok()
 }
 
 /// What a memo has under a key, if it is a JSON object as `encoding/json` reads
