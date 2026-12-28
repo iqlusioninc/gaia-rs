@@ -320,6 +320,21 @@ mod tests {
         }
     }
 
+    /// v10 preserves field order and emits a JSON escape per invalid Go byte.
+    #[test]
+    fn json_omits_empty_memo_and_preserves_go_byte_boundaries() {
+        let data = PacketData {
+            denom: "uatom".into(),
+            amount: "1".into(),
+            sender: "alice".into(),
+            receiver: gostr::from_go_bytes(b"a\xff<").into_owned(),
+            memo: String::new(),
+        };
+        let expected =
+            br#"{"denom":"uatom","amount":"1","sender":"alice","receiver":"a\ufffd\u003c"}"#;
+        assert_eq!(encode(&data, JSON).unwrap(), expected);
+    }
+
     #[test]
     fn cut_data_is_an_error() {
         let abi = to_abi(&PacketData {

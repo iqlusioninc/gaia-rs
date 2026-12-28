@@ -231,19 +231,13 @@ fn spendable(ctx: &mut Context<'_>, address: &[u8], denom: &str) -> Result<Int> 
 
 /// The packet data's `GetBytes`, which leaves out an empty memo.
 pub(super) fn data_json(data: &PacketData) -> Vec<u8> {
-    let mut fields = vec![
-        ("denom", &data.denom),
-        ("amount", &data.amount),
-        ("sender", &data.sender),
-        ("receiver", &data.receiver),
-    ];
-    if !data.memo.is_empty() {
-        fields.push(("memo", &data.memo));
-    }
-    let fields = fields.into_iter();
-    let fields = fields.map(|(name, value)| format!(r#""{name}":{}"#, escape_string(value)));
-    let fields: Vec<String> = fields.collect();
-    format!("{{{}}}", fields.join(",")).into_bytes()
+    cosmos_sdk_ibc::IbcGo::V10.packet_bytes(&cosmos_sdk_ibc::transfer::PacketData {
+        denom: &gostr::to_go_bytes(&data.denom),
+        amount: &gostr::to_go_bytes(&data.amount),
+        sender: &gostr::to_go_bytes(&data.sender),
+        receiver: &gostr::to_go_bytes(&data.receiver),
+        memo: &gostr::to_go_bytes(&data.memo),
+    })
 }
 
 /// `SendTransfer`: burns tokens that return to the chain they came from, and
