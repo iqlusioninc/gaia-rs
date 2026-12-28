@@ -1,6 +1,7 @@
 //! `gaia-rs`: follows the Cosmos Hub over RPC and verifies what it reads.
 
 mod serve;
+mod sync;
 
 use std::iter::zip;
 use std::net::SocketAddr;
@@ -87,6 +88,27 @@ enum Command {
         #[arg(long)]
         blocks: u64,
     },
+    /// Execute new blocks as a node does (Gaia v29): check each against the state of
+    /// the chain, store it, execute it, and continue after a crash. The blocks come
+    /// from the RPC server.
+    ///
+    /// The first time, the trusted height must be the state's. After that, only
+    /// blocks that the validators in the stored state signed are executed, and the
+    /// trusted header is not used.
+    Sync {
+        #[command(flatten)]
+        trust: Trust,
+        /// Directory of the state. It is changed. The blocks are stored in its
+        /// directory `node`.
+        #[arg(long)]
+        state: PathBuf,
+        /// Stop after this many blocks (default: never).
+        #[arg(long)]
+        blocks: Option<u64>,
+        /// The height of the chain's first block, from its genesis file.
+        #[arg(long, default_value_t = sync::INITIAL_HEIGHT)]
+        initial_height: i64,
+    },
     /// Execute the blocks of a CometBFT v0.38 node, which connects over the
     /// ABCI socket (Gaia v29). The node must start at the state's height, or
     /// get the state from the snapshot of another one. It cannot validate.
@@ -106,8 +128,12 @@ enum Command {
 }
 
 impl Trust {
+    fn rpc(&self) -> Rpc {
+        Rpc::new(&self.rpc, Duration::from_secs(20))
+    }
+
     fn start(&self) -> Result<(Rpc, Follower)> {
-        let rpc = Rpc::new(&self.rpc, Duration::from_secs(20));
+        let rpc = self.rpc();
         let hash = hex::decode(&self.trust_hash).context("--trust-hash")?;
         let config = Config {
             max_clock_drift_ns: i64::from(self.max_clock_drift_secs) * 1_000_000_000,
@@ -339,6 +365,12 @@ fn main() -> Result<()> {
             state,
             blocks,
         } => replay(&trust, &state, blocks),
+        Command::Sync {
+            trust,
+            state,
+            blocks,
+            initial_height,
+        } => sync::sync(&trust, &state, blocks, initial_height),
         Command::Serve {
             state,
             listen,

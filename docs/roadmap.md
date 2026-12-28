@@ -178,6 +178,12 @@ celestia-rs ports Celestia's CometBFT fork. Known differences to handle:
    crashes. In a second test, four validators crash at random points of what they
    do.
 3. Validating, making, storing and executing blocks with `gaia-app`, and evidence.
+   **Done** (`gaia-execution`): on recorded random chains it accepts and refuses
+   the blocks that CometBFT v0.38.27 does, and makes the same ones, with the same
+   requests to the application, states and databases. A crash at any write leaves
+   nothing that it cannot continue from. `gaia-rs sync` executed the Hub's blocks
+   34394001 to 34394321 this way, and was killed 12 times meanwhile. No node has
+   proposed a block with `gaia-app` yet.
 4. The reactors for consensus, the mempool, evidence, block sync and state sync,
    on the network stack of celestia-rs.
 5. A node that follows mainnet, then test networks together with Go nodes.

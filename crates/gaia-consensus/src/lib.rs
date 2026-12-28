@@ -13,8 +13,8 @@
 //! [`Proposed::decode`].
 //!
 //! [`Runner`] runs the machine with a write-ahead log and a signer, and restores
-//! it from them after a crash. There is no networking or block execution here yet,
-//! so this is not a node.
+//! it from them after a crash. `gaia-execution` has the blocks. There is no
+//! networking yet, so this is not a node.
 
 mod block;
 mod host;
@@ -22,7 +22,7 @@ mod machine;
 mod runner;
 mod time;
 
-pub use block::Proposed;
+pub use block::{Proposed, data_hash};
 pub use consensus::height_vote_set::HeightVoteSet;
 pub use consensus::{RoundStep, TimeoutInfo, VoteSet};
 pub use host::{Blocks, Chain, Event, Host, Input};

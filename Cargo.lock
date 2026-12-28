@@ -740,7 +740,7 @@ version = "3.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "faf9468729b8cbcea668e36183cb69d317348c2e08e994829fb56ebfdfbaac34"
 dependencies = [
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1519,7 +1519,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "evidence"
+version = "0.0.1"
+source = "git+https://github.com/zmanian/celestia-rs?rev=40d5dc0bdcaaa6c6dc1b8978b48371158d4f0df4#40d5dc0bdcaaa6c6dc1b8978b48371158d4f0df4"
+dependencies = [
+ "ctypes",
+ "hex",
+ "kvdb",
+ "mempool",
+ "nodestore",
+ "p2p",
+ "prost 0.13.5",
+ "tracing",
 ]
 
 [[package]]
@@ -1710,6 +1725,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "gaia-execution"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "celestia-core-proto",
+ "consensus",
+ "crypto",
+ "ctypes",
+ "evidence",
+ "flate2",
+ "gaia-app",
+ "gaia-consensus",
+ "hash",
+ "hex",
+ "kvdb",
+ "nodestore",
+ "privval",
+ "prost-gostr",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.24",
+ "tracing",
+]
+
+[[package]]
 name = "gaia-rs"
 version = "0.1.0"
 dependencies = [
@@ -1719,6 +1760,8 @@ dependencies = [
  "clap",
  "ctypes",
  "gaia-app",
+ "gaia-consensus",
+ "gaia-execution",
  "gaia-state",
  "gaia-verify",
  "hex",
@@ -1752,6 +1795,7 @@ dependencies = [
  "anyhow",
  "base64 0.23.1",
  "ctypes",
+ "hash",
  "hex",
  "ics23-proofs",
  "light",
@@ -2714,7 +2758,7 @@ version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
 dependencies = [
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3574,7 +3618,7 @@ dependencies = [
  "bitflags",
  "libc",
  "mach2",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4301,7 +4345,7 @@ dependencies = [
  "getrandom 0.4.4",
  "once_cell",
  "rustix",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
