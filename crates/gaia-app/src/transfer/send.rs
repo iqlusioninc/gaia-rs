@@ -208,7 +208,7 @@ pub(super) fn report_transfer(ctx: &mut Context<'_>, data: PacketData) {
 // Resolve the limit before building either packet format. Fixed amounts
 // still go through the bank's usual spend checks at debit time.
 fn resolve_coin(ctx: &mut Context<'_>, sender: &[u8], mut coin: Coin) -> Result<Coin> {
-    if IbcGo::V10.send_amount(&coin.amount.to_string()) == SendAmount::SpendableBalance {
+    if crate::ibc::HOST.send_amount(&coin.amount.to_string()) == SendAmount::SpendableBalance {
         coin.amount = spendable(ctx, sender, &coin.denom)?;
         if coin.amount.is_zero() {
             return Err(transfer_errors::invalid_amount(&format!(
@@ -235,7 +235,7 @@ fn spendable(ctx: &mut Context<'_>, address: &[u8], denom: &str) -> Result<Int> 
 
 /// The packet data's `GetBytes`, which leaves out an empty memo.
 pub(super) fn data_json(data: &PacketData) -> Vec<u8> {
-    cosmos_sdk_ibc::IbcGo::V10.packet_bytes(&cosmos_sdk_ibc::transfer::PacketData {
+    crate::ibc::HOST.packet_bytes(&cosmos_sdk_ibc::transfer::PacketData {
         denom: &gostr::to_go_bytes(&data.denom),
         amount: &gostr::to_go_bytes(&data.amount),
         sender: &gostr::to_go_bytes(&data.sender),
@@ -434,7 +434,7 @@ pub(super) fn refund(
         )));
     }
     let (port, channel) = (&packet.source_port, &packet.source_channel);
-    let local = IbcGo::V10.refund_denom((port, channel), &data.denom);
+    let local = crate::ibc::HOST.refund_denom((port, channel), &data.denom);
     let denom = Denom::from_trace(local.trace());
     let coin = relay::new_coin(&denom.local_name(), amount)?;
     match local.action {
@@ -616,7 +616,7 @@ mod tests {
         let stores = &mut stores();
         let coin = Coin::new(&name, 100);
         let ctx = &mut context(stores, &coin);
-        let key = IbcGo::V10.denom_key(&denom.hash());
+        let key = crate::ibc::HOST.denom_key(&denom.hash());
         assert!(Denom::of_local(ctx, &name).is_err());
         ctx.set(x_transfer::STORE_KEY, key, denom.stored()).unwrap();
         assert_eq!(Denom::of_local(ctx, &name).unwrap(), denom);

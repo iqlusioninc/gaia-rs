@@ -13,7 +13,6 @@ use x_ibc::host;
 
 use super::{Denom, StoredDenom};
 use crate::query::{run, types};
-use cosmos_sdk_ibc::IbcGo;
 
 const STORE: &str = x_transfer::STORE_KEY;
 
@@ -85,7 +84,7 @@ fn denom(ctx: &mut Context<'_>, query: QueryDenomRequest) -> QResult<QueryDenomR
     let hash = query.hash.strip_prefix("ibc/").unwrap_or(&query.hash);
     let hash = cosmos_sdk_ibc::transfer::parse_hex_hash(&gostr::to_go_bytes(hash))
         .map_err(|e| invalid_arg(format!("invalid denom trace hash: , error: {e}")))?;
-    let key = IbcGo::V10.denom_key(&hash);
+    let key = crate::ibc::HOST.denom_key(&hash);
     let stored = ctx.get(STORE, &key)?.unwrap_or_default();
     if stored.is_empty() {
         return Err(denom_not_found(&query.hash));
@@ -100,7 +99,7 @@ fn denoms(ctx: &mut Context<'_>, query: QueryDenomsRequest) -> QResult<QueryDeno
     let page = paginate(
         ctx,
         STORE,
-        IbcGo::V10.denom_prefix(),
+        crate::ibc::HOST.denom_prefix(),
         page,
         |_, _, stored| {
             denoms.push(decode(stored)?);
@@ -125,7 +124,7 @@ fn denom_hash(
     let denom = Denom::parse(&query.trace)?;
     denom.validate().map_err(|e| invalid_arg(e.log))?;
     let hash = denom.hash();
-    if !ctx.has(STORE, &IbcGo::V10.denom_key(&hash))? {
+    if !ctx.has(STORE, &crate::ibc::HOST.denom_key(&hash))? {
         return Err(denom_not_found(&query.trace));
     }
     let hash = hex::encode_upper(hash);

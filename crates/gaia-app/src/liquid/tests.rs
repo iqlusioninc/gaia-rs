@@ -133,29 +133,13 @@ fn delegated(ctx: &mut Context<'_>, delegator: &[u8]) -> Option<LegacyDec> {
         .map(|delegation| delegation.shares)
 }
 
-/// A validator, to which `OWNER` delegated 1000uatom.
-pub(crate) fn delegate(ctx: &mut Context<'_>) -> String {
-    let params = BankParams {
-        default_send_enabled: true,
-        ..BankParams::default()
-    };
-    x_bank::set_params(ctx, params).unwrap();
-    x_staking::store::set_params(ctx, &staking_params()).unwrap();
-    x_distribution::store::set_fee_pool(ctx, &DecCoins::default()).unwrap();
-    for address in [&OWNER, &OTHER, &OPERATOR] {
-        x_bank::set_balance(ctx, address, &Coin::new("uatom", 5_000)).unwrap();
-        let account = x_auth::new_account_with_address(ctx, address).unwrap();
-        x_auth::set_account(ctx, &account).unwrap();
-    }
-    // The liquid part of all stake is a part of this.
-    let pool = x_auth::module_address(x_staking::BONDED_POOL);
-    x_bank::set_balance(ctx, &pool, &Coin::new("uatom", 10_000)).unwrap();
-    x_bank::set_supply(ctx, &Coin::new("uatom", 25_000)).unwrap();
-
-    let operator = x_staking::addr::val_to_string(&OPERATOR).unwrap();
+fn create_validator(ctx: &mut Context<'_>, address: &[u8], seed: u8) -> String {
+    let operator = x_staking::addr::val_to_string(address).unwrap();
     let rate = |percent: i64| LegacyDec::from_int_with_prec(&Int::from(percent), 2);
     let rate = |percent| String::from_utf8(rate(percent).unwrap().marshal()).unwrap();
-    let key = celestia_proto::cosmos::crypto::ed25519::PubKey { key: vec![7; 32] };
+    let key = celestia_proto::cosmos::crypto::ed25519::PubKey {
+        key: vec![seed; 32],
+    };
     let create = celestia_proto::cosmos::staking::v1beta1::MsgCreateValidator {
         description: Some(celestia_proto::cosmos::staking::v1beta1::Description {
             moniker: "validator".into(),
@@ -176,6 +160,61 @@ pub(crate) fn delegate(ctx: &mut Context<'_>) -> String {
         ..Default::default()
     };
     x_staking::handle_create_validator(ctx, &create).unwrap();
+    operator
+}
+
+/// SDK v0.53.9 completes immediately when the last self-delegation
+/// removes an unbonded source validator.
+#[test]
+fn final_redelegation_needs_no_entry_after_validator_removal() {
+    let stores = &mut stores();
+    let ctx = &mut context(stores);
+    let target = delegate(ctx);
+    let source = create_validator(ctx, &OTHER, 8);
+    let msg = celestia_proto::cosmos::staking::v1beta1::MsgBeginRedelegate {
+        delegator_address: bech32(&OTHER),
+        validator_src_address: source,
+        validator_dst_address: target,
+        amount: coin("uatom", 1_000),
+    };
+    let response = x_staking::handle_begin_redelegate(ctx, &msg).unwrap();
+    assert_eq!(response.completion_time, Some(sdk::time::go_zero()));
+    assert!(
+        x_staking::store::get_validator(ctx, &OTHER)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        x_staking::store::get_red(ctx, &OTHER, &OTHER, &OPERATOR)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        delegated(ctx, &OTHER),
+        Some(LegacyDec::from_int_with_prec(&Int::from(1_000u64), 0).unwrap())
+    );
+}
+
+/// A validator, to which `OWNER` delegated 1000uatom.
+pub(crate) fn delegate(ctx: &mut Context<'_>) -> String {
+    let params = BankParams {
+        default_send_enabled: true,
+        ..BankParams::default()
+    };
+    x_bank::set_params(ctx, params).unwrap();
+    x_staking::store::set_params(ctx, &staking_params()).unwrap();
+    x_distribution::store::set_fee_pool(ctx, &DecCoins::default()).unwrap();
+    for address in [&OWNER, &OTHER, &OPERATOR] {
+        x_bank::set_balance(ctx, address, &Coin::new("uatom", 5_000)).unwrap();
+        let account = x_auth::new_account_with_address(ctx, address).unwrap();
+        x_auth::set_account(ctx, &account).unwrap();
+    }
+    // The liquid part of all stake is a part of this.
+    let pool = x_auth::module_address(x_staking::BONDED_POOL);
+    x_bank::set_balance(ctx, &pool, &Coin::new("uatom", 10_000)).unwrap();
+    x_bank::set_supply(ctx, &Coin::new("uatom", 25_000)).unwrap();
+
+    let operator = create_validator(ctx, &OPERATOR, 7);
     let delegate = celestia_proto::cosmos::staking::v1beta1::MsgDelegate {
         delegator_address: bech32(&OWNER),
         validator_address: operator.clone(),

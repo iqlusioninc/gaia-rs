@@ -59,7 +59,7 @@ use sdk::store::{Kind, MultiStore};
 use sdk::{Context, ExecMode, Header, Result};
 
 /// Exact SDK in Gaia's Go module graph.
-pub use gaia_state::SDK_VERSION;
+pub use gaia_state::{MODULES, SDK_VERSION};
 
 /// Select the Celestia compatibility paths for app-level gates such as
 /// message encoding. The SDK itself is selected by [`SDK_VERSION`].

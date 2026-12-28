@@ -670,9 +670,10 @@ fn not_implemented<T>(function: &str) -> BackendResult<T> {
 }
 
 pub(super) fn host_addresses() -> AddressApi<'static> {
+    const VERSION: Version = crate::MODULES.wasmd.expect("Gaia v29 requires wasmd");
     AddressApi {
         prefix: sdk::address::prefixes().acc,
-        version: Version::V0_60_11,
+        version: VERSION,
         verifier: Verifier::Sdk,
     }
 }

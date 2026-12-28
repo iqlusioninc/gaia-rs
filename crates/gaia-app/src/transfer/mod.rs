@@ -12,7 +12,6 @@ pub(crate) mod v2;
 use celestia_proto::cosmos::bank::v1beta1::Metadata;
 use celestia_proto::ibc::applications::transfer::v1::DenomTrace;
 use celestia_proto::ibc::core::channel::v1::Packet;
-use cosmos_sdk_ibc::IbcGo;
 pub(crate) use cosmos_sdk_ibc::transfer::is_valid_client_id as is_client_id;
 use cosmos_sdk_ibc::transfer::{ReceiveAction, Trace};
 use gojson::Kind;
@@ -65,7 +64,7 @@ struct Hop {
 impl Denom {
     /// `ExtractDenomFromPath`.
     pub(crate) fn parse(path: &str) -> Result<Self> {
-        Ok(Self::from_trace(IbcGo::V10.parse_denom(path)))
+        Ok(Self::from_trace(crate::ibc::HOST.parse_denom(path)))
     }
 
     fn from_trace(parsed: Trace<'_>) -> Self {
@@ -139,7 +138,7 @@ impl Denom {
         };
         let bytes = cosmos_sdk_ibc::transfer::parse_hex_hash(&gostr::to_go_bytes(hash))
             .map_err(|e| transfer_errors::invalid_denom_for_transfer(&e.to_string()))?;
-        let key = IbcGo::V10.denom_key(&bytes);
+        let key = crate::ibc::HOST.denom_key(&bytes);
         let denom = ctx.get(x_transfer::STORE_KEY, &key)?;
         let denom = denom
             .filter(|denom| !denom.is_empty())
@@ -155,7 +154,7 @@ impl Denom {
     /// The denom of a received packet on this chain, and whether it returns
     /// to this chain.
     fn received(packet: &Packet, path: &str) -> (Self, bool) {
-        let local = IbcGo::V10.receive_denom(
+        let local = crate::ibc::HOST.receive_denom(
             (&packet.source_port, &packet.source_channel),
             (&packet.destination_port, &packet.destination_channel),
             path,
@@ -390,7 +389,7 @@ fn receive_tokens(
         return release(ctx, port, id, &coin, &receiver);
     }
 
-    let key = IbcGo::V10.denom_key(&denom.hash());
+    let key = crate::ibc::HOST.denom_key(&denom.hash());
     if !ctx.has(x_transfer::STORE_KEY, &key)? {
         ctx.set(x_transfer::STORE_KEY, key, denom.stored())?;
     }

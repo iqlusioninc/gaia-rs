@@ -4,7 +4,8 @@
 //! amount of gas. Its light client, storage and proofs are the same.
 
 /// Gaia's host rules apply to messages and queries, including nested client IDs.
-pub(crate) const HOST: cosmos_sdk_ibc::IbcGo = cosmos_sdk_ibc::IbcGo::V10;
+pub(crate) const HOST: cosmos_sdk_ibc::IbcGo =
+    cosmos_sdk_ibc::IbcGo::for_release(crate::MODULES.ibc).expect("Gaia v29 requires an IBC host");
 
 pub(crate) mod clients;
 pub(crate) mod light_clients;

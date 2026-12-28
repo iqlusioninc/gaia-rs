@@ -22,7 +22,7 @@ pub use cosmos_sdk_restore::{
 };
 #[cfg(feature = "sync")]
 use cosmos_sdk_snapshots::CODE_EXTENSIONS;
-use cosmos_sdk_version::SdkVersion;
+use cosmos_sdk_version::{IbcVersion, ModuleVersions, SdkVersion, WasmdVersion};
 use multistore::{PruningOptions, Store, StoreOptions};
 
 #[cfg(feature = "sync")]
@@ -30,8 +30,15 @@ pub use make::{Source, prune_snapshots};
 #[cfg(feature = "sync")]
 pub use sync::{Added, Description, Incoming, Refusal, snapshot_chunk, snapshots};
 
-/// Go module release shared by Hub state import and transaction execution.
-pub const SDK_VERSION: SdkVersion = SdkVersion::UpstreamV0_53_9;
+/// Effective Go modules selected by Gaia v29.
+pub const MODULES: ModuleVersions = ModuleVersions {
+    sdk: SdkVersion::UpstreamV0_53_9,
+    ibc: IbcVersion::UpstreamV10_7_0,
+    wasmd: Some(WasmdVersion::V0_60_11),
+};
+
+/// SDK release shared by Hub state import and transaction execution.
+pub const SDK_VERSION: SdkVersion = MODULES.sdk;
 
 /// Restores the snapshot in `snapshot` into the new directory `state`.
 ///
