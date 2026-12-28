@@ -226,6 +226,11 @@ pub(crate) fn sync(
         .with_writer(std::io::stderr)
         .init();
 
+    let alone = peers.peers.is_empty() && peers.listen.is_none();
+    ensure!(
+        !alone || peers.rpc_listen.is_none(),
+        "--rpc-listen needs --peer or --listen: only a node of the P2P network answers clients"
+    );
     let app = App::open(dir, &STORES_V29)?;
     let stores = Stores::open(&dir.join("node")).map_err(|e| anyhow!(e))?;
     if stores.state().map_err(|e| anyhow!(e))?.is_none() {
@@ -235,7 +240,7 @@ pub(crate) fn sync(
     let mut node = Executor::open(app, Mempool::default(), stores, Config::new(now))?;
     println!("the state is at {}", node.state().last_block_height);
 
-    let (done, last) = if peers.peers.is_empty() && peers.listen.is_none() {
+    let (done, last) = if alone {
         let done = from_rpc(&trust.rpc(), blocks, &mut node)?;
         (done, node.state().last_block_height)
     } else {
