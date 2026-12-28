@@ -52,12 +52,12 @@ use crate::go_json;
 use crate::router::Router;
 
 /// `DefaultInstanceCost`.
-const INSTANCE_COST: u64 = 60_000;
+const INSTANCE_COST: u64 = cosmos_sdk_wasmd::events::setup_cost(false);
 /// What storing a byte of code costs in the VM.
 const COMPILE_COST: u64 = 3 * GAS_MULTIPLIER;
 /// `DefaultInstanceCostDiscount`, for pinned codes and replies. Gaia does not
 /// give it to a transaction's later calls of a contract.
-const PINNED_INSTANCE_COST: u64 = 2_000;
+const PINNED_INSTANCE_COST: u64 = cosmos_sdk_wasmd::events::setup_cost(true);
 const MAX_CALL_DEPTH: u32 = 100;
 /// What a call from a contract may take of the stack, in bytes, and by how much
 /// the stack grows if there is less.
@@ -415,42 +415,25 @@ fn setup_cost(ctx: &mut Context<'_>, code_id: u64) -> sdk::Result<u64> {
     })
 }
 
-/// `eventAttributeCosts`. `free` is what is left of the bytes that cost
-/// nothing.
-fn attribute_costs(attributes: &[Attribute], free: &mut u64) -> u64 {
-    let bytes: usize = attributes.iter().map(|a| a.key.len() + a.value.len()).sum();
-    let bytes = bytes as u64;
-    let paid = bytes.saturating_sub(*free);
-    *free = free.saturating_sub(bytes);
-    paid + 10 * attributes.len() as u64
+fn fields(attributes: &[Attribute]) -> impl Iterator<Item = (&str, &str)> {
+    attributes
+        .iter()
+        .map(|a| (a.key.as_str(), a.value.as_str()))
 }
 
-/// `EventCosts`.
 fn event_costs(attributes: &[Attribute], events: &[response::Event]) -> u64 {
-    let mut free = 100;
-    let mut gas = attribute_costs(attributes, &mut free);
-    for event in events {
-        gas += 20 + event.kind.len() as u64 + attribute_costs(&event.attributes, &mut free);
-    }
-    gas
+    cosmos_sdk_wasmd::events::event_costs(
+        fields(attributes),
+        events
+            .iter()
+            .map(|event| (event.kind.as_str(), fields(&event.attributes))),
+    )
 }
 
-/// `contractSDKEventAttributes`.
 fn contract_event(kind: &str, contract: &str, attributes: &[Attribute]) -> Result<Event> {
-    let mut all = vec![("_contract_address", contract)];
-    for Attribute { key, value } in attributes {
-        let key = key.trim();
-        if key.is_empty() {
-            let log = format!("Empty attribute key. Value: {value}");
-            return Err(wasm_error(21, &log).into());
-        }
-        if key.starts_with('_') {
-            let log = format!("Attribute key starts with reserved prefix _: '{key}'");
-            return Err(wasm_error(21, &log).into());
-        }
-        all.push((key, value.trim()));
-    }
-    Ok(sdk::event::event(kind, all))
+    let attrs = cosmos_sdk_wasmd::events::contract_attributes(contract, fields(attributes))
+        .map_err(|reason| wasm_error(21, &reason.to_string()))?;
+    Ok(sdk::event::event(kind, attrs))
 }
 
 /// `BankCoinTransferrer.TransferCoins`.
@@ -603,12 +586,8 @@ impl Router<'_> {
         }
         let mut events = vec![];
         for event in &response.events.0 {
-            let kind = event.kind.trim();
-            if kind.len() <= 2 {
-                let log = format!("Event type too short: '{kind}'");
-                return Err(wasm_error(21, &log).into());
-            }
-            let kind = format!("wasm-{kind}");
+            let kind = cosmos_sdk_wasmd::events::custom_type(&event.kind)
+                .map_err(|reason| wasm_error(21, &reason.to_string()))?;
             events.push(contract_event(&kind, &address, &event.attributes)?);
         }
         ctx.events.emit_all(events);

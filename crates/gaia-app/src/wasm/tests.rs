@@ -250,6 +250,36 @@ fn does_not_exceed_the_limit_when_the_vm_reaches_it() {
 }
 
 #[test]
+fn contract_events_preserve_duplicate_keys_and_keeper_errors() {
+    let attribute = |key: &str, value: &str| Attribute {
+        key: key.into(),
+        value: value.into(),
+    };
+    let fields = [attribute(" k ", "  "), attribute("k", " v ")];
+    let emitted = contract_event("wasm", "owner", &fields).unwrap();
+    let pairs = emitted
+        .attributes
+        .iter()
+        .map(|a| (a.key.as_str(), a.value.as_str()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        pairs,
+        [("_contract_address", "owner"), ("k", ""), ("k", "v")]
+    );
+    for (key, text) in [
+        ("  ", "Empty attribute key. Value:  x "),
+        (
+            " _custom",
+            "Attribute key starts with reserved prefix _: '_custom'",
+        ),
+    ] {
+        let failure = contract_event("wasm", "owner", &[attribute(key, " x ")]).unwrap_err();
+        assert_eq!(failure.error.code, 21);
+        assert!(failure.error.log.contains(text));
+    }
+}
+
+#[test]
 fn charges_for_events_beyond_the_free_bytes() {
     let attribute = |len: usize| Attribute {
         key: "k".into(),
