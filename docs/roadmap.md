@@ -20,10 +20,10 @@ long range of blocks. This decides whether the later stages are worth doing.
 It can run behind CometBFT (`gaia-rs serve`), but only to follow the chain. A
 CometBFT v0.38.27 node gave it blocks 34394001 to 34394300, which it had from
 another node, and accepted every app hash. It also checks transactions for the
-mempool, and answers the queries of all modules. A node can get its state from
-the snapshot of another one, and make snapshots of its own. It selects the
-transactions of a proposal as Gaia does, but no validator has run with it.
-Simulations are missing.
+mempool and simulates them, and answers the queries of all modules. A node can
+get its state from the snapshot of another one, and make snapshots of its own.
+It selects the transactions of a proposal as Gaia does, but no validator has run
+with it.
 
 1. Restore a Gaia state-sync snapshot and match the app hash. **Done**
    (`gaia-state`).
