@@ -12,6 +12,10 @@ use std::path::Path;
 #[cfg(feature = "sync")]
 use std::sync::atomic::AtomicBool;
 
+use cosmos_sdk_snapshots::wire::proto::snapshot_item::Item;
+use cosmos_sdk_snapshots::wire::proto::{
+    Metadata, Snapshot, SnapshotExtensionMeta, SnapshotExtensionPayload, SnapshotItem,
+};
 use flate2::Compression;
 use flate2::write::{GzEncoder, ZlibEncoder};
 #[cfg(feature = "sync")]
@@ -23,10 +27,6 @@ use gaia_state::{DESCRIPTOR_FILE, open, restore};
 use multistore::{Store, StoreKind};
 use prost::Message as _;
 use sha2::{Digest as _, Sha256};
-use snapshots::proto::snapshot_item::Item;
-use snapshots::proto::{
-    Metadata, Snapshot, SnapshotExtensionMeta, SnapshotExtensionPayload, SnapshotItem,
-};
 
 const STORES: [&str; 4] = ["08-wasm", "bank", "params", "wasm"];
 const CONTRACT: &[u8] = b"contract";
@@ -82,7 +82,7 @@ fn code_items(name: &str, code: &[u8]) -> [Item; 2] {
 fn dump(store: &Store, extensions: &[Item], dir: &Path) {
     let height = u64::try_from(store.version()).unwrap();
     let mut items = Vec::new();
-    snapshots::write_items(store, height, &mut items).unwrap();
+    cosmos_sdk_restore::export::write_items(store, height, &mut items).unwrap();
     for item in extensions {
         let item = SnapshotItem {
             item: Some(item.clone()),
