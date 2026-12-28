@@ -107,7 +107,7 @@ fn answer_shared(
         path.strip_prefix(service)
             .is_some_and(|method| methods.contains(&method))
     });
-    let handler = is_allowed.then(|| grpc_query::router().route(path))??;
+    let handler = is_allowed.then(|| crate::query::shared_router().route(path))??;
     Some(handler(ctx, request))
 }
 

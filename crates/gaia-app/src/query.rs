@@ -35,6 +35,11 @@ use crate::{
     interchain, liquid, mint, ratelimit, sdk_messages, tokenfactory, transfer,
 };
 
+/// Interchain accounts, contracts and external callers use the same host.
+pub(crate) fn shared_router() -> &'static grpc_query::Router {
+    grpc_query::router_with_ibc_host(ibc::HOST)
+}
+
 /// The services of the shared crates that answer as Gaia does.
 const SHARED: &[&str] = &[
     "/cosmos.auth.v1beta1.Query/",
@@ -499,9 +504,7 @@ pub(crate) fn answer(
         .or_else(|| transfer::queries::answer(ctx, path, request))
         .or_else(|| {
             let is_shared = SHARED.iter().any(|service| path.starts_with(service));
-            let handler = is_shared
-                .then(|| grpc_query::router().route(path))
-                .flatten();
+            let handler = is_shared.then(|| shared_router().route(path)).flatten();
             let shared = |ctx: &mut Context<'_>, request: &[u8]| match handler {
                 Some(handler) => handler(ctx, request),
                 None => Err(errors::unknown_request("unknown query path").into()),

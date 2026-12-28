@@ -3,6 +3,9 @@
 //! The shared `x/ibc` ports v8, which reads other keys and so uses another
 //! amount of gas. Its light client, storage and proofs are the same.
 
+/// Gaia's host rules apply to messages and queries, including nested client IDs.
+pub(crate) const HOST: cosmos_sdk_ibc::IbcGo = cosmos_sdk_ibc::IbcGo::V10;
+
 pub(crate) mod clients;
 pub(crate) mod light_clients;
 #[cfg(test)]

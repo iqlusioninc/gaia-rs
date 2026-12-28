@@ -19,7 +19,7 @@ use x_ibc::errors::{channel as channel_errors, client as client_errors};
 use x_ibc::{connection, height, host};
 
 use super::light_clients::LightClient;
-use super::validate::{PADDING, SHORTEST_IN_V8, client_identifier};
+use super::validate::client_identifier;
 use super::{Status, clients};
 use super::{parse_identifier, route_any, tendermint_state};
 use crate::query::{run, types};
@@ -106,9 +106,7 @@ pub(crate) fn answer_outside(
         "/ibc.core.client.v1.Query/ClientStatus" => Some(client_status(ctx, contracts, request)),
         "/ibc.core.client.v1.Query/ConsensusStates"
         | "/ibc.core.client.v1.Query/ConsensusStateHeights"
-        | "/ibc.core.connection.v1.Query/ClientConnections" => {
-            Some(with_short_identifiers(ctx, request, shared))
-        }
+        | "/ibc.core.connection.v1.Query/ClientConnections" => Some(shared(ctx, request)),
         "/ibc.core.channel.v1.Query/PacketCommitment"
         | "/ibc.core.channel.v1.Query/PacketCommitments"
         | "/ibc.core.channel.v1.Query/PacketReceipt"
@@ -119,34 +117,6 @@ pub(crate) fn answer_outside(
         }
         _ => answer(ctx, contracts, path, request),
     }
-}
-
-/// Clients can have shorter identifiers than in v8, though none does.
-fn with_short_identifiers(
-    ctx: &mut Context<'_>,
-    request: &[u8],
-    shared: impl Fn(&mut Context<'_>, &[u8]) -> QResult<Vec<u8>>,
-) -> QResult<Vec<u8>> {
-    let result = shared(ctx, request);
-    let (Err(QueryError::Status(code, log)), Ok(about)) = (&result, About::decode(request)) else {
-        return result;
-    };
-    if !log.contains(SHORTEST_IN_V8) {
-        return result;
-    }
-    if let Err(error) = client_identifier(&about.client_id) {
-        return Err(QueryError::Status(*code, error.log));
-    }
-    // The last one counts.
-    let longer = About {
-        client_id: about.client_id + PADDING,
-        channel_id: String::new(),
-    };
-    let request = [request, &longer.encode_to_vec()].concat();
-    shared(ctx, &request).map_err(|error| match error {
-        QueryError::Status(code, log) => QueryError::Status(code, log.replace(PADDING, "")),
-        error => error,
-    })
 }
 
 /// Unlike in v8, the channel must exist.
@@ -410,8 +380,11 @@ mod tests {
         let ctx = &mut Context::new(&mut stores, Header::default(), ExecMode::Check);
         let key = host::channel_key("transfer", "channel-1");
         ctx.set(crate::ibc::STORE, key, vec![1]).unwrap();
+        for (id, path) in [("ab-2", "connection-7"), ("ab-2.....", "connection-9")] {
+            connection::set_client_connection_paths(ctx, id, &[path.into()]).unwrap();
+        }
         let contracts = Contracts::new("nowhere".into());
-        let handler = grpc_query::router().route(path);
+        let handler = crate::query::shared_router().route(path);
         let mut request = request.encode_to_vec();
         request.extend(number.into_iter().flat_map(|n| [0x18, n]));
         let shared = |ctx: &mut Context<'_>, request: &[u8]| handler.unwrap()(ctx, request);
@@ -444,6 +417,29 @@ mod tests {
         assert!(missing.starts_with("ab-1: "), "{missing}");
         let states = "/ibc.core.client.v1.Query/ConsensusStates";
         assert!(ask(states, &about("ab-1", ""), None).is_ok());
+    }
+
+    #[test]
+    fn short_client_queries_read_the_original_key() {
+        use celestia_proto::ibc::core::connection::v1::QueryClientConnectionsResponse;
+        let path = "/ibc.core.connection.v1.Query/ClientConnections";
+        for (id, value) in [("ab-2", "connection-7"), ("ab-2.....", "connection-9")] {
+            let bytes = ask(path, &about(id, ""), None).unwrap();
+            let response = QueryClientConnectionsResponse::decode(bytes.as_slice()).unwrap();
+            assert_eq!(response.connection_paths, [value]);
+        }
+    }
+
+    #[test]
+    fn client_errors_preserve_dots_in_the_supplied_identifier() {
+        let error = client_identifier("a.....!").unwrap_err();
+        assert_eq!(error.codespace, "host");
+        assert_eq!(error.code, 2);
+        assert!(
+            error
+                .log
+                .starts_with("identifier a.....! must contain only")
+        );
     }
 
     #[test]
