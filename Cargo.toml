@@ -34,50 +34,52 @@ panic = "warn"
 # with upstream. The transfer keeper still uses the ibc-go v10 store layout.
 # zmanian/celestia-rs#4 selects the SDK once for all keepers and links
 # the same cosmos-sdk-rs revision as the app's slashing adapter.
-# Fork PRs #5–7 share snapshot IO, addresses, grant keys, gas and Amino signing.
+# Fork PRs #5–8 share snapshot IO, addresses, grant keys, gas, Amino signing
+# and one SDK revision with the database adapter.
 [workspace.dependencies]
-cosmos-sdk-gas = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "a6d24843d9e4a459f2a59496dd145acf152fe329" }
-cosmos-sdk-slashing = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "1b67f060b30f3bc439a04b4f634434940bd32c33" }
-cosmos-sdk-snapshots = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "1b67f060b30f3bc439a04b4f634434940bd32c33" }
-cosmos-sdk-store = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "1b67f060b30f3bc439a04b4f634434940bd32c33" }
-cosmos-sdk-types = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "1b67f060b30f3bc439a04b4f634434940bd32c33" }
-cosmos-sdk-version = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "1b67f060b30f3bc439a04b4f634434940bd32c33" }
-abci-server = { git = "https://github.com/zmanian/celestia-rs", rev = "a9c0102e5e4e23a47ea5051ee912ce4a308fbab7" }
-celestia-core-proto = { git = "https://github.com/zmanian/celestia-rs", rev = "a9c0102e5e4e23a47ea5051ee912ce4a308fbab7" }
-celestia-proto = { git = "https://github.com/zmanian/celestia-rs", rev = "a9c0102e5e4e23a47ea5051ee912ce4a308fbab7" }
-gojson = { git = "https://github.com/zmanian/celestia-rs", rev = "a9c0102e5e4e23a47ea5051ee912ce4a308fbab7" }
-gostr = { git = "https://github.com/zmanian/celestia-rs", rev = "a9c0102e5e4e23a47ea5051ee912ce4a308fbab7" }
-math = { git = "https://github.com/zmanian/celestia-rs", rev = "a9c0102e5e4e23a47ea5051ee912ce4a308fbab7" }
+cosmos-sdk-restore = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "f53d5e24e9901ade4e0f44c5f8cc98c5d9f8c9e8" }
+cosmos-sdk-gas = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "f53d5e24e9901ade4e0f44c5f8cc98c5d9f8c9e8" }
+cosmos-sdk-slashing = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "f53d5e24e9901ade4e0f44c5f8cc98c5d9f8c9e8" }
+cosmos-sdk-snapshots = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "f53d5e24e9901ade4e0f44c5f8cc98c5d9f8c9e8" }
+cosmos-sdk-store = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "f53d5e24e9901ade4e0f44c5f8cc98c5d9f8c9e8" }
+cosmos-sdk-types = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "f53d5e24e9901ade4e0f44c5f8cc98c5d9f8c9e8" }
+cosmos-sdk-version = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "f53d5e24e9901ade4e0f44c5f8cc98c5d9f8c9e8" }
+abci-server = { git = "https://github.com/zmanian/celestia-rs", rev = "5a4ce72d61051e63a7ed233d1ae2ee560b5f71da" }
+celestia-core-proto = { git = "https://github.com/zmanian/celestia-rs", rev = "5a4ce72d61051e63a7ed233d1ae2ee560b5f71da" }
+celestia-proto = { git = "https://github.com/zmanian/celestia-rs", rev = "5a4ce72d61051e63a7ed233d1ae2ee560b5f71da" }
+gojson = { git = "https://github.com/zmanian/celestia-rs", rev = "5a4ce72d61051e63a7ed233d1ae2ee560b5f71da" }
+gostr = { git = "https://github.com/zmanian/celestia-rs", rev = "5a4ce72d61051e63a7ed233d1ae2ee560b5f71da" }
+math = { git = "https://github.com/zmanian/celestia-rs", rev = "5a4ce72d61051e63a7ed233d1ae2ee560b5f71da" }
 # Texts may have any bytes, as in Go.
-prost = { git = "https://github.com/zmanian/celestia-rs", rev = "a9c0102e5e4e23a47ea5051ee912ce4a308fbab7", package = "prost-gostr" }
-protobuf-wkt = { git = "https://github.com/zmanian/celestia-rs", rev = "a9c0102e5e4e23a47ea5051ee912ce4a308fbab7" }
-ctypes = { git = "https://github.com/zmanian/celestia-rs", rev = "a9c0102e5e4e23a47ea5051ee912ce4a308fbab7" }
-iavl = { git = "https://github.com/zmanian/celestia-rs", rev = "a9c0102e5e4e23a47ea5051ee912ce4a308fbab7" }
-grpc-query = { git = "https://github.com/zmanian/celestia-rs", rev = "a9c0102e5e4e23a47ea5051ee912ce4a308fbab7", default-features = false }
-ics23-proofs = { git = "https://github.com/zmanian/celestia-rs", rev = "a9c0102e5e4e23a47ea5051ee912ce4a308fbab7" }
-kvdb = { git = "https://github.com/zmanian/celestia-rs", rev = "a9c0102e5e4e23a47ea5051ee912ce4a308fbab7" }
-light = { git = "https://github.com/zmanian/celestia-rs", rev = "a9c0102e5e4e23a47ea5051ee912ce4a308fbab7" }
-multistore = { git = "https://github.com/zmanian/celestia-rs", rev = "a9c0102e5e4e23a47ea5051ee912ce4a308fbab7" }
-sdk = { git = "https://github.com/zmanian/celestia-rs", rev = "a9c0102e5e4e23a47ea5051ee912ce4a308fbab7" }
-kvstore = { git = "https://github.com/zmanian/celestia-rs", rev = "a9c0102e5e4e23a47ea5051ee912ce4a308fbab7" }
-snapshots = { git = "https://github.com/zmanian/celestia-rs", rev = "a9c0102e5e4e23a47ea5051ee912ce4a308fbab7" }
-txdecode = { git = "https://github.com/zmanian/celestia-rs", rev = "a9c0102e5e4e23a47ea5051ee912ce4a308fbab7" }
-x-ante = { git = "https://github.com/zmanian/celestia-rs", rev = "a9c0102e5e4e23a47ea5051ee912ce4a308fbab7" }
-x-auth = { git = "https://github.com/zmanian/celestia-rs", rev = "a9c0102e5e4e23a47ea5051ee912ce4a308fbab7" }
-x-authz = { git = "https://github.com/zmanian/celestia-rs", rev = "a9c0102e5e4e23a47ea5051ee912ce4a308fbab7" }
-x-bank = { git = "https://github.com/zmanian/celestia-rs", rev = "a9c0102e5e4e23a47ea5051ee912ce4a308fbab7" }
-x-consensus = { git = "https://github.com/zmanian/celestia-rs", rev = "a9c0102e5e4e23a47ea5051ee912ce4a308fbab7" }
-x-distribution = { git = "https://github.com/zmanian/celestia-rs", rev = "a9c0102e5e4e23a47ea5051ee912ce4a308fbab7" }
-x-evidence = { git = "https://github.com/zmanian/celestia-rs", rev = "a9c0102e5e4e23a47ea5051ee912ce4a308fbab7" }
-x-feegrant = { git = "https://github.com/zmanian/celestia-rs", rev = "a9c0102e5e4e23a47ea5051ee912ce4a308fbab7" }
-x-gov = { git = "https://github.com/zmanian/celestia-rs", rev = "a9c0102e5e4e23a47ea5051ee912ce4a308fbab7" }
-x-ibc = { git = "https://github.com/zmanian/celestia-rs", rev = "a9c0102e5e4e23a47ea5051ee912ce4a308fbab7" }
-x-icahost = { git = "https://github.com/zmanian/celestia-rs", rev = "a9c0102e5e4e23a47ea5051ee912ce4a308fbab7" }
-x-packetforward = { git = "https://github.com/zmanian/celestia-rs", rev = "a9c0102e5e4e23a47ea5051ee912ce4a308fbab7" }
-x-slashing = { git = "https://github.com/zmanian/celestia-rs", rev = "a9c0102e5e4e23a47ea5051ee912ce4a308fbab7" }
-x-staking = { git = "https://github.com/zmanian/celestia-rs", rev = "a9c0102e5e4e23a47ea5051ee912ce4a308fbab7" }
-x-transfer = { git = "https://github.com/zmanian/celestia-rs", rev = "a9c0102e5e4e23a47ea5051ee912ce4a308fbab7" }
-x-upgrade = { git = "https://github.com/zmanian/celestia-rs", rev = "a9c0102e5e4e23a47ea5051ee912ce4a308fbab7" }
+prost = { git = "https://github.com/zmanian/celestia-rs", rev = "5a4ce72d61051e63a7ed233d1ae2ee560b5f71da", package = "prost-gostr" }
+protobuf-wkt = { git = "https://github.com/zmanian/celestia-rs", rev = "5a4ce72d61051e63a7ed233d1ae2ee560b5f71da" }
+ctypes = { git = "https://github.com/zmanian/celestia-rs", rev = "5a4ce72d61051e63a7ed233d1ae2ee560b5f71da" }
+iavl = { git = "https://github.com/zmanian/celestia-rs", rev = "5a4ce72d61051e63a7ed233d1ae2ee560b5f71da" }
+grpc-query = { git = "https://github.com/zmanian/celestia-rs", rev = "5a4ce72d61051e63a7ed233d1ae2ee560b5f71da", default-features = false }
+ics23-proofs = { git = "https://github.com/zmanian/celestia-rs", rev = "5a4ce72d61051e63a7ed233d1ae2ee560b5f71da" }
+kvdb = { git = "https://github.com/zmanian/celestia-rs", rev = "5a4ce72d61051e63a7ed233d1ae2ee560b5f71da" }
+light = { git = "https://github.com/zmanian/celestia-rs", rev = "5a4ce72d61051e63a7ed233d1ae2ee560b5f71da" }
+multistore = { git = "https://github.com/zmanian/celestia-rs", rev = "5a4ce72d61051e63a7ed233d1ae2ee560b5f71da" }
+sdk = { git = "https://github.com/zmanian/celestia-rs", rev = "5a4ce72d61051e63a7ed233d1ae2ee560b5f71da" }
+kvstore = { git = "https://github.com/zmanian/celestia-rs", rev = "5a4ce72d61051e63a7ed233d1ae2ee560b5f71da" }
+snapshots = { git = "https://github.com/zmanian/celestia-rs", rev = "5a4ce72d61051e63a7ed233d1ae2ee560b5f71da" }
+txdecode = { git = "https://github.com/zmanian/celestia-rs", rev = "5a4ce72d61051e63a7ed233d1ae2ee560b5f71da" }
+x-ante = { git = "https://github.com/zmanian/celestia-rs", rev = "5a4ce72d61051e63a7ed233d1ae2ee560b5f71da" }
+x-auth = { git = "https://github.com/zmanian/celestia-rs", rev = "5a4ce72d61051e63a7ed233d1ae2ee560b5f71da" }
+x-authz = { git = "https://github.com/zmanian/celestia-rs", rev = "5a4ce72d61051e63a7ed233d1ae2ee560b5f71da" }
+x-bank = { git = "https://github.com/zmanian/celestia-rs", rev = "5a4ce72d61051e63a7ed233d1ae2ee560b5f71da" }
+x-consensus = { git = "https://github.com/zmanian/celestia-rs", rev = "5a4ce72d61051e63a7ed233d1ae2ee560b5f71da" }
+x-distribution = { git = "https://github.com/zmanian/celestia-rs", rev = "5a4ce72d61051e63a7ed233d1ae2ee560b5f71da" }
+x-evidence = { git = "https://github.com/zmanian/celestia-rs", rev = "5a4ce72d61051e63a7ed233d1ae2ee560b5f71da" }
+x-feegrant = { git = "https://github.com/zmanian/celestia-rs", rev = "5a4ce72d61051e63a7ed233d1ae2ee560b5f71da" }
+x-gov = { git = "https://github.com/zmanian/celestia-rs", rev = "5a4ce72d61051e63a7ed233d1ae2ee560b5f71da" }
+x-ibc = { git = "https://github.com/zmanian/celestia-rs", rev = "5a4ce72d61051e63a7ed233d1ae2ee560b5f71da" }
+x-icahost = { git = "https://github.com/zmanian/celestia-rs", rev = "5a4ce72d61051e63a7ed233d1ae2ee560b5f71da" }
+x-packetforward = { git = "https://github.com/zmanian/celestia-rs", rev = "5a4ce72d61051e63a7ed233d1ae2ee560b5f71da" }
+x-slashing = { git = "https://github.com/zmanian/celestia-rs", rev = "5a4ce72d61051e63a7ed233d1ae2ee560b5f71da" }
+x-staking = { git = "https://github.com/zmanian/celestia-rs", rev = "5a4ce72d61051e63a7ed233d1ae2ee560b5f71da" }
+x-transfer = { git = "https://github.com/zmanian/celestia-rs", rev = "5a4ce72d61051e63a7ed233d1ae2ee560b5f71da" }
+x-upgrade = { git = "https://github.com/zmanian/celestia-rs", rev = "5a4ce72d61051e63a7ed233d1ae2ee560b5f71da" }
 gaia-app = { path = "crates/gaia-app" }
 gaia-state = { path = "crates/gaia-state" }
 gaia-verify = { path = "crates/gaia-verify" }
@@ -101,3 +103,10 @@ tempfile = "3"
 tokio = { version = "1", features = ["net", "rt-multi-thread"] }
 wasmer = { version = "=7.6.0", default-features = false, features = ["singlepass"] }
 wat = "1"
+
+# Use Gaia's IAVL and snapshot types throughout the restore adapter.
+[patch."https://github.com/celestiaorg/celestia-rs"]
+iavl = { git = "https://github.com/zmanian/celestia-rs", rev = "5a4ce72d61051e63a7ed233d1ae2ee560b5f71da" }
+kvdb = { git = "https://github.com/zmanian/celestia-rs", rev = "5a4ce72d61051e63a7ed233d1ae2ee560b5f71da" }
+multistore = { git = "https://github.com/zmanian/celestia-rs", rev = "5a4ce72d61051e63a7ed233d1ae2ee560b5f71da" }
+snapshots = { git = "https://github.com/zmanian/celestia-rs", rev = "5a4ce72d61051e63a7ed233d1ae2ee560b5f71da" }

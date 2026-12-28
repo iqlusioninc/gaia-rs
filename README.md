@@ -5,9 +5,10 @@ A Rust implementation of the Cosmos Hub, built on the crates of
 [cosmos-sdk-rs](https://github.com/iqlusioninc/cosmos-sdk-rs). Gaia v29
 selects the upstream SDK v0.53.9 for store keys, vote accounting, signatures
 and query rules. The app supplies Hub-specific hooks and module wiring.
-The state importer selects the same SDK version. It adapts the checked
-format-3 dump reader and IAVL backend to `cosmos-sdk-snapshots`, which
-checks the mounted stores, Wasm files and persisted roots before publishing
+The state importer selects the same SDK version. The shared
+`cosmos-sdk-restore` adapter imports format-3 dumps into IAVL. It
+uses `cosmos-sdk-snapshots` to stage each restore privately and checks
+the mounted stores, Wasm files and persisted roots before publishing
 the restored directory on Linux, macOS and Android.
 
 **Status: early.** Today this verifies blocks read from an untrusted RPC server,
