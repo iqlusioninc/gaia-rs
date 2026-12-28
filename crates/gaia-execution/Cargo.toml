@@ -1,0 +1,36 @@
+[package]
+name = "gaia-execution"
+description = "Makes, checks, stores and executes blocks as CometBFT v0.38 does."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+celestia-core-proto.workspace = true
+ctypes.workspace = true
+evidence.workspace = true
+gaia-app.workspace = true
+gaia-consensus.workspace = true
+hex.workspace = true
+kvdb.workspace = true
+nodestore.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+base64.workspace = true
+consensus.workspace = true
+crypto.workspace = true
+flate2.workspace = true
+hash.workspace = true
+privval.workspace = true
+prost.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true

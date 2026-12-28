@@ -3,7 +3,7 @@
 use std::fmt;
 
 use ctypes::proto::types as pb;
-use ctypes::{Block, BlockId, Error, PartSet, gogo_decode};
+use ctypes::{Block, BlockId, Error, PartSet, Tx, gogo_decode};
 
 /// A block with its hash.
 #[derive(Clone, PartialEq, Eq)]
@@ -28,16 +28,19 @@ impl Proposed {
     /// unknown fields, which CometBFT ignores. If they were not dropped here, a
     /// proposer could make this accept a block with transactions that its header
     /// does not commit to, which all other nodes refuse.
+    ///
+    /// `hash` is then set to [`data_hash`], because Celestia's differs: it takes
+    /// some transactions for wrappers of others, and hashes only those.
     pub fn decode(bytes: &[u8]) -> Result<Self, Error> {
         let mut block = gogo_decode::<pb::Block>(bytes).map_err(|e| Error::msg(e.to_string()))?;
         if let Some(data) = &mut block.data {
             data.square_size = 0;
-            data.hash = Default::default();
+            data.hash = merkle_root(&data.txs);
         }
         Self::new(Block::from_proto(&block)?)
     }
 
-    /// A block that was checked already.
+    /// A block that was checked already. Its `data.hash` must be [`data_hash`].
     pub fn new(mut block: Block) -> Result<Self, Error> {
         let hash = block
             .hash()
@@ -65,4 +68,15 @@ impl Proposed {
             part_set_header: parts.header(),
         }
     }
+}
+
+/// The hash of a block's transactions (`Txs.Hash`).
+#[must_use]
+pub fn data_hash(txs: &[Tx]) -> Vec<u8> {
+    merkle_root(txs.iter().map(|tx| &tx.0))
+}
+
+fn merkle_root<'a>(txs: impl IntoIterator<Item = &'a Vec<u8>>) -> Vec<u8> {
+    let hashes: Vec<_> = txs.into_iter().map(|tx| hash::sha256(tx)).collect();
+    ctypes::merkle_proof::hash_from_byte_slices(&hashes)
 }

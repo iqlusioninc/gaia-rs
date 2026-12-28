@@ -48,7 +48,8 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, Once, OnceLock};
 
 use celestia_core_proto::abci::{
-    Event, EventAttribute, ExecTxResult, Misbehavior, ValidatorUpdate, VoteInfo,
+    Event, EventAttribute, ExecTxResult, Misbehavior, RequestFinalizeBlock, ResponseFinalizeBlock,
+    ValidatorUpdate, VoteInfo,
 };
 use celestia_core_proto::tendermint::types::ConsensusParams;
 use multistore::CommitId;
@@ -100,6 +101,45 @@ pub struct Executed {
     pub validator_updates: Vec<ValidatorUpdate>,
     /// The consensus parameters after the block.
     pub consensus_params: ConsensusParams,
+}
+
+impl Block {
+    /// The block that CometBFT wants executed. It does not send the ID of the chain
+    /// and the app hash before the block. `None` if the block has no time.
+    #[must_use]
+    pub fn from_request(
+        request: RequestFinalizeBlock,
+        chain_id: &str,
+        app_hash: [u8; 32],
+    ) -> Option<Self> {
+        Some(Self {
+            header: Header {
+                chain_id: chain_id.to_owned(),
+                height: request.height,
+                time: request.time?,
+                proposer_address: request.proposer_address,
+                hash: request.hash,
+                app_hash: app_hash.to_vec(),
+                next_validators_hash: request.next_validators_hash,
+            },
+            last_commit: request.decided_last_commit.unwrap_or_default().votes,
+            txs: request.txs,
+            misbehavior: request.misbehavior,
+        })
+    }
+}
+
+impl From<Executed> for ResponseFinalizeBlock {
+    fn from(executed: Executed) -> Self {
+        Self {
+            events: executed.events,
+            tx_results: executed.tx_results,
+            validator_updates: executed.validator_updates,
+            consensus_param_updates: Some(executed.consensus_params),
+            app_hash: executed.app_hash.to_vec(),
+            ..Self::default()
+        }
+    }
 }
 
 /// The application, at some height.

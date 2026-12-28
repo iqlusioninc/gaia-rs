@@ -2,9 +2,11 @@
 
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
 pub use ctypes::Time;
+use ctypes::merkle_proof::hash_from_byte_slices;
 use ctypes::{
-    BLOCK_PART_SIZE_BYTES, Block, BlockId, Header, LightBlock, SignedHeader, ValidatorSet,
+    BLOCK_PART_SIZE_BYTES, Block, BlockId, Header, LightBlock, PartSet, SignedHeader, ValidatorSet,
 };
+use hash::sha256;
 pub use light::verifier::now;
 
 use crate::CHAIN_ID;
@@ -116,6 +118,17 @@ impl Follower {
         header(&self.trusted)
     }
 
+    /// The last verified header with its commit and validators. No header commits to
+    /// the priorities of the validators, which decide who proposes: those are what
+    /// the source says.
+    #[must_use]
+    pub fn trusted_block(&self) -> LightBlock {
+        LightBlock {
+            signed_header: Some(self.trusted.clone()),
+            validator_set: Some(self.validators.clone()),
+        }
+    }
+
     /// Fetches and verifies the next block. On an error the follower stays
     /// at its last verified height.
     ///
@@ -156,7 +169,7 @@ impl Follower {
         ensure!(head.app_hash.len() == 32, "invalid app hash at {height}");
         let signed_id = &next.commit.as_ref().context("no commit")?.block_id;
 
-        let block = check_block(source, height, signed_id)?;
+        let (block, _) = signed_block(source, height, signed_id)?;
 
         let results = source::tx_results(source, height - 1)?;
         ensure!(
@@ -186,8 +199,13 @@ impl Follower {
     }
 }
 
-/// Checks the block at `height` against the ID its validators signed.
-fn check_block(source: &dyn Source, height: i64, signed_id: &BlockId) -> Result<Block> {
+/// Fetches the block at `height`, with its parts, and checks it against the ID that
+/// its validators signed.
+pub fn signed_block(
+    source: &dyn Source,
+    height: i64,
+    signed_id: &BlockId,
+) -> Result<(Block, PartSet)> {
     let (reported_id, mut block) = source::block(source, height)?;
     if reported_id != *signed_id {
         bail!("server reports another ID for block {height} than its commit signs");
@@ -201,6 +219,10 @@ fn check_block(source: &dyn Source, height: i64, signed_id: &BlockId) -> Result<
         parts.header() == signed_id.part_set_header,
         "block {height} does not encode to the signed part set"
     );
+    // Not Celestia's hash, which is that of the inner transaction if one looks like
+    // a wrapper of another.
+    let hashes: Vec<_> = block.data.txs.iter().map(|tx| sha256(&tx.0)).collect();
+    block.data.hash = Some(hash_from_byte_slices(&hashes));
     block
         .validate_basic()
         .map_err(|e| anyhow!("block {height}: {e}"))?;
@@ -208,5 +230,5 @@ fn check_block(source: &dyn Source, height: i64, signed_id: &BlockId) -> Result<
         block.hash().as_deref() == Some(signed_id.hash.as_slice()),
         "block {height} does not have the signed hash"
     );
-    Ok(block)
+    Ok((block, parts))
 }

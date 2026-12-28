@@ -424,24 +424,8 @@ impl State {
 
         let started = Instant::now();
         let height = request.height;
-        let block = gaia_app::Block {
-            header: sdk::Header {
-                chain_id: chain_id.to_owned(),
-                height,
-                time: request.time.context("a block without a time")?,
-                proposer_address: request.proposer_address.clone(),
-                hash: request.hash.clone(),
-                app_hash: app.app_hash()?.to_vec(),
-                next_validators_hash: request.next_validators_hash.clone(),
-            },
-            last_commit: request
-                .decided_last_commit
-                .clone()
-                .unwrap_or_default()
-                .votes,
-            txs: request.txs.clone(),
-            misbehavior: request.misbehavior.clone(),
-        };
+        let block = gaia_app::Block::from_request(request.clone(), chain_id, app.app_hash()?)
+            .context("a block without a time")?;
         let executed = app
             .execute(&block)
             .with_context(|| format!("block {height}"))?;
@@ -451,14 +435,7 @@ impl State {
             executed.tx_results.len(),
             started.elapsed()
         );
-        let response = ResponseFinalizeBlock {
-            events: executed.events,
-            tx_results: executed.tx_results,
-            validator_updates: executed.validator_updates,
-            consensus_param_updates: Some(executed.consensus_params),
-            app_hash: executed.app_hash.to_vec(),
-            ..ResponseFinalizeBlock::default()
-        };
+        let response = ResponseFinalizeBlock::from(executed);
         self.app = Some(app);
         self.executed = Some((request, response.clone()));
         Ok(response)

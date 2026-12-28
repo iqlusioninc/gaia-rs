@@ -67,16 +67,25 @@ pub fn latest_height(source: &dyn Source) -> Result<i64> {
     int(&source.get("/status")?["sync_info"]["latest_block_height"])
 }
 
-/// The signed header and validator set at `height`. Checks only that the
-/// server answered for that height.
-pub fn light_block(source: &dyn Source, height: i64) -> Result<LightBlock> {
+/// The header at `height` and a commit for it. Checks only that the server answered
+/// for that height.
+pub fn signed_header(source: &dyn Source, height: i64) -> Result<SignedHeader> {
     let signed = &source.get(&format!("/commit?height={height}"))?["signed_header"];
     let header = header_from_json(&signed["header"]).map_err(|e| anyhow!("header: {e:?}"))?;
     if header.height != height {
         bail!("asked for header {height}, got {}", header.height);
     }
     let commit = commit_from_json(&signed["commit"]).map_err(|e| anyhow!("commit: {e:?}"))?;
+    Ok(SignedHeader {
+        header: Some(header),
+        commit: Some(commit),
+    })
+}
 
+/// The signed header and validator set at `height`. Checks only that the
+/// server answered for that height.
+pub fn light_block(source: &dyn Source, height: i64) -> Result<LightBlock> {
+    let signed_header = signed_header(source, height)?;
     let mut validators = Vec::new();
     for page in 1..=VALIDATOR_PAGES_MAX {
         let answer = source.get(&format!(
@@ -94,10 +103,7 @@ pub fn light_block(source: &dyn Source, height: i64) -> Result<LightBlock> {
     let validator_set = ValidatorSet::from_existing_validators(validators)
         .map_err(|e| anyhow!("validator set: {e}"))?;
     Ok(LightBlock {
-        signed_header: Some(SignedHeader {
-            header: Some(header),
-            commit: Some(commit),
-        }),
+        signed_header: Some(signed_header),
         validator_set: Some(validator_set),
     })
 }
