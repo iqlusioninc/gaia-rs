@@ -42,6 +42,7 @@ gojson = { git = "https://github.com/zmanian/celestia-rs", rev = "40d5dc0bdcaaa6
 hash = { git = "https://github.com/zmanian/celestia-rs", rev = "40d5dc0bdcaaa6c6dc1b8978b48371158d4f0df4" }
 gostr = { git = "https://github.com/zmanian/celestia-rs", rev = "40d5dc0bdcaaa6c6dc1b8978b48371158d4f0df4" }
 math = { git = "https://github.com/zmanian/celestia-rs", rev = "40d5dc0bdcaaa6c6dc1b8978b48371158d4f0df4" }
+mempool = { git = "https://github.com/zmanian/celestia-rs", rev = "40d5dc0bdcaaa6c6dc1b8978b48371158d4f0df4" }
 # Texts may have any bytes, as in Go.
 prost = { git = "https://github.com/zmanian/celestia-rs", rev = "40d5dc0bdcaaa6c6dc1b8978b48371158d4f0df4", package = "prost-gostr" }
 nodestore = { git = "https://github.com/zmanian/celestia-rs", rev = "40d5dc0bdcaaa6c6dc1b8978b48371158d4f0df4" }

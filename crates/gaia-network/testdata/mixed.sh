@@ -1,6 +1,7 @@
 #!/bin/bash
 # Runs 4 validators, of which 2 are CometBFT nodes, on loopback. Kills and restarts one
-# of each kind, and then compares the app hashes that all got.
+# of each kind. All send transactions. Then this compares the app hashes that all got, and
+# looks for transactions that are missing, too late, or in two blocks.
 #
 #   mixed.sh <examples/validator> <Go's validator> <new directory> [seconds per phase]
 set -u
@@ -17,7 +18,7 @@ start() { # node, further arguments
     for j in 0 1 2 3; do
         [ "$j" = "$i" ] || peers+=${peers:+,}${ids[j]}@127.0.0.1:$(port $j)
     done
-    "$program" -home "$dir/$i" -listen "tcp://127.0.0.1:$(port "$i")" -peers "$peers" "$@" \
+    "$program" -home "$dir/$i" -listen "tcp://127.0.0.1:$(port "$i")" -peers "$peers" -user "$i" "$@" \
         >> "$dir/$i.out" 2>> "$dir/$i.err" &
     pids[$i]=$!
 }
@@ -27,7 +28,7 @@ crash() {
     unset "pids[$1]"
 }
 heights() {
-    for i in 0 1 2 3; do echo -n "$(tail -1 "$dir/$i.out" | cut -d' ' -f2) "; done
+    for i in 0 1 2 3; do echo -n "$(grep -a ^executed "$dir/$i.out" | tail -1 | cut -d' ' -f2) "; done
     echo "$1"
 }
 start 0 -faulty
@@ -42,6 +43,17 @@ start 3; sleep "$seconds"; heights "3 is back"
 crash 0; crash 1; sleep 3; heights "without both in Rust, so none can agree"
 start 0; start 1; sleep "$seconds"; heights "they are back"
 # A node may have executed a block again after a crash.
-sort -u "$dir"/?.out | cut -d' ' -f2 | uniq -d > "$dir/differ"
+grep -ah ^executed "$dir"/?.out | sort -u | cut -d' ' -f2 | uniq -d > "$dir/differ"
 [ -s "$dir/differ" ] && { echo "app hashes differ:"; head -3 "$dir/differ"; exit 1; }
-for i in 0 1 2 3; do sort -u "$dir/$i.out" | wc -l; done
+for i in 0 1 2 3; do grep -a ^executed "$dir/$i.out" | sort -u | wc -l; done
+grep -ah ^tx "$dir"/?.out | sort -u > "$dir/txs"
+cut -d' ' -f3- "$dir/txs" | sort > "$dir/in-blocks"
+uniq -d "$dir/in-blocks" > "$dir/twice"
+# Nodes check transactions for the first block, which is 3, at height 0.
+awk '$2 > $4 && $2 > 3' "$dir/txs" > "$dir/late"
+for bad in twice late; do
+    [ -s "$dir/$bad" ] && { echo "transactions are $bad:"; head -3 "$dir/$bad"; exit 1; }
+done
+# Those of the last moment, and those that a node had when it was killed.
+grep -ah ^sent "$dir"/?.out | cut -d' ' -f2- | sort | comm -23 - "$dir/in-blocks" > "$dir/missing"
+echo "$(wc -l < "$dir/in-blocks") transactions in blocks, $(wc -l < "$dir/missing") are not"

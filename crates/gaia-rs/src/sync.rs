@@ -9,7 +9,7 @@ use consensus::FileWal;
 use gaia_app::App;
 use gaia_consensus::{Blocks as _, Proposed};
 use gaia_execution::{Config, Executor, Gaia, Stores, after_snapshot};
-use gaia_network::{Node, NodeKey, Role};
+use gaia_network::{Mempool, Node, NodeKey, Role};
 use gaia_verify::CHAIN_ID;
 use gaia_verify::chain::{now, signed_block};
 use gaia_verify::source::{self, Rpc};
@@ -52,7 +52,7 @@ fn start(trust: &Trust, stores: &Stores, height: i64, initial_height: i64) -> Re
 }
 
 /// Fetches, checks, stores and executes the next block, if there is one.
-fn step(rpc: &Rpc, tip: &mut i64, node: &mut Executor<Gaia>) -> Result<bool> {
+fn step(rpc: &Rpc, tip: &mut i64, node: &mut Executor<Gaia, Mempool>) -> Result<bool> {
     let chain = node.chain();
     let height = chain.last_block_height + 1;
     if *tip < height {
@@ -120,7 +120,7 @@ fn from_peers(
     peers: Peers,
     dir: &Path,
     blocks: Option<u64>,
-    executor: Executor<Gaia>,
+    executor: Executor<Gaia, Mempool>,
 ) -> Result<(u64, i64)> {
     let signer = match (peers.validator_key, peers.validator_state) {
         (Some(key), Some(state)) => {
@@ -172,7 +172,7 @@ fn from_peers(
     Ok((done, last))
 }
 
-fn print_executed(node: &Executor<Gaia>, block: &Proposed) {
+fn print_executed(node: &Executor<Gaia, Mempool>, block: &Proposed) {
     println!(
         "executed {} app_hash={} txs={}",
         node.state().last_block_height,
@@ -202,7 +202,7 @@ pub(crate) fn sync(
         start(trust, &stores, app.height(), initial_height)?;
     }
     let app = Gaia::new(app, CHAIN_ID.to_owned());
-    let mut node = Executor::open(app, (), stores, Config::new(now))?;
+    let mut node = Executor::open(app, Mempool::default(), stores, Config::new(now))?;
     println!("the state is at {}", node.state().last_block_height);
 
     let (done, last) = if peers.peers.is_empty() && peers.listen.is_none() {
@@ -216,7 +216,7 @@ pub(crate) fn sync(
 }
 
 /// Executes the blocks that the RPC server has.
-fn from_rpc(rpc: &Rpc, blocks: Option<u64>, node: &mut Executor<Gaia>) -> Result<u64> {
+fn from_rpc(rpc: &Rpc, blocks: Option<u64>, node: &mut Executor<Gaia, Mempool>) -> Result<u64> {
     let (mut done, mut failures, mut tip) = (0, 0, 0);
     while blocks.is_none_or(|n| done < n) {
         match step(rpc, &mut tip, node) {

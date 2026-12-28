@@ -5,18 +5,24 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"flag"
 	"fmt"
 	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	abci "github.com/cometbft/cometbft/abci/types"
 	cfg "github.com/cometbft/cometbft/config"
 	"github.com/cometbft/cometbft/crypto/encoding"
 	"github.com/cometbft/cometbft/libs/log"
+	"github.com/cometbft/cometbft/mempool"
 	nm "github.com/cometbft/cometbft/node"
 	"github.com/cometbft/cometbft/p2p"
 	"github.com/cometbft/cometbft/privval"
@@ -37,6 +43,9 @@ type app struct {
 	validators   []pc.PublicKey
 	faulty       bool
 	height, next int64
+	seen         atomic.Int64
+	txs          [][]byte
+	done         sync.Map
 	hash         []byte
 	nextHash     []byte
 }
@@ -59,7 +68,18 @@ func (a *app) PrepareProposal(_ context.Context, r *abci.RequestPrepareProposal)
 		}
 		txs = append(txs, big)
 	}
-	return &abci.ResponsePrepareProposal{Txs: txs}, nil
+	return &abci.ResponsePrepareProposal{Txs: append(txs, r.Txs...)}, nil
+}
+
+func (a *app) CheckTx(_ context.Context, r *abci.RequestCheckTx) (*abci.ResponseCheckTx, error) {
+	words := strings.Split(string(r.Tx), " ")
+	if len(words) > 1 && words[0] == "user" {
+		last, err := strconv.ParseInt(words[1], 10, 64)
+		if _, done := a.done.Load(string(r.Tx)); err == nil && last > a.height && !done {
+			return &abci.ResponseCheckTx{GasWanted: 1}, nil
+		}
+	}
+	return &abci.ResponseCheckTx{Code: 1, GasWanted: 1}, nil
 }
 
 func (a *app) ProcessProposal(_ context.Context, r *abci.RequestProcessProposal) (*abci.ResponseProcessProposal, error) {
@@ -80,9 +100,13 @@ func (a *app) FinalizeBlock(_ context.Context, r *abci.RequestFinalizeBlock) (*a
 	b = append(b, r.Hash...)
 	b = append(b, r.ProposerAddress...)
 	b = append(b, r.NextValidatorsHash...)
+	a.txs = nil
 	for _, tx := range r.Txs {
 		number(int64(len(tx)))
 		b = append(b, tx...)
+		if bytes.HasPrefix(tx, []byte("user")) {
+			a.txs = append(a.txs, tx)
+		}
 	}
 	number(int64(r.DecidedLastCommit.Round))
 	for _, vote := range r.DecidedLastCommit.Votes {
@@ -108,6 +132,11 @@ func (a *app) FinalizeBlock(_ context.Context, r *abci.RequestFinalizeBlock) (*a
 
 func (a *app) Commit(context.Context, *abci.RequestCommit) (*abci.ResponseCommit, error) {
 	a.height, a.hash = a.next, a.nextHash
+	a.seen.Store(a.height)
+	for _, tx := range a.txs {
+		a.done.Store(string(tx), true)
+		fmt.Printf("tx %d %s\n", a.height, tx)
+	}
 	fmt.Printf("executed %d app_hash=%X\n", a.height, a.hash)
 	return &abci.ResponseCommit{}, nil
 }
@@ -117,6 +146,7 @@ func main() {
 	listen := flag.String("listen", "", "tcp://ip:port")
 	peers := flag.String("peers", "", "id@host:port, separated by commas")
 	faulty := flag.Bool("faulty", false, "propose blocks that others refuse")
+	user := flag.String("user", "", "send transactions with this name")
 	level := flag.String("log", "error", "log level")
 	flag.Parse()
 
@@ -128,7 +158,6 @@ func main() {
 	c.P2P.ListenAddress, c.P2P.PersistentPeers = *listen, *peers
 	c.P2P.AllowDuplicateIP, c.P2P.AddrBookStrict, c.P2P.PexReactor = true, false, false
 	c.RPC.ListenAddress = ""
-	c.Mempool.Type = cfg.MempoolTypeNop
 	c.TxIndex.Indexer = "null"
 	// As in `examples/validator.rs`.
 	c.Consensus.TimeoutPropose, c.Consensus.TimeoutProposeDelta = 500*time.Millisecond, 200*time.Millisecond
@@ -151,5 +180,19 @@ func main() {
 		must(p2p.LoadNodeKey(c.NodeKeyFile())), proxy.NewLocalClientCreator(a), nm.DefaultGenesisDocProviderFunc(c),
 		cfg.DefaultDBProvider, nm.DefaultMetricsProvider(c.Instrumentation), logger))
 	must(0, node.Start())
+	for i := 0; *user != ""; i++ {
+		time.Sleep(20 * time.Millisecond)
+		// Every tenth is soon too late, and may never be in a block.
+		last := int64(1_000_000)
+		if i%10 == 0 {
+			last = a.seen.Load() + 1
+		}
+		tx := fmt.Sprintf("user %d %s-%d-%d", last, *user, os.Getpid(), i)
+		code := uint32(1)
+		err := node.Mempool().CheckTx([]byte(tx), func(r *abci.ResponseCheckTx) { code = r.Code }, mempool.TxInfo{})
+		if err == nil && code == 0 && i%10 != 0 {
+			fmt.Println("sent " + tx)
+		}
+	}
 	select {}
 }

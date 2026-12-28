@@ -1,11 +1,14 @@
 //! The Cosmos Hub as an [`Application`].
 
-use ctypes::proto::abci::{
-    RequestFinalizeBlock, RequestPrepareProposal, RequestProcessProposal, ResponseFinalizeBlock,
-};
-use gaia_app::{App, Block};
+use std::sync::Arc;
 
-use crate::Application;
+use ctypes::proto::abci::{
+    RequestFinalizeBlock, RequestPrepareProposal, RequestProcessProposal, ResponseCheckTx,
+    ResponseFinalizeBlock,
+};
+use gaia_app::{App, Block, Checks};
+
+use crate::{Application, CheckTx};
 
 /// Gaia v29 with its default configuration.
 #[derive(Debug)]
@@ -66,5 +69,17 @@ impl Application for Gaia {
     fn commit(&mut self) -> Result<i64, String> {
         self.app.commit().map_err(|e| e.to_string())?;
         Ok(0)
+    }
+
+    /// They refuse all until this node executed its first block: before that, Gaia
+    /// does not know its height and chain ID, and finds most signatures wrong.
+    fn checks(&mut self) -> Result<Arc<dyn CheckTx>, String> {
+        Ok(Arc::new(self.app.checks().map_err(|e| e.to_string())?))
+    }
+}
+
+impl CheckTx for Checks {
+    fn check_tx(&self, tx: &[u8], again: bool) -> Result<ResponseCheckTx, String> {
+        Self::check_tx(self, tx, again).map_err(|e| e.to_string())
     }
 }

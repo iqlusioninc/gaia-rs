@@ -6,7 +6,7 @@
 //!
 //! [`BlockSync`] gets blocks from other nodes and gives them those that it has. Then
 //! [`Consensus`] follows the validators as they agree on new ones, or is one of them.
-//! [`Node`] does both. There is no discovery of other nodes yet, so all have to be
+//! Transactions for the blocks wait in the [`Mempool`]. [`Node`] does all this. There is no discovery of other nodes yet, so all have to be
 //! configured.
 
 // The toy chain of the tests is also in an example.
@@ -14,15 +14,21 @@
 extern crate self as gaia_network;
 
 mod blocksync;
+mod gossip;
+mod mempool;
 mod network;
 mod node;
 mod rounds;
 
 pub use blocksync::{BlockSync, Status};
+pub use mempool::{Mempool, MempoolLimits, NotTaken};
 pub use network::{Config, Network, StartError};
 pub use node::{Node, Role};
 pub use p2p::{NodeKey, Reactor};
 pub use rounds::Consensus;
+
+#[cfg(test)]
+mod mempool_tests;
 
 #[cfg(test)]
 mod rounds_tests;

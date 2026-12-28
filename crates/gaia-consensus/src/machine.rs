@@ -118,7 +118,9 @@ impl Default for Timeouts {
 }
 
 impl Timeouts {
-    fn waits_for_txs(&self) -> bool {
+    /// Whether [`Machine::handle_txs_available`] has to be called.
+    #[must_use]
+    pub fn waits_for_txs(&self) -> bool {
         !self.create_empty_blocks || self.create_empty_blocks_interval > 0
     }
 }

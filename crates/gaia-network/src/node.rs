@@ -8,10 +8,11 @@ use std::time::{Duration, Instant};
 use consensus::Wal;
 use consensus::ticker::system_now;
 use gaia_consensus::{Halt, Parts, Runner};
-use gaia_execution::{Application, Executor, Transactions};
+use gaia_execution::{Application, Executor};
 use privval::PrivValidator;
 
-use crate::{BlockSync, Consensus, Network, StartError, Status};
+use crate::gossip::Gossip;
+use crate::{BlockSync, Consensus, Mempool, Network, StartError, Status};
 
 /// How a node takes part in consensus.
 pub struct Role {
@@ -34,22 +35,23 @@ impl fmt::Debug for Role {
     }
 }
 
-enum Stage<A, T> {
+enum Stage<A> {
     /// It gets blocks that the validators agreed on earlier.
-    Sync(Box<Executor<A, T>>, Role),
-    Consensus(Box<Runner<Executor<A, T>>>),
+    Sync(Box<Executor<A, Mempool>>, Role),
+    Consensus(Box<Runner<Executor<A, Mempool>>>),
     Halted(Halt),
 }
 
 /// A node with its connections.
-pub struct Node<A, T = ()> {
-    stage: Stage<A, T>,
+pub struct Node<A> {
+    stage: Stage<A>,
+    mempool: Mempool,
     sync: Arc<BlockSync>,
     pub(crate) consensus: Arc<Consensus>,
     network: Network,
 }
 
-impl<A, T> fmt::Debug for Node<A, T> {
+impl<A> fmt::Debug for Node<A> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.stage {
             Stage::Sync(..) => write!(f, "{:?}", self.sync),
@@ -59,19 +61,22 @@ impl<A, T> fmt::Debug for Node<A, T> {
     }
 }
 
-impl<A: Application, T: Transactions> Node<A, T> {
+impl<A: Application> Node<A> {
     /// Connects to the other nodes. Then call [`Self::step`] again and again.
     pub fn start(
-        executor: Executor<A, T>,
+        executor: Executor<A, Mempool>,
         role: Role,
         config: crate::Config,
     ) -> Result<Self, StartError> {
         let sync = BlockSync::new(&executor);
         let initial = executor.state().initial_height;
         let consensus = Consensus::new(executor.stores().clone(), initial);
-        let network = Network::start(config, vec![sync.clone(), consensus.clone()])?;
+        let mempool = executor.txs().clone();
+        let gossip = Gossip::new(mempool.clone(), consensus.clone());
+        let network = Network::start(config, vec![sync.clone(), consensus.clone(), gossip])?;
         Ok(Self {
             stage: Stage::Sync(Box::new(executor), role),
+            mempool,
             sync,
             consensus,
             network,
@@ -121,6 +126,9 @@ impl<A: Application, T: Transactions> Node<A, T> {
             return Ok(());
         };
         let chain = executor.chain();
+        if role.config.timeouts.waits_for_txs() {
+            self.consensus.wait_for(self.mempool.clone());
+        }
         let parts = Parts {
             log: role.log,
             signer: role.signer,
@@ -135,7 +143,7 @@ impl<A: Application, T: Transactions> Node<A, T> {
     }
 
     /// What has the state and the blocks, unless the node halted.
-    pub fn executor(&mut self) -> Option<&mut Executor<A, T>> {
+    pub fn executor(&mut self) -> Option<&mut Executor<A, Mempool>> {
         match &mut self.stage {
             Stage::Sync(executor, _) => Some(executor),
             Stage::Consensus(runner) => Some(runner.blocks()),
@@ -149,6 +157,12 @@ impl<A: Application, T: Transactions> Node<A, T> {
         matches!(self.stage, Stage::Sync(..)).then(|| self.sync.status())
     }
 
+    /// The transactions that wait for a block.
+    #[must_use]
+    pub fn mempool(&self) -> &Mempool {
+        &self.mempool
+    }
+
     /// The connections.
     #[must_use]
     pub fn network(&self) -> &Network {
@@ -157,7 +171,7 @@ impl<A: Application, T: Transactions> Node<A, T> {
 }
 
 /// `onlyValidatorIsUs`
-fn is_only_validator<A: Application, T: Transactions>(node: &Executor<A, T>, role: &Role) -> bool {
+fn is_only_validator<A: Application>(node: &Executor<A, Mempool>, role: &Role) -> bool {
     let [validator] = &node.state().validators.validators[..] else {
         return false;
     };

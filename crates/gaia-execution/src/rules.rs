@@ -52,6 +52,20 @@ pub(crate) fn max_data_bytes(max_bytes: i64, evidence: i64, validators: usize) -
     (left >= 0).then_some(left)
 }
 
+/// The largest transaction, as it is encoded in a block, that the next block can have
+/// (`TxPreCheck`), and the most gas that it may ask for (`TxPostCheck`), or -1.
+#[must_use]
+pub fn tx_limits(state: &State) -> (i64, i64) {
+    let block = &state.consensus_params.block;
+    let max_bytes = match block.max_bytes {
+        -1 => MAX_BLOCK_SIZE,
+        max => max,
+    };
+    // Go panics without room for one, which `next_state` has refused already.
+    let bytes = max_data_bytes(max_bytes, 0, state.validators.size()).unwrap_or(0);
+    (bytes, block.max_gas)
+}
+
 /// The earliest time that validators with more than half of the power of those
 /// that signed the block have reached (`MedianTime`).
 ///

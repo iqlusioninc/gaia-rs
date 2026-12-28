@@ -297,9 +297,16 @@ impl Transactions for Pending {
         self.txs.clone()
     }
 
-    fn committed(&mut self, state: &State, txs: &[Tx], results: &[ExecTxResult]) {
+    fn committed(
+        &mut self,
+        _: &mut dyn Application,
+        state: &State,
+        txs: &[Tx],
+        results: &[ExecTxResult],
+    ) -> Result<(), String> {
         assert_eq!(txs.len(), results.len());
         self.committed.push((state.last_block_height, txs.len()));
+        Ok(())
     }
 }
 
