@@ -20,6 +20,7 @@ import (
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/cosmos/cosmos-sdk/types/tx"
 	bank "github.com/cosmos/cosmos-sdk/x/bank/types"
+	ibcwasm "github.com/cosmos/ibc-go/modules/light-clients/08-wasm/v10/types"
 	transfer "github.com/cosmos/ibc-go/v10/modules/apps/transfer/types"
 	client "github.com/cosmos/ibc-go/v10/modules/core/02-client/types"
 	clientv2 "github.com/cosmos/ibc-go/v10/modules/core/02-client/v2/types"
@@ -266,6 +267,10 @@ func (r signedRecorder) relayed() {
 	misbehaviour, err := client.NewMsgUpdateClient(id, tm.NewMisbehaviour(id, next, header(60, 50, 60, slices.Repeat([]byte{2}, 32))), relayer)
 	require.NoError(t, err)
 	run("misbehaviour", usual, misbehaviour)
+	contract, err := client.NewMsgUpdateClient(id, &ibcwasm.ClientMessage{Data: []byte("message")}, relayer)
+	require.NoError(t, err)
+	run("update with a message for a contract", usual, contract)
+	run("update with a message for a contract and more", usual, contract, update(id, next))
 	old := func(ctx sdk.Context) {
 		channels.SetChannel(ctx, port, to, channel.NewChannel(channel.OPEN, channel.UNORDERED, channel.NewCounterparty(port, from), []string{link}, "ics20-1"))
 		channels.SetPacketCommitment(ctx, port, from, 1, channel.CommitPacket(packet(1, timeout)))
