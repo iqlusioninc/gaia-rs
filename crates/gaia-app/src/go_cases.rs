@@ -424,14 +424,18 @@ pub(crate) fn repeat_transactions(fixtures: &str) {
             apply(ctx, entry).unwrap();
         }
         let before = state(ctx);
+        ctx.consensus_params = x_consensus::get_params(ctx).unwrap().unwrap();
         ctx.mode = match &*case.r#type {
             "Check" => ExecMode::Check,
             "Recheck" => ExecMode::ReCheck,
+            "Simulate" => ExecMode::Simulate,
             _ => ExecMode::Finalize,
         };
         let result = if ctx.mode == ExecMode::Finalize {
             let block_gas = &mut BlockGas::new(max_gas);
             tx::run(ctx, &contracts, &case.value, block_gas)
+        } else if ctx.mode == ExecMode::Simulate {
+            tx::simulate(ctx, &contracts, &case.value)
         } else {
             let checked = tx::check(ctx, &contracts, &case.value);
             ExecTxResult {
