@@ -74,6 +74,42 @@ mod tests {
         }
     }
 
+    /// Upstream prepares multi-send recipients before the debit. For a
+    /// single send a failed debit must leave the new recipient absent.
+    #[test]
+    fn single_send_creates_the_account_only_after_a_successful_payment() {
+        use celestia_proto::cosmos::bank::v1beta1::MsgSend;
+
+        let stores = &mut stores();
+        let ctx = &mut context(stores);
+        delegate(ctx);
+        ctx.events.take();
+        let recipient = [9; 20];
+        let address = x_auth::bech32(&recipient).unwrap();
+        let mut msg = MsgSend {
+            from_address: x_auth::bech32(&SENDER).unwrap(),
+            to_address: address.to_ascii_uppercase(),
+            amount: vec![Coin::new("uatom", 4_001).to_proto()],
+        };
+        let error = msgs::handle_send(ctx, &msg).unwrap_err();
+        assert_eq!(error.code, 5);
+        assert!(!x_auth::has_account(ctx, &recipient).unwrap());
+        assert_eq!(ctx.events.len(), 0);
+
+        msg.amount[0] = Coin::new("uatom", 4_000).to_proto();
+        msgs::handle_send(ctx, &msg).unwrap();
+        assert!(x_auth::has_account(ctx, &recipient).unwrap());
+        let received = x_bank::get_balance(ctx, &recipient, "uatom").unwrap();
+        assert_eq!(received, Coin::new("uatom", 4_000));
+        let events = ctx.events.take();
+        let kinds: Vec<_> = events.iter().map(|e| e.r#type.as_str()).collect();
+        assert_eq!(
+            kinds,
+            ["coin_spent", "coin_received", "transfer", "message"]
+        );
+        assert_eq!(events[2].attributes[0].value, address);
+    }
+
     #[test]
     fn sends_to_several_accounts() {
         let stores = &mut stores();
