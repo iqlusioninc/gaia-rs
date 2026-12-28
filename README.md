@@ -14,7 +14,10 @@ pins a committed height during snapshot creation and verifies the Wasm
 files before publishing a dump. Its state-sync receiver checks chunk
 indices and checksums in a private directory for each offer. Gaia selects
 heights, controls database installation and handles retention and peer
-discovery. A published snapshot at the same height is preserved.
+discovery. An empty node that stopped between publishing a dump and
+installing its database can accept the identical offer again. It checks
+the incoming chunks and restores the published files against the trusted
+app hash. A different offer at that height cannot displace the dump.
 
 **Status: early.** Today this verifies blocks read from an untrusted RPC server,
 restores the Hub's state from a snapshot, and executes blocks with the more

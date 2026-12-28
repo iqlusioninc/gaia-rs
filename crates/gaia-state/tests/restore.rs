@@ -562,3 +562,58 @@ fn simultaneous_offers_use_distinct_staging_directories() {
         root
     );
 }
+
+#[cfg(feature = "sync")]
+#[test]
+fn restarts_after_publication_before_the_database_rename() {
+    let tmp = tempfile::tempdir().unwrap();
+    let to = tmp.path().join("interrupted");
+    let root = node_with_snapshot(&to);
+    // The node opens an empty database to answer Info on restart.
+    drop(open_database(&to).unwrap());
+    let marker = to.join("snapshots/4/first");
+    fs::write(&marker, b"keep").unwrap();
+    let [offer] = list(&to).unwrap().try_into().unwrap();
+    let mut different = offer.clone();
+    different.hash[0] ^= 1;
+    assert!(matches!(
+        Incoming::for_empty_node(&to, different).unwrap(),
+        Err(Refusal::Invalid(_))
+    ));
+    let retry = || {
+        let mut incoming = Incoming::for_empty_node(&to, offer.clone())
+            .unwrap()
+            .unwrap();
+        assert_eq!(incoming.add(b"bad").unwrap(), Added::Wrong);
+        for index in 0..offer.chunks {
+            let chunk = snapshot_chunk(&to, offer.height, offer.format, index)
+                .unwrap()
+                .unwrap();
+            let expected = if index + 1 == offer.chunks {
+                Added::Last
+            } else {
+                Added::More
+            };
+            assert_eq!(incoming.add_at(index, &chunk).unwrap(), expected);
+        }
+        incoming
+    };
+    let mut untrusted = retry();
+    assert!(untrusted.restore(&[0; 32], &STORES).is_err());
+    untrusted.discard().unwrap();
+    let mut first = retry();
+    let mut other = retry();
+    first.restore(&root, &STORES).unwrap();
+    other.restore(&root, &STORES).unwrap();
+    first.install().unwrap();
+    let live = to.join("wasm/live");
+    fs::write(&live, b"live").unwrap();
+    assert!(other.install().is_err());
+    assert_eq!(fs::read(live).unwrap(), b"live");
+    assert_eq!(fs::read(marker).unwrap(), b"keep");
+    assert_eq!(list(&to).unwrap(), [offer]);
+    assert_eq!(
+        open(&to, &STORES).unwrap().last_commit_id().unwrap().hash,
+        root
+    );
+}

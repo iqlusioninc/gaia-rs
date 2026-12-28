@@ -243,7 +243,7 @@ impl Node {
             hash: snapshot.hash,
             metadata: snapshot.metadata,
         };
-        Ok(match Incoming::new(&self.dir, offered)? {
+        Ok(match Incoming::for_empty_node(&self.dir, offered)? {
             Ok(new) => {
                 println!("receiving a snapshot of {height} in {chunks} chunks");
                 *incoming = Some((new, offer.app_hash));
