@@ -16,6 +16,7 @@ cosmos-sdk-wasmd.workspace = true
 cosmos-sdk-json.workspace = true
 cosmos-sdk-gas.workspace = true
 cosmos-sdk-slashing.workspace = true
+cosmos-sdk-coins.workspace = true
 cosmos-sdk-store.workspace = true
 cosmos-sdk-ibc.workspace = true
 cosmos-sdk-types.workspace = true
