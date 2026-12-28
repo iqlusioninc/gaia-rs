@@ -111,6 +111,43 @@ mod tests {
     }
 
     #[test]
+    fn disabled_sends_leave_accounts_untouched_and_keep_the_surcharge() {
+        use celestia_proto::cosmos::bank::v1beta1::MsgSend;
+
+        let stores = &mut stores();
+        let ctx = &mut context(stores);
+        delegate(ctx);
+        ctx.events.take();
+        let recipient = [9; 20];
+        let msg = MsgSend {
+            from_address: x_auth::bech32(&SENDER).unwrap(),
+            to_address: x_auth::bech32(&recipient).unwrap(),
+            amount: vec![Coin::new("uatom", 5).to_proto()],
+        };
+        x_bank::set_send_enabled(ctx, "uatom", false).unwrap();
+        let before = ctx.gas.consumed();
+        let error = msgs::handle_send(ctx, &msg).unwrap_err();
+        assert_eq!((error.codespace, error.code), ("bank", 5));
+        let single = ctx.gas.consumed() - before;
+        let before = ctx.gas.consumed();
+        let error = multi_send(ctx, &message(&[recipient, recipient])).unwrap_err();
+        assert_eq!((error.codespace, error.code), ("bank", 5));
+        assert_eq!(ctx.gas.consumed() - before, single + 4 * super::GAS_FACTOR);
+        assert_eq!(ctx.events.len(), 0);
+        assert!(!x_auth::has_account(ctx, &recipient).unwrap());
+        assert_eq!(
+            x_bank::get_balance(ctx, &SENDER, "uatom").unwrap(),
+            Coin::new("uatom", 4_000)
+        );
+        x_bank::set_send_enabled(ctx, "uatom", true).unwrap();
+        msgs::handle_send(ctx, &msg).unwrap();
+        assert_eq!(
+            x_bank::get_balance(ctx, &recipient, "uatom").unwrap(),
+            Coin::new("uatom", 5)
+        );
+    }
+
+    #[test]
     fn sends_to_several_accounts() {
         let stores = &mut stores();
         let ctx = &mut context(stores);
