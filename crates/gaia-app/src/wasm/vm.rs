@@ -669,7 +669,7 @@ fn not_implemented<T>(function: &str) -> BackendResult<T> {
     (Err(BackendError::user_err(error)), GasInfo::free())
 }
 
-fn host_addresses() -> AddressApi<'static> {
+pub(super) fn host_addresses() -> AddressApi<'static> {
     AddressApi {
         prefix: sdk::address::prefixes().acc,
         version: Version::V0_60_11,
