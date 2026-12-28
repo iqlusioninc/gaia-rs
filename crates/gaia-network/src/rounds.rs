@@ -147,6 +147,11 @@ impl Consensus {
     }
 
     fn on_event(&self, rs: &RoundState, event: &Event) {
+        // While the machine starts and recovers, this would ignore what peers send as
+        // an answer, and they would not send it again. `start` tells them.
+        if !self.started() {
+            return;
+        }
         match event {
             Event::NewRoundStep => {
                 // Before others hear of it, as they may answer at once.

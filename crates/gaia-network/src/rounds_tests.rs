@@ -12,7 +12,7 @@ use consensus::vote_set::BitArray;
 use crypto::ed25519;
 use ctypes::vote::{PRECOMMIT_TYPE, PREVOTE_TYPE};
 use ctypes::{BlockId, PartSet, PartSetHeader, Proposal, Vote};
-use gaia_consensus::{Input, RoundState, RoundStep, Timeouts};
+use gaia_consensus::{Event, Input, RoundState, RoundStep, Timeouts};
 use gaia_execution::Stores;
 use p2p::NodeKey;
 use privval::{FilePv, FilePvKey};
@@ -391,7 +391,9 @@ fn refuses_wrong_messages() {
             ..Proposal::default()
         })
     };
-    // Block sync still runs.
+    // Block sync still runs, or consensus recovers. Nobody hears of its state.
+    consensus.events()(&rs, &Event::NewRoundStep);
+    assert!(consensus.state().is_none());
     consensus.publish(&rs);
     give(STATE_CHANNEL, &step(6, 0, RoundStep::Propose)).unwrap();
     give(VOTE_CHANNEL, &M::Vote(vote.clone())).unwrap();
@@ -400,6 +402,13 @@ fn refuses_wrong_messages() {
     assert!(consensus.take_inputs().is_empty());
 
     consensus.begin();
+    let next = RoundState {
+        round: 1,
+        ..rs.clone()
+    };
+    consensus.events()(&next, &Event::NewRoundStep);
+    assert_eq!(consensus.state().unwrap().round, 1);
+    consensus.publish(&rs);
     give(VOTE_CHANNEL, &M::Vote(vote.clone())).unwrap();
     give(DATA_CHANNEL, &proposal(1)).unwrap();
     let inputs = consensus.take_inputs();
