@@ -1275,6 +1275,92 @@ mod tests {
         assert_eq!((error.codespace, error.code), ("ibc", 2));
     }
 
+    // Exercise the post-verification keeper calls on the same store Gaia
+    // uses for v10. The signed-header verifier runs earlier in update_tendermint.
+    #[test]
+    fn inserting_a_consensus_state_keeps_the_newer_client_tip() {
+        use celestia_core_proto::tendermint::types as core;
+        use celestia_proto::ibc::lightclients::tendermint::v1::Header as IbcHeader;
+        use protobuf_wkt::{Duration, Timestamp};
+
+        crate::configure_shared_crates().unwrap();
+        let mut stores = MultiStore::new();
+        stores.mount(STORE, Kind::Iavl).unwrap();
+        let time = |nanos| Timestamp { seconds: 0, nanos };
+        let height = |revision_height| Height {
+            revision_number: 5,
+            revision_height,
+        };
+        let header = Header {
+            chain_id: "host-9".into(),
+            height: 64,
+            time: time(555),
+            ..Header::default()
+        };
+        let ctx = &mut Context::new(&mut stores, header, ExecMode::Finalize);
+        let id = "07-tendermint-1";
+        let mut state = TendermintState {
+            chain_id: "remote-5".into(),
+            trusting_period: Some(Duration {
+                seconds: 3600,
+                nanos: 0,
+            }),
+            latest_height: Some(height(10)),
+            ..Default::default()
+        };
+        let candidate = |h, nanos| {
+            tm::ClientMessage::Header(Box::new(IbcHeader {
+                signed_header: Some(core::SignedHeader {
+                    header: Some(core::Header {
+                        chain_id: "remote-5".into(),
+                        height: h,
+                        time: Some(time(nanos)),
+                        app_hash: vec![1; 32],
+                        next_validators_hash: vec![2; 32],
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }))
+        };
+        for (h, nanos) in [(10, 100), (30, 300)] {
+            tm::update_state(ctx, id, &state, &candidate(h, nanos)).unwrap();
+            state = client_state(ctx, id).unwrap();
+        }
+        for nanos in [100, 300] {
+            assert!(tm::check_for_misbehaviour(ctx, id, &candidate(20, nanos)).unwrap());
+        }
+        let gap = candidate(20, 200);
+        assert!(!tm::check_for_misbehaviour(ctx, id, &gap).unwrap());
+        let written = tm::update_state(ctx, id, &state, &gap).unwrap();
+        assert_eq!(written, vec![height(20)]);
+        assert_eq!(
+            client_state(ctx, id).unwrap().latest_height,
+            Some(height(30))
+        );
+        assert_eq!(
+            tm::get_processed_time(ctx, id, &height(20)).unwrap(),
+            Some(555)
+        );
+        let processed = Height {
+            revision_number: 9,
+            revision_height: 64,
+        };
+        assert_eq!(
+            tm::get_processed_height(ctx, id, &height(20)).unwrap(),
+            Some(processed)
+        );
+        ctx.header.time = time(777);
+        assert!(!tm::check_for_misbehaviour(ctx, id, &gap).unwrap());
+        tm::update_state(ctx, id, &state, &gap).unwrap();
+        assert_eq!(
+            tm::get_processed_time(ctx, id, &height(20)).unwrap(),
+            Some(555)
+        );
+        assert!(tm::check_for_misbehaviour(ctx, id, &candidate(20, 201)).unwrap());
+    }
+
     #[test]
     fn governance_recovers_an_expired_client() {
         use celestia_proto::ibc::core::client::v1::Params;
