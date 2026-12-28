@@ -10,13 +10,16 @@ use consensus::FileWal;
 use ctypes::PubKey;
 use gaia_app::App;
 use gaia_consensus::{Blocks as _, Proposed};
-use gaia_execution::{Application as _, Config, Executor, Gaia, Stores, after_snapshot};
+use gaia_execution::{
+    Application as _, Config, Executor, Gaia, Stores, after_snapshot, at_genesis,
+};
 use gaia_network::{Discovery, Mempool, Node, NodeKey, Role};
 use gaia_rpc::{Index, Server};
 use gaia_verify::CHAIN_ID;
 use gaia_verify::chain::{now, signed_block};
 use gaia_verify::source::{self, Rpc};
 use gaia_verify::state::STORES_V29;
+use nodestore::GenesisDoc;
 use privval::{FilePv, PrivValidator as _};
 
 use crate::{FAILURES_MAX, TIP_POLL, Trust};
@@ -143,6 +146,7 @@ fn from_peers(
     blocks: Option<u64>,
     mut executor: Executor<Gaia, Mempool>,
 ) -> Result<(u64, i64)> {
+    let chain_id = executor.state().chain_id.clone();
     let signer = match (peers.validator_key, peers.validator_state) {
         (Some(key), Some(state)) => {
             Some(FilePv::load(key, state).map_err(|e| anyhow!("the validator's files: {e}"))?)
@@ -163,7 +167,7 @@ fn from_peers(
         signer: signer.map(|signer| Box::new(signer) as _),
     };
     let config = gaia_network::Config {
-        chain_id: CHAIN_ID.to_owned(),
+        chain_id,
         app_version: executor.state().version.app,
         moniker: peers.moniker,
         key: node_key,
@@ -231,6 +235,52 @@ fn print_executed(node: &Executor<Gaia, Mempool>, block: &Proposed) {
     );
 }
 
+/// Prints what the network and the stores report. `RUST_LOG` selects more.
+fn log() {
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn"));
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr)
+        .init();
+}
+
+/// Runs a node of a network whose genesis file has the app hash of the state in `dir`.
+pub(crate) fn from_genesis(
+    genesis: &Path,
+    dir: &Path,
+    blocks: Option<u64>,
+    peers: Peers,
+) -> Result<()> {
+    log();
+    let app = App::open(dir, &STORES_V29)?;
+    let stores = Stores::open(&dir.join("node")).map_err(|e| anyhow!(e))?;
+    let json = std::fs::read(genesis).with_context(|| genesis.display().to_string())?;
+    let genesis = GenesisDoc::from_json(&json, now()).map_err(|e| anyhow!("{e}"))?;
+    match stores.state().map_err(|e| anyhow!(e))? {
+        Some(state) => ensure!(
+            state.chain_id == genesis.chain_id,
+            "the state is that of {}",
+            state.chain_id
+        ),
+        None => {
+            let height = app.height();
+            ensure!(
+                height > 0 && height + 1 == genesis.initial_height,
+                "the state is at height {height}, and the first block is {}",
+                genesis.initial_height
+            );
+            let state = at_genesis(&genesis).map_err(|e| anyhow!(e))?;
+            stores.start(&state, None).map_err(|e| anyhow!(e))?;
+        }
+    }
+    let app = Gaia::new(app, dir, genesis.chain_id);
+    let node = Executor::open(app, Mempool::default(), stores, Config::new(now))?;
+    let (done, last) = from_peers(peers, &dir.join("node"), blocks, node)?;
+    println!("executed {done} blocks; the state is at {last}");
+    Ok(())
+}
+
 pub(crate) fn sync(
     trust: &Trust,
     dir: &Path,
@@ -238,14 +288,7 @@ pub(crate) fn sync(
     initial_height: i64,
     peers: Peers,
 ) -> Result<()> {
-    // What the network and the stores report. `RUST_LOG` selects more.
-    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn"));
-    tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_writer(std::io::stderr)
-        .init();
-
+    log();
     let alone = peers.peers.is_empty()
         && peers.seeds.is_empty()
         && !peers.discover

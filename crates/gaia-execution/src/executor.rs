@@ -332,7 +332,10 @@ impl<A: Application, T: Transactions> Executor<A, T> {
         } else {
             height + 1
         };
-        if height > newest || (height < newest && next < first) {
+        // The genesis file may describe a state that the application already has.
+        let before = following - 1;
+        let ahead = height > newest && !(last == 0 && height == before);
+        if ahead || (height < newest && next < first) {
             return Err(OpenError::Height {
                 app: height,
                 first,
@@ -359,7 +362,7 @@ impl<A: Application, T: Transactions> Executor<A, T> {
             (height, next) = (next, next + 1);
         }
 
-        if height <= state_height {
+        if height <= before {
             same_app_hash(height, &app_hash, &self.state.app_hash)?;
             if last <= state_height {
                 return Ok(());
