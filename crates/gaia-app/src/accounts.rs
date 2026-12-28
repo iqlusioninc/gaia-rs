@@ -28,6 +28,49 @@ mod tests {
         crate::go_cases::repeat(fixtures, 1_700_000_000);
     }
 
+    // The Gaia keeper can start with the v0.46 number in a historical
+    // state. Collections takes over on the first allocation.
+    #[test]
+    fn historical_account_number_and_index_follow_the_gaia_keeper() -> sdk::Result<()> {
+        use cosmos_sdk_store::auth;
+        use sdk::store::{Kind, MultiStore};
+        use sdk::{Context, ExecMode, Header};
+        use x_auth::STORE_KEY;
+
+        crate::configure_shared_crates()?;
+        sdk::version::set_app_version(crate::SHARED_MODULE_RULES);
+        let mut stores = MultiStore::new();
+        stores.mount(STORE_KEY, Kind::Iavl)?;
+        let mut ctx = Context::new(&mut stores, Header::default(), ExecMode::Finalize);
+        assert_eq!(ctx.sdk_version(), crate::SDK_VERSION);
+        ctx.set(STORE_KEY, b"globalAccountNumber".to_vec(), vec![8, 37])?;
+        let addr = [5; 20];
+        let first = x_auth::new_account_with_address(&mut ctx, &addr)?;
+        assert_eq!(first.account_number(), 37);
+        assert!(first.address_str().starts_with("cosmos1"));
+        x_auth::set_account(&mut ctx, &first)?;
+        assert_eq!(
+            ctx.get(STORE_KEY, &auth::number_key(37))?,
+            Some(addr.to_vec())
+        );
+        let mut replacement = first.clone();
+        replacement.base_mut().account_number = x_auth::next_account_number(&mut ctx)?;
+        x_auth::set_account(&mut ctx, &replacement)?;
+        assert_eq!(ctx.get(STORE_KEY, &auth::number_key(37))?, None);
+        assert_eq!(
+            ctx.get(STORE_KEY, &auth::number_key(38))?,
+            Some(addr.to_vec())
+        );
+        x_auth::remove_account(&mut ctx, &first)?;
+        assert_eq!(ctx.get(STORE_KEY, &auth::number_key(38))?, None);
+        assert!(x_auth::get_account(&mut ctx, &addr)?.is_none());
+        assert_eq!(
+            ctx.get(STORE_KEY, b"globalAccountNumber")?,
+            Some(vec![8, 37])
+        );
+        Ok(())
+    }
+
     #[test]
     fn stored_account_and_key_share_the_sdk_unpacking_budget() -> sdk::Result<()> {
         use celestia_proto::Any;
@@ -68,6 +111,11 @@ mod tests {
                 assert!(read.is_err_and(
                     |error| error.is_panic() && error.log.ends_with("call limit exceeded")
                 ));
+                assert!(x_auth::set_account(&mut ctx, &account).is_err_and(|err| err.is_panic()));
+                assert!(
+                    x_auth::remove_account(&mut ctx, &account).is_err_and(|err| err.is_panic())
+                );
+                assert!(x_auth::all_accounts(&mut ctx).is_err_and(|err| err.is_panic()));
             }
         }
         Ok(())
