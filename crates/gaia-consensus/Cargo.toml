@@ -16,7 +16,9 @@ celestia-core-proto.workspace = true
 consensus.workspace = true
 ctypes.workspace = true
 hex.workspace = true
+privval.workspace = true
 thiserror.workspace = true
+tracing.workspace = true
 
 [dev-dependencies]
 base64.workspace = true
@@ -26,3 +28,4 @@ hash.workspace = true
 prost.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true

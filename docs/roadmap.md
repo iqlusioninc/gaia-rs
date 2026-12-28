@@ -173,7 +173,10 @@ celestia-rs ports Celestia's CometBFT fork. Known differences to handle:
    entries and halts of Go's. Vote extensions, which the Hub does not enable, are
    refused.
 2. The write-ahead log, recovery after a crash, and a signer that never signs
-   conflicting votes.
+   conflicting votes. **Done**: the log and the signer's file have CometBFT's
+   formats, and recovery is compared with what CometBFT does after 71 recorded
+   crashes. In a second test, four validators crash at random points of what they
+   do.
 3. Validating, making, storing and executing blocks with `gaia-app`, and evidence.
 4. The reactors for consensus, the mempool, evidence, block sync and state sync,
    on the network stack of celestia-rs.

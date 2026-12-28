@@ -1,9 +1,10 @@
-// Writes rounds.json.gz, which src/tests.rs reads: what the consensus state of
+// Writes rounds.json.gz and restarts.json.gz, which src/tests.rs reads: what the consensus state of
 // CometBFT v0.38.27 does with random messages and timeouts, many of them wrong.
 // In a checkout of CometBFT, let types/time.Now return *Fixed if that is set
 // ("var Fixed *time.Time"), put this file into consensus/ and run
 //
 //	OUT=<path of rounds.json.gz> go test -run TestRecordRounds ./consensus/
+//	OUT=<path of restarts.json.gz> go test -run TestRecordRestarts ./consensus/
 package consensus
 
 import (
@@ -15,8 +16,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math/rand"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -33,6 +36,7 @@ import (
 	"github.com/cometbft/cometbft/libs/log"
 	cmtquery "github.com/cometbft/cometbft/libs/pubsub/query"
 	"github.com/cometbft/cometbft/p2p"
+	"github.com/cometbft/cometbft/privval"
 	cmtproto "github.com/cometbft/cometbft/proto/tendermint/types"
 	sm "github.com/cometbft/cometbft/state"
 	"github.com/cometbft/cometbft/types"
@@ -111,6 +115,7 @@ type recordedApp struct {
 
 func (a *recordedApp) PrepareProposal(_ context.Context, req *abci.RequestPrepareProposal) (*abci.ResponsePrepareProposal, error) {
 	a.r.note("create")
+	a.r.created, a.r.unsigned = append(a.r.created, -1), true
 	return &abci.ResponsePrepareProposal{Txs: a.r.txs(req.Height)}, nil
 }
 
@@ -146,7 +151,9 @@ type recordedStore struct {
 func (s recordedStore) SaveBlock(block *types.Block, parts *types.PartSet, seen *types.Commit) {
 	bz, _ := seen.ToProto().Marshal()
 	s.r.note("save %X %X", block.Hash(), crypto.Sha256(bz))
+	s.r.point()
 	s.BlockStore.SaveBlock(block, parts, seen)
+	s.r.point()
 }
 
 type recordedWAL struct {
@@ -158,13 +165,33 @@ func (w recordedWAL) Write(m WALMessage) error {
 	if _, ok := m.(types.EventDataRoundState); ok {
 		w.r.note("step")
 	}
+	if w.r.wal != nil {
+		require.NoError(w.r.t, w.r.wal.Write(m))
+		w.r.point()
+	}
 	return nil
 }
 func (w recordedWAL) WriteSync(m WALMessage) error {
-	w.r.note("end %d", m.(EndHeightMessage).Height)
+	if end, ok := m.(EndHeightMessage); ok {
+		w.r.note("end %d", end.Height)
+	}
+	if w.r.wal != nil {
+		require.NoError(w.r.t, w.r.wal.WriteSync(m))
+		w.r.point()
+	}
 	return nil
 }
-func (w recordedWAL) FlushAndSync() error { w.r.note("sync"); return nil }
+func (w recordedWAL) FlushAndSync() error {
+	w.r.note("sync")
+	if w.r.wal != nil {
+		require.NoError(w.r.t, w.r.wal.FlushAndSync())
+		w.r.point()
+	}
+	return nil
+}
+func (w recordedWAL) SearchForEndHeight(height int64, options *WALSearchOptions) (io.ReadCloser, bool, error) {
+	return w.r.wal.SearchForEndHeight(height, options)
+}
 
 type recordedTicker struct {
 	mockTicker
@@ -190,13 +217,23 @@ func (s recordedSigner) SignVote(chain string, v *cmtproto.Vote) error {
 	if s.r.refuse {
 		return errors.New("refused")
 	}
+	defer s.r.point()
 	return s.PrivValidator.SignVote(chain, v)
 }
 func (s recordedSigner) SignProposal(chain string, p *cmtproto.Proposal) error {
 	if s.r.refuse {
 		return errors.New("refused")
 	}
-	return s.PrivValidator.SignProposal(chain, p)
+	defer s.r.point()
+	err := s.PrivValidator.SignProposal(chain, p)
+	if err == nil {
+		if s.r.unsigned {
+			s.r.created[len(s.r.created)-1] = s.r.proposals
+		}
+		s.r.proposals++
+	}
+	s.r.unsigned = false
+	return err
 }
 
 type recordedLogger struct{ r *rounds }
@@ -241,6 +278,19 @@ type rounds struct {
 	claims     []types.BlockID // For precommits of this height
 	lastClaims []types.BlockID
 	stuck      int
+
+	// To crash
+	wal     *BaseWAL
+	dir     string
+	db      *dbm.MemDB
+	config  *cfg.Config
+	crashAt int // Points until then
+	// Blocks that were made: which proposal of the node has it, or -1
+	created   []int
+	proposals int
+	unsigned  bool
+	late      bool // Crash after a precommit of this node
+	crash     *crash
 }
 
 func (r *rounds) note(format string, args ...any) {
@@ -360,6 +410,9 @@ func (r *rounds) do(step *recordedStep, f func()) (ok bool) {
 	step.Proof = r.cs.needProofBlock(r.cs.Height)
 	step.Trace = nil
 	r.step = step
+	if step.Message == nil && step.Timeout == nil && r.wal != nil {
+		return true // This is not logged
+	}
 	r.run.Steps = append(r.run.Steps, step)
 	height := r.cs.Height
 	func() {
@@ -535,7 +588,18 @@ func (r *rounds) deliver(m Message, peer string) bool {
 		r.old = append(r.old, m)
 	}
 	i := r.message(m)
-	return r.do(&recordedStep{Message: &i, Peer: peer}, func() { r.cs.handleMsg(msgInfo{m, p2p.ID(peer)}) })
+	mi := msgInfo{m, p2p.ID(peer)}
+	return r.do(&recordedStep{Message: &i, Peer: peer}, func() {
+		if peer == "" {
+			if vote, ok := m.(*VoteMessage); ok && r.late && r.crashAt > 1 && r.crashAt < 90 && vote.Vote.Type == cmtproto.PrecommitType && !vote.Vote.BlockID.IsZero() {
+				r.crashAt = 1 // It may be the last one that a commit needs
+			}
+			_ = r.cs.wal.WriteSync(mi)
+		} else {
+			_ = r.cs.wal.Write(mi)
+		}
+		r.cs.handleMsg(mi)
+	})
 }
 
 func (r *rounds) keyOf(address []byte) crypto.PrivKey {
@@ -588,7 +652,10 @@ func (r *rounds) kind() cmtproto.SignedMsgType {
 
 func (r *rounds) timeout(ti timeoutInfo) bool {
 	step := &recordedStep{Timeout: &recordedTimeout{int64(ti.Duration), ti.Height, ti.Round, uint32(ti.Step)}}
-	return r.do(step, func() { r.cs.handleTimeout(ti, r.cs.RoundState) })
+	return r.do(step, func() {
+		_ = r.cs.wal.Write(ti)
+		r.cs.handleTimeout(ti, r.cs.RoundState)
+	})
 }
 
 // disturb does something that good peers would not, or not now.
@@ -762,7 +829,286 @@ func (r *rounds) advance() bool {
 	return last()
 }
 
+// crash is what is on disk when the node crashes.
+type crash struct {
+	log    []byte
+	signer []byte
+	db     *dbm.MemDB
+	sure   bool
+}
+
+// point is a moment in which the node may crash.
+func (r *rounds) point() {
+	if r.crashAt--; r.wal == nil || r.crashAt != 0 {
+		return
+	}
+	log, err := os.ReadFile(filepath.Join(r.dir, "wal"))
+	require.NoError(r.t, err)
+	signer, err := os.ReadFile(filepath.Join(r.dir, "state.json"))
+	require.NoError(r.t, err)
+	r.crash = &crash{log: log, signer: signer, db: r.db}
+	r.crash.db = r.crash.copyDB(r.t)
+}
+
+type recordedRestart struct {
+	Name    string         `json:"name"`
+	Config  map[string]any `json:"config"`
+	Key     string         `json:"key"`
+	Signer  string         `json:"signer"` // Its state, a JSON file
+	Log     []byte         `json:"log"`
+	Initial int64          `json:"initial"`
+	Chain   *recordedChain `json:"chain"`
+	Seen    []string       `json:"seen"` // Commits up to the last height
+	Invalid []string       `json:"invalid"`
+
+	Step     *recordedStep `json:"step"`
+	Created  []string      `json:"created"`  // Blocks that it made, empty if not signed
+	Messages []string      `json:"messages"` // That the node sent
+	Repaired bool          `json:"repaired"`
+	Refused  string        `json:"refused"`    // Why it does not start
+	NoLog    string        `json:"no_log"`     // Why it starts without the log
+	NewLog   []byte        `json:"new_log"`    // After the start
+	NewSign  string        `json:"new_signer"` // As well
+}
+
+func (r *rounds) openWAL() {
+	wal, err := NewWAL(filepath.Join(r.dir, "wal"))
+	require.NoError(r.t, err)
+	wal.SetFlushInterval(time.Hour)
+	require.NoError(r.t, wal.Start())
+	r.wal = wal
+}
+
+func (r *rounds) stopWAL() {
+	require.NoError(r.t, r.wal.Stop())
+	r.wal.Wait()
+}
+
+// restart does what a node does after a crash (Handshake and State.OnStart).
+func restart(t *testing.T, seed int64) *recordedRestart {
+	dir := t.TempDir()
+	before := prepareRun(t, seed, dir)
+	if before.big > 0 {
+		before.big = 0
+	}
+	before.crashAt = 1 + before.rng.Intn(130)
+	before.late = before.rng.Intn(3) == 0
+	before.loop(400)
+	before.end()
+	before.stopWAL()
+	c := before.crash
+	if c == nil {
+		return nil
+	}
+	rng := before.rng
+	what := ""
+	switch rng.Intn(5) {
+	case 0:
+		n := 1 + rng.Intn(min(300, len(c.log)/2))
+		what, c.log = fmt.Sprintf(", %d bytes lost", n), c.log[:len(c.log)-n]
+	case 1:
+		i := len(c.log) - 1 - rng.Intn(min(900, len(c.log)/2))
+		what = fmt.Sprintf(", byte %d wrong", i)
+		c.log[i] ^= 4
+	}
+	now := before.now.Add(time.Duration(rng.Intn(20_000)) * time.Millisecond)
+	check := []int64{0, 0, 0, 1, 2}[rng.Intn(5)]
+	res := before.recover(before.run.Name+what, c, now, check)
+	if res.Refused == "corrupt" {
+		// Go repairs the log and replays it again, on top of what it replayed until
+		// the damage. This is a node that only sees the repaired log.
+		file := filepath.Join(t.TempDir(), "wal")
+		require.NoError(t, os.WriteFile(file+".CORRUPTED", c.log, 0o600))
+		require.NoError(t, repairWalFile(file+".CORRUPTED", file))
+		log := c.log
+		repaired, err := os.ReadFile(file)
+		require.NoError(t, err)
+		c.log = repaired
+		res = before.recover(res.Name, c, now, check)
+		res.Log, res.Repaired = log, true
+	}
+	return res
+}
+
+func (c *crash) copyDB(t *testing.T) *dbm.MemDB {
+	db := dbm.NewMemDB()
+	it, err := c.db.Iterator(nil, nil)
+	require.NoError(t, err)
+	defer it.Close()
+	for ; it.Valid(); it.Next() {
+		require.NoError(t, db.Set(it.Key(), it.Value()))
+	}
+	return db
+}
+
+func (before *rounds) recover(name string, c *crash, now time.Time, check int64) *recordedRestart {
+	t, db := before.t, c.copyDB(before.t)
+	r := &rounds{t: t, rng: before.rng, index: map[string]int{}, keys: before.keys, me: before.me, now: now, step: &recordedStep{}}
+	r.dir = t.TempDir()
+	cmttime.Fixed = &r.now
+	require.NoError(t, os.WriteFile(filepath.Join(r.dir, "wal"), c.log, 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(r.dir, "state.json"), c.signer, 0o600))
+	key := privval.NewFilePV(r.keys[r.me], filepath.Join(r.dir, "key.json"), "")
+	key.Key.Save()
+	pv := recordedSigner{privval.LoadFilePV(filepath.Join(r.dir, "key.json"), filepath.Join(r.dir, "state.json")), r}
+	state, err := sm.NewStore(db, sm.StoreOptions{}).Load()
+	require.NoError(t, err)
+
+	config := *before.config
+	consensus := *config.Consensus
+	config.Consensus = &consensus
+	consensus.DoubleSignCheckHeight = check
+	cs := newStateWithConfigAndBlockStore(&config, state, pv, &recordedApp{r: r}, db)
+	if height := cs.blockStore.Height(); height > state.LastBlockHeight {
+		name += ", block not applied"
+		meta := cs.blockStore.LoadBlockMeta(height)
+		state, err = cs.blockExec.ApplyBlock(state, meta.BlockID, cs.blockStore.LoadBlock(height))
+		require.NoError(t, err)
+		require.NoError(t, cs.eventBus.Stop())
+		cs = newStateWithConfigAndBlockStore(&config, state, pv, &recordedApp{r: r}, db)
+	}
+	res := &recordedRestart{
+		Name: name, Config: before.run.Config, Key: before.run.Key, Signer: string(c.signer), Log: c.log,
+		Initial: before.run.Initial, Chain: chainOf(state), Invalid: before.run.Invalid, Seen: []string{},
+	}
+	res.Config["double_sign_check_height"] = consensus.DoubleSignCheckHeight
+	for h := max(before.run.Initial, state.LastBlockHeight-3); h <= state.LastBlockHeight; h++ {
+		res.Seen = append(res.Seen, b64(cs.blockStore.LoadSeenCommit(h).ToProto()))
+	}
+	r.run = &recordedRun{}
+	r.cs, r.bus = cs, cs.eventBus
+	cs.Logger = recordedLogger{r}
+	cs.blockStore = recordedStore{cs.blockStore, r}
+	cs.evpool = r
+	cs.timeoutTicker = &recordedTicker{r: r}
+	r.openWAL()
+	cs.wal = recordedWAL{r: r}
+	r.events, err = r.bus.Subscribe(context.Background(), "recorder", cmtquery.All, 50_000)
+	require.NoError(t, err)
+
+	step := &recordedStep{Now: at(r.now), Proof: cs.needProofBlock(cs.Height)}
+	r.step = step
+	func() {
+		defer func() {
+			if e := recover(); e != nil {
+				step.Panic = fmt.Sprint(e)
+			}
+		}()
+		if err := cs.catchupReplay(cs.Height); IsDataCorruptionError(err) {
+			res.Refused = "corrupt"
+			return
+		} else if err != nil {
+			res.NoLog = err.Error()
+		}
+		if err := cs.checkDoubleSigningRisk(cs.Height); err != nil {
+			res.Refused = err.Error()
+			return
+		}
+		cs.scheduleRound0(&cs.RoundState)
+	}()
+	for len(cs.statsMsgQueue) > 0 {
+		<-cs.statsMsgQueue
+	}
+	var blocks [][]byte // Of the proposals that the node sent
+	for len(cs.internalMsgQueue) > 0 {
+		m := (<-cs.internalMsgQueue).Msg
+		step.Sent = append(step.Sent, r.message(m))
+		switch m := m.(type) {
+		case *ProposalMessage:
+			blocks = append(blocks, nil)
+		case *BlockPartMessage:
+			blocks[len(blocks)-1] = append(blocks[len(blocks)-1], m.Part.Bytes...)
+		}
+	}
+	res.Created = []string{}
+	for _, i := range r.created {
+		block := ""
+		if i >= 0 {
+			block = base64.StdEncoding.EncodeToString(blocks[i])
+		}
+		res.Created = append(res.Created, block)
+	}
+	if cs.state.LastBlockHeight != state.LastBlockHeight {
+		step.Chain = chainOf(cs.state)
+	}
+	if step.Panic == "" {
+		step.State = r.state()
+	}
+	r.stopWAL()
+	res.NewLog, err = os.ReadFile(filepath.Join(r.dir, "wal"))
+	require.NoError(t, err)
+	signer, err := os.ReadFile(filepath.Join(r.dir, "state.json"))
+	require.NoError(t, err)
+	res.Step, res.Messages, res.NewSign = step, r.run.Messages, string(signer)
+	require.NoError(t, r.bus.Stop())
+	return res
+}
+
+func TestRecordRestarts(t *testing.T) {
+	defer func() { cmttime.Fixed = nil }()
+	first, count := seeds(t, 1, 70)
+	var all []*recordedRestart
+	seen := map[string]int{}
+	var chosen []int
+	for seed := first; seed < first+count; seed++ {
+		chosen = append(chosen, seed)
+	}
+	if os.Getenv("SEEDS") == "" {
+		// A proposal that is signed again (3), a nil precommit in the last commit, and
+		// up to 3 bytes of an entry at the end of the log (2).
+		chosen = append(chosen, 20014, 20187, 30210, 40067, 20212, 40470)
+	}
+	for _, seed := range chosen {
+		res := restart(t, int64(seed))
+		if res == nil {
+			continue
+		}
+		all = append(all, res)
+		seen["restarts"]++
+		for name, is := range map[string]bool{
+			"repaired": res.Repaired, "commit in replay": res.Step.Chain != nil, "sent": len(res.Step.Sent) > 0,
+			"no log: " + res.NoLog[:min(28, len(res.NoLog))]: res.NoLog != "", "refused: " + res.Refused: res.Refused != "",
+			"panic": res.Step.Panic != "", "not applied": strings.HasSuffix(res.Name, "applied"), "signed": res.NewSign != res.Signer,
+		} {
+			if is {
+				seen[name]++
+			}
+		}
+	}
+	save(t, all, seen)
+}
+
+func seeds(t *testing.T, first, count int) (int, int) {
+	if s := os.Getenv("SEEDS"); s != "" {
+		_, err := fmt.Sscanf(s, "%d+%d", &first, &count)
+		require.NoError(t, err)
+	}
+	return first, count
+}
+
+func save(t *testing.T, all any, seen map[string]int) {
+	summary, _ := json.MarshalIndent(seen, "", " ")
+	fmt.Println(string(summary))
+	bz, err := json.Marshal(all)
+	require.NoError(t, err)
+	file, err := os.Create(os.Getenv("OUT"))
+	require.NoError(t, err)
+	w, _ := gzip.NewWriterLevel(file, gzip.BestCompression)
+	_, err = w.Write(bz)
+	require.NoError(t, err)
+	require.NoError(t, w.Close())
+	require.NoError(t, file.Close())
+}
+
 func recordRun(t *testing.T, seed int64) *recordedRun {
+	r := prepareRun(t, seed, "")
+	r.loop(260)
+	r.end()
+	return r.run
+}
+
+// prepareRun starts a node. In a directory, it has a log and a signer there.
+func prepareRun(t *testing.T, seed int64, dir string) *rounds {
 	rng := rand.New(rand.NewSource(seed))
 	n := []int{1, 2, 3, 4, 4, 4, 5, 7}[rng.Intn(8)]
 	r := &rounds{t: t, rng: rng, index: map[string]int{}, me: rng.Intn(n + 1), step: &recordedStep{}, now: time.Unix(1_700_000_000+seed, rng.Int63n(1e9)).UTC()}
@@ -813,18 +1159,34 @@ func recordRun(t *testing.T, seed int64) *recordedRun {
 		Invalid: []string{},
 	}
 	pv := recordedSigner{types.NewMockPVWithParams(r.keys[r.me], false, false), r}
-	cs := newStateWithConfigAndBlockStore(config, genesis, pv, &recordedApp{r: r}, dbm.NewMemDB())
+	r.config, r.db = config, dbm.NewMemDB()
+	if dir != "" {
+		r.dir = dir
+		file := privval.NewFilePV(r.keys[r.me], filepath.Join(dir, "key.json"), filepath.Join(dir, "state.json"))
+		file.Save()
+		pv.PrivValidator = file
+	}
+	cs := newStateWithConfigAndBlockStore(config, genesis, pv, &recordedApp{r: r}, r.db)
 	r.cs, r.bus = cs, cs.eventBus
 	cs.Logger = recordedLogger{r}
 	cs.blockStore = recordedStore{cs.blockStore, r}
 	cs.wal = recordedWAL{r: r}
+	if dir != "" {
+		r.openWAL()
+	}
 	cs.evpool = r
 	cs.timeoutTicker = &recordedTicker{r: r}
 	r.events, err = r.bus.Subscribe(context.Background(), "recorder", cmtquery.All, 5000)
 	require.NoError(t, err)
 	r.propose()
 	r.timeouts = []timeoutInfo{{c.TimeoutCommit, cs.Height, 0, cstypes.RoundStepNewHeight}}
-	for len(r.run.Steps) < 260 {
+	return r
+}
+
+// loop runs so many steps, unless the node halts or crashes.
+func (r *rounds) loop(steps int) {
+	rng := r.rng
+	for len(r.run.Steps) < steps && r.crash == nil {
 		ok := false
 		if len(r.burst) > 0 && rng.Intn(4) > 0 {
 			next := r.burst[0]
@@ -842,18 +1204,16 @@ func recordRun(t *testing.T, seed int64) *recordedRun {
 			break
 		}
 	}
-	require.NoError(t, r.bus.UnsubscribeAll(context.Background(), "recorder"))
-	require.NoError(t, r.bus.Stop())
-	return r.run
+}
+
+func (r *rounds) end() {
+	require.NoError(r.t, r.bus.UnsubscribeAll(context.Background(), "recorder"))
+	require.NoError(r.t, r.bus.Stop())
 }
 
 func TestRecordRounds(t *testing.T) {
 	defer func() { cmttime.Fixed = nil }()
-	first, count := 1, 40
-	if s := os.Getenv("SEEDS"); s != "" {
-		_, err := fmt.Sscanf(s, "%d+%d", &first, &count)
-		require.NoError(t, err)
-	}
+	first, count := seeds(t, 1, 40)
 	var runs []*recordedRun
 	seen := map[string]int{}
 	for seed := first; seed < first+count; seed++ {
@@ -878,15 +1238,5 @@ func TestRecordRounds(t *testing.T) {
 			}
 		}
 	}
-	summary, _ := json.MarshalIndent(seen, "", " ")
-	fmt.Println(string(summary))
-	bz, err := json.Marshal(runs)
-	require.NoError(t, err)
-	file, err := os.Create(os.Getenv("OUT"))
-	require.NoError(t, err)
-	w, _ := gzip.NewWriterLevel(file, gzip.BestCompression)
-	_, err = w.Write(bz)
-	require.NoError(t, err)
-	require.NoError(t, w.Close())
-	require.NoError(t, file.Close())
+	save(t, runs, seen)
 }
