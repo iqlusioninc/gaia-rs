@@ -228,7 +228,7 @@ fn next(mut state: State, params: &Params) -> Option<State> {
 
 /// What Go panics with if a calculation has too large a result.
 fn overflow(error: math::MathError) -> SdkError {
-    sdk::error::go_panic(error.to_string())
+    sdk::error::go_panic(error.panic_message())
 }
 
 /// The checks of `NewCoin` and `NewDecCoinFromDec`, which panic.
