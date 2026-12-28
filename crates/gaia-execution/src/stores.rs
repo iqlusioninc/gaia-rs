@@ -82,8 +82,8 @@ impl Stores {
         (self.blocks.base(), self.blocks.height())
     }
 
-    /// The block with its identifier.
-    pub fn block(&self, height: i64) -> Result<Option<(Proposed, BlockId)>, String> {
+    /// The encoded block with its identifier.
+    pub fn encoded_block(&self, height: i64) -> Result<Option<(Vec<u8>, BlockId)>, String> {
         let load = || -> nodestore::Result<_> {
             let Some(meta) = self.blocks.load_block_meta(height)? else {
                 return Ok(None);
@@ -97,7 +97,12 @@ impl Stores {
             }
             Ok(Some((bytes, meta.block_id)))
         };
-        let Some((bytes, id)) = load().map_err(|e| e.to_string())? else {
+        load().map_err(|e| e.to_string())
+    }
+
+    /// The block with its identifier.
+    pub fn block(&self, height: i64) -> Result<Option<(Proposed, BlockId)>, String> {
+        let Some((bytes, id)) = self.encoded_block(height)? else {
             return Ok(None);
         };
         // Not `BlockStore::load_block`, which decodes as Celestia does.

@@ -11,8 +11,7 @@
 //! are not: Celestia's CometBFT fork takes another median of the votes' times,
 //! leaves less room for commits, and allows larger blocks.
 //!
-//! The RPC server of a node can stand in for the network: see `gaia-rs sync`.
-//! There is no networking yet, no mempool, and no events for subscribers.
+//! There is no mempool here, and there are no events for subscribers.
 
 mod executor;
 mod gaia;

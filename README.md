@@ -24,7 +24,8 @@ join the P2P network by itself, or validate. Do not use it to secure funds.
   the first block that needs something not implemented.
 - **`sync`** executes new blocks after a restored state as a node does, without
   CometBFT: it checks each one against its own state of the chain, stores it, and
-  continues after a crash. The blocks still come from an RPC server.
+  continues after a crash. The blocks come from an RPC server, or from CometBFT
+  v0.38 nodes over their P2P network. It also gives its blocks to other nodes.
 - **`serve`** executes the blocks of a CometBFT v0.38 node, which gets them from
   the P2P network, after a restored state. It checks the transactions that
   the node takes, and answers queries of the state. An
@@ -68,7 +69,14 @@ target/release/gaia-rs replay --rpc <url> --trust-height <height> \
 
 `sync` takes the same arguments. It also stores the blocks, in `node` in the
 directory of the state, and executes a block before the next header confirms its
-app hash.
+app hash. To get the blocks from other nodes, name them, as there is no discovery
+yet. With `--listen`, other nodes can connect and get the blocks that it stored:
+
+```sh
+target/release/gaia-rs sync --rpc <url> --trust-height <height> \
+  --trust-hash <header hash> --state state \
+  --peer <node id>@<host>:26656 --listen tcp://0.0.0.0:26656
+```
 
 Or let a CometBFT node execute new blocks with it. In the home directory of a
 Go node that has no blocks, set `rpc_servers`, `trust_height` and `trust_hash`
