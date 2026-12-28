@@ -12,7 +12,7 @@ use celestia_core_proto::abci::{Event, ExecTxResult, Validator, VoteInfo};
 use clap::{Args, Parser, Subcommand};
 use gaia_app::App;
 use gaia_verify::chain::{Config, Follower, Verified, now};
-use gaia_verify::source::{self, Rpc};
+use gaia_verify::source::{self, Paced, Rpc};
 use gaia_verify::state;
 use protobuf_wkt::Timestamp;
 
@@ -33,6 +33,9 @@ struct Trust {
     /// CometBFT RPC server. It is not trusted.
     #[arg(long)]
     rpc: String,
+    /// Minimum milliseconds between RPC requests. Zero keeps reads immediate.
+    #[arg(long, default_value_t = 0)]
+    rpc_interval_ms: u32,
     /// Height of the trusted header.
     #[arg(long)]
     trust_height: i64,
@@ -104,8 +107,11 @@ enum Command {
 }
 
 impl Trust {
-    fn start(&self) -> Result<(Rpc, Follower)> {
-        let rpc = Rpc::new(&self.rpc, Duration::from_secs(20));
+    fn start(&self) -> Result<(Paced<Rpc>, Follower)> {
+        let rpc = Paced::new(
+            Rpc::new(&self.rpc, Duration::from_secs(20)),
+            Duration::from_millis(u64::from(self.rpc_interval_ms)),
+        );
         let hash = hex::decode(&self.trust_hash).context("--trust-hash")?;
         let config = Config {
             max_clock_drift_ns: i64::from(self.max_clock_drift_secs) * 1_000_000_000,
@@ -341,5 +347,37 @@ fn main() -> Result<()> {
             listen,
             chain_id,
         } => serve::serve(&state, &chain_id, listen),
+    }
+}
+
+#[cfg(test)]
+mod archive_tests {
+    use super::*;
+
+    #[test]
+    fn trust_settings_accept_a_request_interval() -> Result<()> {
+        let args = [
+            "gaia-rs",
+            "stores",
+            "--rpc",
+            "https://example.com",
+            "--trust-height",
+            "10",
+            "--trust-hash",
+            "01",
+        ];
+        let parse =
+            |extra: &[&str]| Cli::try_parse_from(args.into_iter().chain(extra.iter().copied()));
+        let Command::Stores { trust } = parse(&[])?.command else {
+            anyhow::bail!("expected stores")
+        };
+        assert_eq!(trust.rpc_interval_ms, 0);
+        let Command::Stores { trust } = parse(&["--rpc-interval-ms", "1500"])?.command else {
+            anyhow::bail!("expected stores")
+        };
+        assert_eq!(trust.rpc_interval_ms, 1500);
+        assert!(parse(&["--rpc-interval-ms", "-1"]).is_err());
+        assert!(parse(&["--rpc-interval-ms", "4294967296"]).is_err());
+        Ok(())
     }
 }

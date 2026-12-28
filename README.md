@@ -94,6 +94,10 @@ less than 14 days old. Building needs `libclang` (for RocksDB).
 HTTPS requests use the system `curl`. The local clock must be right to within
 10 seconds (`--max-clock-drift-secs`).
 
+For rate-limited archives, `--rpc-interval-ms 1500` spaces header and
+proof requests by at least 1.5 seconds. This option applies to `follow`,
+`stores`, `restore` and `replay`. The default is zero.
+
 ## Test
 
 ```sh
