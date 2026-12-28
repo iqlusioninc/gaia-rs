@@ -7,7 +7,8 @@ use std::sync::Arc;
 use ctypes::evidence::evidence_list_to_abci;
 use ctypes::proto::abci::{
     CommitInfo, ExecTxResult, ExtendedCommitInfo, ExtendedVoteInfo, RequestFinalizeBlock,
-    RequestPrepareProposal, RequestProcessProposal, ResponseFinalizeBlock, Validator, VoteInfo,
+    RequestPrepareProposal, RequestProcessProposal, ResponseCheckTx, ResponseFinalizeBlock,
+    Validator, VoteInfo,
 };
 use ctypes::{BLOCK_PART_SIZE_BYTES, BlockId, Commit, PartSet, Time, Tx, ValidatorSet, Vote};
 use evidence::Pool;
@@ -38,6 +39,25 @@ pub trait Application {
     /// Saves the state after the block that was executed (`Commit`). Returns the
     /// first height whose block is still needed, or 0 to keep all.
     fn commit(&mut self) -> Result<i64, String>;
+
+    /// What checks transactions on the state after the last commit. Blocks do not wait
+    /// for it. Without this, all are refused.
+    fn checks(&mut self) -> Result<Arc<dyn CheckTx>, String> {
+        Ok(Arc::new(()))
+    }
+}
+
+/// Decides which transactions may wait for a block.
+pub trait CheckTx: Send + Sync {
+    /// `CheckTx`, after the transactions that this accepted before. `again` is for one
+    /// that waited while a block was committed.
+    fn check_tx(&self, tx: &[u8], again: bool) -> Result<ResponseCheckTx, String>;
+}
+
+impl CheckTx for () {
+    fn check_tx(&self, _: &[u8], _: bool) -> Result<ResponseCheckTx, String> {
+        Err("the application does not check transactions".into())
+    }
 }
 
 /// Transactions that wait for a block: what this needs of a mempool. `()` has none.
@@ -46,8 +66,19 @@ pub trait Transactions {
     /// -1 is no limit.
     fn next(&mut self, max_bytes: i64, max_gas: i64) -> Vec<Vec<u8>>;
 
-    /// A block with these was committed. The state is that after it.
-    fn committed(&mut self, state: &State, txs: &[Tx], results: &[ExecTxResult]);
+    /// The node starts, with this state.
+    fn start(&mut self, _app: &mut dyn Application, _state: &State) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// A block with these was committed. The states are those after it.
+    fn committed(
+        &mut self,
+        app: &mut dyn Application,
+        state: &State,
+        txs: &[Tx],
+        results: &[ExecTxResult],
+    ) -> Result<(), String>;
 }
 
 impl Transactions for () {
@@ -55,7 +86,15 @@ impl Transactions for () {
         vec![]
     }
 
-    fn committed(&mut self, _: &State, _: &[Tx], _: &[ExecTxResult]) {}
+    fn committed(
+        &mut self,
+        _: &mut dyn Application,
+        _: &State,
+        _: &[Tx],
+        _: &[ExecTxResult],
+    ) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// How blocks are compared to the local clock.
@@ -231,7 +270,17 @@ impl<A: Application, T: Transactions> Executor<A, T> {
             config,
         };
         executor.catch_up()?;
+        let Self {
+            app, txs, state, ..
+        } = &mut executor;
+        txs.start(app, state)?;
         Ok(executor)
+    }
+
+    /// The transactions that wait for a block.
+    #[must_use]
+    pub fn txs(&self) -> &T {
+        &self.txs
     }
 
     fn catch_up(&mut self) -> Result<(), OpenError> {
@@ -331,8 +380,8 @@ impl<A: Application, T: Transactions> Executor<A, T> {
             .map_err(error)?;
         let state = rules::next_state(&self.state, id, &block_.header, &response)?;
         let retain = self.app.commit()?;
-        self.txs
-            .committed(&state, &block_.data.txs, &response.tx_results);
+        let (txs, results) = (&block_.data.txs, &response.tx_results);
+        self.txs.committed(&mut self.app, &state, txs, results)?;
         self.finish(state, block)?;
         if retain > self.stores.heights().0
             && let Err(e) = self.prune(retain)

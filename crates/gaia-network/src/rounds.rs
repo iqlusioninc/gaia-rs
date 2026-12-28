@@ -24,6 +24,7 @@ use gaia_execution::Stores;
 use p2p::{ChannelDescriptor, Envelope, NodeId, Peer, Switch, WeakSwitch};
 use tokio::runtime::Handle;
 
+use crate::Mempool;
 use crate::blocksync::lock;
 
 pub(crate) const STATE_CHANNEL: u8 = 0x20;
@@ -79,6 +80,8 @@ pub struct Consensus {
     inbox: SyncSender<(NodeId, Received)>,
     received: Mutex<Receiver<(NodeId, Received)>>,
     peers: Mutex<HashMap<NodeId, Arc<PeerState>>>,
+    /// If the validators only make blocks when there are transactions.
+    txs: OnceLock<Mempool>,
     switch: Mutex<WeakSwitch>,
     runtime: OnceLock<Handle>,
     me: Weak<Self>,
@@ -133,10 +136,21 @@ impl Consensus {
             inbox,
             received: Mutex::new(received),
             peers: Mutex::default(),
+            txs: OnceLock::new(),
             switch: Mutex::default(),
             runtime: OnceLock::new(),
             me: me.clone(),
         })
+    }
+
+    /// Tells the state machine when there are transactions in this.
+    pub(crate) fn wait_for(&self, txs: Mempool) {
+        let _ = self.txs.set(txs);
+    }
+
+    /// The height that the peer said it is at.
+    pub(crate) fn peer_height(&self, peer: &NodeId) -> Option<i64> {
+        lock(&self.peers).get(peer).map(|peer| peer.height())
     }
 
     /// Tells the peers what happens. This belongs into the
@@ -200,6 +214,10 @@ impl Consensus {
         self.publish(runner.machine().round_state());
         let mut changed = false;
         loop {
+            if self.txs.get().is_some_and(Mempool::take_news) {
+                runner.txs_available()?;
+                changed = true;
+            }
             let ready = runner.advance()?;
             let message = received.try_recv().ok();
             let idle = !ready && message.is_none();

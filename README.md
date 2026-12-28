@@ -71,8 +71,9 @@ target/release/gaia-rs replay --rpc <url> --trust-height <height> \
 `sync` takes the same arguments. It also stores the blocks, in `node` in the
 directory of the state, and executes a block before the next header confirms its
 app hash. To get the blocks from other nodes, name them, as there is no discovery
-yet. Once it has them all, it follows the validators as they agree on new ones. With
-`--listen`, other nodes can connect and get blocks from it:
+yet. Once it has them all, it follows the validators as they agree on new ones, and
+passes on transactions. With `--listen`, other nodes can connect and get blocks from
+it:
 
 ```sh
 target/release/gaia-rs sync --rpc <url> --trust-height <height> \

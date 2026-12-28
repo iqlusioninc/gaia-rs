@@ -87,6 +87,9 @@ impl Network {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(4)
             .thread_name("network")
+            // They check transactions, for which the application may need as much as
+            // for a block.
+            .thread_stack_size(8 << 20)
             .enable_all()
             .build()?;
         let network = Self {

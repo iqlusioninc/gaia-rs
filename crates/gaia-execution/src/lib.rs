@@ -11,17 +11,17 @@
 //! are not: Celestia's CometBFT fork takes another median of the votes' times,
 //! leaves less room for commits, and allows larger blocks.
 //!
-//! There is no mempool here, and there are no events for subscribers.
+//! The mempool is one's own [`Transactions`], and there are no events for subscribers.
 
 mod executor;
 mod gaia;
 mod rules;
 mod stores;
 
-pub use executor::{Application, Config, Executor, OpenError, Transactions};
+pub use executor::{Application, CheckTx, Config, Executor, OpenError, Transactions};
 pub use gaia::Gaia;
 pub use nodestore::State;
-pub use rules::{Invalid, after_snapshot, at_genesis, validate};
+pub use rules::{Invalid, after_snapshot, at_genesis, tx_limits, validate};
 pub use stores::Stores;
 
 #[cfg(test)]

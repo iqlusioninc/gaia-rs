@@ -182,14 +182,18 @@ celestia-rs ports Celestia's CometBFT fork. Known differences to handle:
    the blocks that CometBFT v0.38.27 does, and makes the same ones, with the same
    requests to the application, states and databases. A crash at any write leaves
    nothing that it cannot continue from. `gaia-rs sync` executed the Hub's blocks
-   34394001 to 34394321 this way, and was killed 12 times meanwhile. No node has
-   proposed a block with `gaia-app` yet.
+   34394001 to 34394321 this way, and was killed 12 times meanwhile. From the
+   transactions of the Hub's blocks 34394001 to 34394300, it makes blocks with the
+   same hashes.
 4. The reactors for consensus, the mempool, evidence, block sync and state sync,
-   on the network stack of celestia-rs. **Started** (`gaia-network`): block sync
-   and consensus. On one machine, a CometBFT v0.38.27 node gave `gaia-rs sync` 200
-   of the Hub's blocks, and another one got them from it. Two CometBFT nodes and two
-   of `gaia-network`, with a small application, agree on blocks while any one of
-   them is killed and restarted.
+   on the network stack of celestia-rs. **Started** (`gaia-network`): block
+   sync, consensus and the mempool. On one machine, a CometBFT v0.38.27 node
+   gave `gaia-rs sync` 200 of the Hub's blocks, and another one got them from
+   it. Two CometBFT nodes and two of `gaia-network`, with a small application,
+   agree on blocks while any one of them is killed and restarted, and
+   transactions that users send to one of them get into one block each, except the
+   last ones that a killed node had. With 400 recorded series of random
+   transactions and blocks, the mempool does what CometBFT's does.
 5. A node that follows mainnet, then test networks together with Go nodes.
 
 A validator comes last, with small stake, after long mixed Go and Rust test

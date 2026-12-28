@@ -99,7 +99,15 @@ impl Transactions for OneEach {
         vec![b"tx".to_vec()]
     }
 
-    fn committed(&mut self, _: &State, _: &[Tx], _: &[ExecTxResult]) {}
+    fn committed(
+        &mut self,
+        _: &mut dyn Application,
+        _: &State,
+        _: &[Tx],
+        _: &[ExecTxResult],
+    ) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// Peers may get a message once it is synced to the log.

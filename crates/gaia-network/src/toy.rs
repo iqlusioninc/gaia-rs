@@ -3,27 +3,56 @@
 //! block.
 #![allow(clippy::unwrap_used, reason = "tests fail by panicking")]
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use crypto::ed25519;
 use ctypes::proto::abci::{
     ExecTxResult, RequestFinalizeBlock, RequestPrepareProposal, RequestProcessProposal,
-    ResponseFinalizeBlock, ValidatorUpdate,
+    ResponseCheckTx, ResponseFinalizeBlock, ValidatorUpdate,
 };
-use gaia_execution::{Application, Config, Executor, Stores, at_genesis};
+use gaia_execution::{Application, CheckTx, Config, Executor, Stores, at_genesis};
 use nodestore::GenesisDoc;
 use privval::{FilePv, FilePvKey};
 
-use gaia_network::{Config as Connections, Node, NodeKey, Role};
+use gaia_network::{Config as Connections, Mempool, Node, NodeKey, Role};
 
 pub(crate) struct App {
     validators: Vec<ctypes::PubKey>,
     /// Proposes some blocks that all others refuse.
     pub(crate) faulty: bool,
+    /// Blocks only have transactions of users, and others change nothing.
+    quiet: bool,
     saved: (i64, Vec<u8>),
     next: (i64, Vec<u8>),
+    /// The transactions of users that were in blocks.
+    done: Arc<BTreeSet<Vec<u8>>>,
+}
+
+/// The state after a block.
+struct Checks {
+    height: i64,
+    done: Arc<BTreeSet<Vec<u8>>>,
+}
+
+impl CheckTx for Checks {
+    /// Users send `user <last height> <anything>`, each only once.
+    fn check_tx(&self, tx: &[u8], _: bool) -> Result<ResponseCheckTx, String> {
+        let text = String::from_utf8_lossy(tx);
+        let mut words = text.split(' ');
+        let good = words.next() == Some("user")
+            && (words.next().and_then(|word| word.parse::<i64>().ok()))
+                .is_some_and(|last| last > self.height)
+            && !self.done.contains(tx);
+        Ok(ResponseCheckTx {
+            code: u32::from(!good),
+            gas_wanted: 1,
+            ..ResponseCheckTx::default()
+        })
+    }
 }
 
 const REFUSED: &[u8] = b"refuse this";
@@ -38,10 +67,14 @@ impl Application for App {
         if self.faulty && r.height % 3 == 0 {
             return Ok(vec![REFUSED.to_vec()]);
         }
+        if self.quiet {
+            return Ok(r.txs);
+        }
         let mut txs = vec![format!("tx {}", r.height).into_bytes()];
         if r.height % 5 == 0 {
             txs.push(vec![u8::try_from(r.height % 251).unwrap(); 100_000]);
         }
+        txs.extend(r.txs);
         Ok(txs)
     }
 
@@ -62,6 +95,9 @@ impl Application for App {
         for tx in &r.txs {
             number(&mut bytes, i64::try_from(tx.len()).unwrap());
             bytes.extend(tx);
+            if tx.starts_with(b"user") {
+                Arc::make_mut(&mut self.done).insert(tx.clone());
+            }
         }
         let commit = r.decided_last_commit.unwrap_or_default();
         number(&mut bytes, commit.round.into());
@@ -72,7 +108,11 @@ impl Application for App {
             number(&mut bytes, vote.block_id_flag.into());
         }
         number(&mut bytes, i64::try_from(r.misbehavior.len()).unwrap());
-        let hash = hash::sha256(&bytes).to_vec();
+        let hash = if self.quiet && r.txs.is_empty() {
+            self.saved.1.clone()
+        } else {
+            hash::sha256(&bytes).to_vec()
+        };
         self.next = (r.height, hash.clone());
 
         // The powers of the validators change.
@@ -94,6 +134,13 @@ impl Application for App {
     fn commit(&mut self) -> Result<i64, String> {
         self.saved = self.next.clone();
         Ok(0)
+    }
+
+    fn checks(&mut self) -> Result<Arc<dyn CheckTx>, String> {
+        Ok(Arc::new(Checks {
+            height: self.saved.0,
+            done: Arc::clone(&self.done),
+        }))
     }
 }
 
@@ -151,14 +198,16 @@ pub(crate) fn start(
             .map(|v| v.pub_key.clone())
             .collect(),
         faulty,
+        quiet: timeouts.waits_for_txs(),
         saved: Default::default(),
         next: Default::default(),
+        done: Arc::default(),
     };
     let stores = Stores::open(&home.join("data")).unwrap();
     if stores.state().unwrap().is_none() {
         stores.start(&genesis, None).unwrap();
     }
-    let executor = Executor::open(app, (), stores, Config::new(now)).unwrap();
+    let executor = Executor::open(app, Mempool::default(), stores, Config::new(now)).unwrap();
     let key = home.join("priv_validator_key.json");
     let signer = key
         .exists()

@@ -20,7 +20,7 @@ use privval::{FilePv, FilePvKey};
 use crate::rounds::{
     Consensus, DATA_CHANNEL, Next, STATE_CHANNEL, VOTE_CHANNEL, VOTE_SET_BITS_CHANNEL, sent,
 };
-use crate::toy;
+use crate::{Mempool, NotTaken, toy};
 
 const MS: i64 = 1_000_000;
 
@@ -41,6 +41,8 @@ const TIMEOUTS: Timeouts = Timeouts {
 /// A node in its own thread.
 struct Running {
     address: String,
+    mempool: Mempool,
+    stores: Stores,
     /// The app hash after each block.
     blocks: Receiver<(i64, Vec<u8>)>,
     stop: Option<Sender<()>>,
@@ -49,9 +51,15 @@ struct Running {
 
 impl Running {
     fn start(home: &Path, faulty: bool, peers: Vec<String>) -> Self {
+        Self::with(home, faulty, TIMEOUTS, peers)
+    }
+
+    fn with(home: &Path, faulty: bool, timeouts: Timeouts, peers: Vec<String>) -> Self {
         let listen = Some("tcp://127.0.0.1:0".into());
-        let mut node = toy::start(home, faulty, TIMEOUTS, listen, peers);
+        let mut node = toy::start(home, faulty, timeouts, listen, peers);
         let address = node.network().address().unwrap();
+        let mempool = node.mempool().clone();
+        let stores = node.executor().unwrap().stores().clone();
         let (send, blocks) = channel();
         let (stop, stopped) = channel::<()>();
         let thread = std::thread::spawn(move || {
@@ -68,9 +76,31 @@ impl Running {
         });
         Self {
             address,
+            mempool,
+            stores,
             blocks,
             stop: Some(stop),
             thread: Some(thread),
+        }
+    }
+
+    fn send(&self, tx: &str) {
+        assert_eq!(self.mempool.check(tx.as_bytes()).unwrap().code, 0);
+    }
+
+    /// Waits until a block has this transaction, and returns its height.
+    fn height_with(&self, tx: &str) -> i64 {
+        let until = Instant::now() + Duration::from_secs(60);
+        loop {
+            let (first, last) = self.stores.heights();
+            for height in first.max(1)..=last {
+                let block = self.stores.block(height).unwrap().unwrap().0;
+                if block.block().data.txs.iter().any(|t| t.0 == tx.as_bytes()) {
+                    return height;
+                }
+            }
+            assert!(Instant::now() < until, "{tx} is in no block");
+            std::thread::sleep(Duration::from_millis(20));
         }
     }
 
@@ -128,6 +158,62 @@ fn validators_agree_over_the_network() {
     for node in [&nodes[1], &back, &late] {
         assert_eq!(node.hash_after(18), hash);
     }
+}
+
+/// A transaction gets to the validators through others.
+#[test]
+fn transactions_get_into_blocks() {
+    let dir = tempfile::tempdir().unwrap();
+    let homes = toy::homes(dir.path(), 2, 2);
+    let a = Running::start(&homes[0], false, vec![]);
+    // There is no block yet, as this one alone is not enough.
+    a.send("user 1000 early");
+    let b = Running::start(&homes[1], false, vec![a.address.clone()]);
+    let c = Running::start(&homes[2], false, vec![b.address.clone()]);
+    let d = Running::start(&homes[3], false, vec![c.address.clone()]);
+    d.hash_after(4);
+    let txs = ["one", "two", "three", "early"].map(|name| format!("user 1000 {name}"));
+    for (node, tx) in [&d, &c, &a].into_iter().zip(&txs) {
+        node.send(tx);
+    }
+    let heights = txs.each_ref().map(|tx| a.height_with(tx));
+    let last = *heights.iter().max().unwrap();
+    let hash = a.hash_after(last + 2);
+    assert_eq!(d.hash_after(last + 2), hash);
+    for node in [&a, &b, &c, &d] {
+        assert_eq!(txs.each_ref().map(|tx| node.height_with(tx)), heights);
+        // They are gone, and do not come back.
+        assert!(node.mempool.is_empty());
+        for tx in &txs {
+            assert_eq!(node.mempool.check(tx.as_bytes()), Err(NotTaken::Known));
+        }
+    }
+}
+
+#[test]
+fn blocks_wait_for_transactions() {
+    let dir = tempfile::tempdir().unwrap();
+    let homes = toy::homes(dir.path(), 2, 0);
+    let timeouts = Timeouts {
+        create_empty_blocks: false,
+        ..TIMEOUTS
+    };
+    let a = Running::with(&homes[0], false, timeouts, vec![]);
+    let b = Running::with(&homes[1], false, timeouts, vec![a.address.clone()]);
+    // The first ones say who the validators are and what the app hash is.
+    a.hash_after(3);
+    std::thread::sleep(Duration::from_secs(2));
+    let before = a.stores.heights().1;
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(a.stores.heights().1, before);
+
+    b.send("user 1000 one");
+    assert_eq!(a.height_with("user 1000 one"), before + 1);
+    // The next one proves the app hash.
+    let hash = a.hash_after(before + 2);
+    assert_eq!(b.hash_after(before + 2), hash);
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(a.stores.heights().1, before + 2);
 }
 
 fn step(height: i64, round: i32, step: RoundStep) -> M {
