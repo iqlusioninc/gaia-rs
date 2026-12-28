@@ -12,6 +12,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+cosmos-sdk-gas.workspace = true
 cosmos-sdk-slashing.workspace = true
 cosmos-sdk-store.workspace = true
 cosmos-sdk-types.workspace = true

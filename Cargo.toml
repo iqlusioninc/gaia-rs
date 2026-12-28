@@ -36,6 +36,7 @@ panic = "warn"
 # the same cosmos-sdk-rs revision as the app's slashing adapter.
 # Fork PRs #5 and #6 share snapshot IO, addresses and grant keys.
 [workspace.dependencies]
+cosmos-sdk-gas = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "a6d24843d9e4a459f2a59496dd145acf152fe329" }
 cosmos-sdk-slashing = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "1b67f060b30f3bc439a04b4f634434940bd32c33" }
 cosmos-sdk-snapshots = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "1b67f060b30f3bc439a04b4f634434940bd32c33" }
 cosmos-sdk-store = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "1b67f060b30f3bc439a04b4f634434940bd32c33" }

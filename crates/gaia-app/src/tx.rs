@@ -4,6 +4,7 @@ use celestia_core_proto::abci::{Event, EventAttribute, ExecTxResult, ResponseChe
 use celestia_proto::Any;
 use celestia_proto::cosmos::base::abci::v1beta1::TxMsgData;
 use celestia_proto::cosmos::tx::v1beta1::{ModeInfo, mode_info};
+pub(crate) use cosmos_sdk_gas::BlockGas;
 use kvstore::GasMeter;
 use kvstore::unwind::{self, Unwind};
 use prost::Message;
@@ -17,33 +18,6 @@ use x_ante::{Fail, StoreDeps, basic, setup, sigverify, txview};
 use crate::router::Router;
 use crate::wasm::{self, Contracts};
 use crate::{feemarket, gov, ibc, unsupported};
-
-/// The gas that a block's transactions may use.
-#[derive(Debug)]
-pub(crate) struct BlockGas {
-    limit: Option<u64>,
-    pub(crate) consumed: u64,
-}
-
-impl BlockGas {
-    /// `max_gas` is a consensus parameter; no positive number is no limit.
-    pub(crate) fn new(max_gas: i64) -> Self {
-        Self {
-            limit: u64::try_from(max_gas).ok().filter(|limit| *limit > 0),
-            consumed: 0,
-        }
-    }
-
-    fn is_out_of_gas(&self) -> bool {
-        self.limit.is_some_and(|limit| self.consumed >= limit)
-    }
-
-    /// Whether the gas was within the limit.
-    fn consume(&mut self, gas: u64) -> bool {
-        self.consumed = self.consumed.saturating_add(gas);
-        self.limit.is_none_or(|limit| self.consumed <= limit)
-    }
-}
 
 /// Runs `f` until it returns, runs out of gas or panics (in Go). The `bool`
 /// is whether it returned.
@@ -215,7 +189,7 @@ fn run_phases(
     let branch = ctx.branch();
     let in_block = ctx.mode == ExecMode::Finalize;
     let (messages, returned) = if in_block {
-        let router = Router::new(contracts, Some(index), block_gas.consumed);
+        let router = Router::new(contracts, Some(index), block_gas.consumed());
         catch(ctx, |ctx| run_messages(ctx, router, tx.gogo_msgs()))
     } else {
         // Whether the messages succeed is not checked.

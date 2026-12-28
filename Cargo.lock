@@ -748,6 +748,11 @@ dependencies = [
 ]
 
 [[package]]
+name = "cosmos-sdk-gas"
+version = "0.1.0"
+source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=a6d24843d9e4a459f2a59496dd145acf152fe329#a6d24843d9e4a459f2a59496dd145acf152fe329"
+
+[[package]]
 name = "cosmos-sdk-math"
 version = "0.1.0"
 source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=1b67f060b30f3bc439a04b4f634434940bd32c33#1b67f060b30f3bc439a04b4f634434940bd32c33"
@@ -1645,6 +1650,7 @@ dependencies = [
  "blst",
  "celestia-core-proto",
  "celestia-proto",
+ "cosmos-sdk-gas",
  "cosmos-sdk-slashing",
  "cosmos-sdk-store",
  "cosmos-sdk-types",
