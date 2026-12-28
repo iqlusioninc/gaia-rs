@@ -13,6 +13,7 @@ workspace = true
 
 [dependencies]
 anyhow.workspace = true
+flate2.workspace = true
 hex.workspace = true
 iavl.workspace = true
 kvdb.workspace = true
@@ -24,6 +25,3 @@ tempfile.workspace = true
 
 [target.'cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))'.dependencies]
 rustix = { version = "1", features = ["fs"] }
-
-[dev-dependencies]
-flate2.workspace = true

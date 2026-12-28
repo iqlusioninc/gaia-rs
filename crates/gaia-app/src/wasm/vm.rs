@@ -25,7 +25,7 @@ use cosmwasm_vm::{
 };
 use kvstore::unwind::{self, Unwind};
 use sdk::context::Iter;
-use sdk::{Context, Result};
+use sdk::{Context, ExecMode, Result};
 use wasmer::{Engine, Module, Store};
 
 use super::{GAS_MULTIPLIER, STORE, consume_vm_gas, light_client, query, settle_out_of_gas};
@@ -110,6 +110,10 @@ impl Contracts {
         Ok(module)
     }
 
+    fn has(&self, kind: &str, code_hash: &[u8]) -> bool {
+        self.dir.join(kind).join(hex::encode(code_hash)).exists()
+    }
+
     fn code(&self, kind: &str, checksum: Checksum) -> core::result::Result<Vec<u8>, String> {
         gaia_state::read_code(&self.dir, kind, checksum.as_ref()).map_err(|e| e.to_string())
     }
@@ -133,11 +137,12 @@ impl Contracts {
     /// about the code.
     ///
     /// A block that is not committed may leave a file. It does no harm, as its
-    /// name says what is in it.
+    /// name says what is in it. A simulation does not keep the code.
     pub(super) fn store(
         &self,
         kind: &str,
         code: &[u8],
+        mode: ExecMode,
     ) -> Result<core::result::Result<Checksum, String>> {
         let capabilities = CAPABILITIES.map(String::from).into();
         let module = check_wasm(code, &capabilities, &WasmLimits::default(), Logger::Off)
@@ -147,6 +152,9 @@ impl Contracts {
             Err(error) => return Ok(Err(describe(error))),
         };
         let checksum = Checksum::generate(code);
+        if mode == ExecMode::Simulate {
+            return Ok(Ok(checksum));
+        }
         self.save(kind, checksum, code)
             .map_err(|e| unsupported(&format!("saving code failed ({e})")))?;
         self.keep(checksum, module);
@@ -369,14 +377,20 @@ impl<'a, 'c> Host<'a, 'c> {
         gas_limit: u64,
         entry: impl FnOnce(&mut ContractInstance) -> VmResult<Vec<u8>> + Send,
     ) -> (&'a mut Context<'c>, Result<Outcome>) {
-        let (module, api) = match self.owner {
-            Owner::Wasmd(router, _) => (router.contracts.module("wasm", code_hash), Api::Wasmd),
-            Owner::LightClient(contracts) => (
-                contracts.module(light_client::STORE, code_hash),
-                Api::LightClient,
-            ),
+        let (contracts, kind, api) = match self.owner {
+            Owner::Wasmd(router, _) => (router.contracts, "wasm", Api::Wasmd),
+            Owner::LightClient(contracts) => (contracts, light_client::STORE, Api::LightClient),
         };
-        let (module, engine) = match module {
+        // As in Gaia, code that a simulation stores cannot run in it.
+        if self.ctx.mode == ExecMode::Simulate && !contracts.has(kind, code_hash) {
+            let error = "Error calling the VM: Cache error: Error opening Wasm file for reading";
+            let outcome = Outcome {
+                result: Err(error.to_owned()),
+                gas_used: 0,
+            };
+            return (self.ctx, Ok(outcome));
+        }
+        let (module, engine) = match contracts.module(kind, code_hash) {
             Ok(module) => module,
             Err(error) => return (self.ctx, Err(error)),
         };
