@@ -1,0 +1,28 @@
+[package]
+name = "gaia-consensus"
+description = "The round state machine of CometBFT v0.38, which the Cosmos Hub agrees on blocks with."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+celestia-core-proto.workspace = true
+consensus.workspace = true
+ctypes.workspace = true
+hex.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+base64.workspace = true
+crypto.workspace = true
+flate2.workspace = true
+hash.workspace = true
+prost.workspace = true
+serde.workspace = true
+serde_json.workspace = true

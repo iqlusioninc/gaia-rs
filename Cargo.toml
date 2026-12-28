@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/gaia-app", "crates/gaia-rs", "crates/gaia-state", "crates/gaia-verify"]
+members = ["crates/gaia-app", "crates/gaia-consensus", "crates/gaia-rs", "crates/gaia-state", "crates/gaia-verify"]
 
 [workspace.package]
 version = "0.1.0"
@@ -34,7 +34,10 @@ panic = "warn"
 abci-server = { git = "https://github.com/zmanian/celestia-rs", rev = "40d5dc0bdcaaa6c6dc1b8978b48371158d4f0df4" }
 celestia-core-proto = { git = "https://github.com/zmanian/celestia-rs", rev = "40d5dc0bdcaaa6c6dc1b8978b48371158d4f0df4" }
 celestia-proto = { git = "https://github.com/zmanian/celestia-rs", rev = "40d5dc0bdcaaa6c6dc1b8978b48371158d4f0df4" }
+consensus = { git = "https://github.com/zmanian/celestia-rs", rev = "40d5dc0bdcaaa6c6dc1b8978b48371158d4f0df4" }
+crypto = { git = "https://github.com/zmanian/celestia-rs", rev = "40d5dc0bdcaaa6c6dc1b8978b48371158d4f0df4" }
 gojson = { git = "https://github.com/zmanian/celestia-rs", rev = "40d5dc0bdcaaa6c6dc1b8978b48371158d4f0df4" }
+hash = { git = "https://github.com/zmanian/celestia-rs", rev = "40d5dc0bdcaaa6c6dc1b8978b48371158d4f0df4" }
 gostr = { git = "https://github.com/zmanian/celestia-rs", rev = "40d5dc0bdcaaa6c6dc1b8978b48371158d4f0df4" }
 math = { git = "https://github.com/zmanian/celestia-rs", rev = "40d5dc0bdcaaa6c6dc1b8978b48371158d4f0df4" }
 # Texts may have any bytes, as in Go.
@@ -87,6 +90,7 @@ serde_json = "1"
 sha2 = "0.10"
 stacker = "0.1.21"
 tempfile = "3"
+thiserror = "2"
 tokio = { version = "1", features = ["net", "rt-multi-thread"] }
 wasmer = { version = "=7.6.0", default-features = false, features = ["singlepass"] }
 wat = "1"
