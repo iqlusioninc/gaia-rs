@@ -263,22 +263,12 @@ pub(super) fn take_tokens(
     let coins = Coins(vec![coin.clone()]);
     x_bank::msgs::is_send_enabled_coins(ctx, &coins)
         .map_err(|e| transfer_errors::send_disabled(&e.log))?;
-    if !denom.came_through(PORT, channel) {
-        x_bank::send_coins(
-            ctx,
-            sender,
-            &x_transfer::escrow_address(PORT, channel),
-            &coins,
-        )?;
-        return relay::add_escrow(ctx, &coin);
-    }
-    x_bank::send_from_account_to_module(ctx, sender, "transfer", &coins)?;
-    x_bank::burn_coins(ctx, "transfer", &coins).map_err(|e| {
-        sdk::error::go_panic(format!(
-            "cannot burn coins after a successful send to a module account: {}",
-            e.log
-        ))
-    })
+    let first = denom
+        .trace
+        .first()
+        .map(|hop| (hop.port_id.as_str(), hop.channel_id.as_str()));
+    let action = relay::SendAction::from_v10_hop(PORT, channel, first);
+    relay::take_tokens(ctx, sender, &coin, action)
 }
 
 /// Sends a packet through the callbacks and rate limit middlewares. The
@@ -533,6 +523,26 @@ mod tests {
         assert_eq!(balance(ctx, &SENDER, &coin), "100");
         let total = x_transfer::get_total_escrow_for_denom(ctx, "uatom").unwrap();
         assert_eq!(total.amount, "0");
+    }
+
+    #[test]
+    fn outgoing_opaque_base_uses_the_stored_trace() {
+        // The v10 keeper sees an empty trace on an unprefixed bank name,
+        // even when the base looks like a path through this very channel.
+        let name = "transfer/channel-141/uatom";
+        let stores = &mut stores();
+        let coin = Coin::new(name, 100);
+        let ctx = &mut context(stores, &coin);
+        let denom = Denom::of_local(ctx, name).unwrap();
+        assert!(denom.trace.is_empty());
+        take_tokens(ctx, "channel-141", &denom, Int::from_u64(40), &SENDER).unwrap();
+        let escrow = x_transfer::escrow_address(PORT, "channel-141");
+        assert_eq!(balance(ctx, &escrow, &coin), "40");
+        assert_eq!(balance(ctx, &SENDER, &coin), "60");
+        let total = x_transfer::get_total_escrow_for_denom(ctx, name).unwrap();
+        assert_eq!(total.amount, "40");
+        let supply = x_bank::get_supply(ctx, name).unwrap();
+        assert_eq!(supply.amount, Int::from_u64(100));
     }
 
     #[test]
