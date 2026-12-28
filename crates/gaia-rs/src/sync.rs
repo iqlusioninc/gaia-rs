@@ -11,7 +11,7 @@ use ctypes::PubKey;
 use gaia_app::App;
 use gaia_consensus::{Blocks as _, Proposed};
 use gaia_execution::{Application as _, Config, Executor, Gaia, Stores, after_snapshot};
-use gaia_network::{Mempool, Node, NodeKey, Role};
+use gaia_network::{Discovery, Mempool, Node, NodeKey, Role};
 use gaia_rpc::{Index, Server};
 use gaia_verify::CHAIN_ID;
 use gaia_verify::chain::{now, signed_block};
@@ -89,10 +89,24 @@ pub(crate) struct Peers {
     /// CometBFT. May be repeated. The RPC server is then only used the first time.
     #[arg(long = "peer")]
     peers: Vec<String>,
+    /// Ask this node, `id@host:port`, for others to connect to. May be repeated.
+    #[arg(long = "seed")]
+    seeds: Vec<String>,
+    /// Find more nodes by asking those that are connected, and tell them of others.
+    /// `--seed` does this too.
+    #[arg(long)]
+    discover: bool,
+    /// Also find nodes with addresses that are not public.
+    #[arg(long)]
+    allow_private_ip: bool,
     /// Let other nodes connect here and give them blocks, for example
     /// `tcp://0.0.0.0:26656`.
     #[arg(long)]
     listen: Option<String>,
+    /// Tell other nodes to connect here instead, for example if this one is behind a
+    /// router: `203.0.113.7:26656`.
+    #[arg(long, requires = "listen")]
+    external_address: Option<String>,
     /// Answer clients here, as the RPC server of CometBFT does, for example at
     /// `127.0.0.1:26657`. Whoever can connect can ask for much and submit transactions.
     #[arg(long)]
@@ -154,7 +168,13 @@ fn from_peers(
         moniker: peers.moniker,
         key: node_key,
         listen: peers.listen,
+        external: peers.external_address,
         peers: peers.peers,
+        discovery: (peers.discover || !peers.seeds.is_empty()).then(|| Discovery {
+            seeds: peers.seeds,
+            file: Some(dir.join("addrbook.json")),
+            private_addresses: peers.allow_private_ip,
+        }),
         allow_duplicate_ip: peers.allow_duplicate_ip,
         rpc: peers.rpc_listen.map(|address| format!("tcp://{address}")),
     };
@@ -226,10 +246,13 @@ pub(crate) fn sync(
         .with_writer(std::io::stderr)
         .init();
 
-    let alone = peers.peers.is_empty() && peers.listen.is_none();
+    let alone = peers.peers.is_empty()
+        && peers.seeds.is_empty()
+        && !peers.discover
+        && peers.listen.is_none();
     ensure!(
         !alone || peers.rpc_listen.is_none(),
-        "--rpc-listen needs --peer or --listen: only a node of the P2P network answers clients"
+        "--rpc-listen needs --peer, --seed, --discover or --listen: only a node of the P2P network answers clients"
     );
     let app = App::open(dir, &STORES_V29)?;
     let stores = Stores::open(&dir.join("node")).map_err(|e| anyhow!(e))?;

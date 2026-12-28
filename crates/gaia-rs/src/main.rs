@@ -109,7 +109,7 @@ enum Command {
         #[arg(long, default_value_t = sync::INITIAL_HEIGHT)]
         initial_height: i64,
         #[command(flatten)]
-        peers: sync::Peers,
+        peers: Box<sync::Peers>,
     },
     /// Execute the blocks of a CometBFT v0.38 node, which connects over the
     /// ABCI socket (Gaia v29). The node must start at the state's height, or
@@ -373,7 +373,7 @@ fn main() -> Result<()> {
             blocks,
             initial_height,
             peers,
-        } => sync::sync(&trust, &state, blocks, initial_height, peers),
+        } => sync::sync(&trust, &state, blocks, initial_height, *peers),
         Command::Serve {
             state,
             listen,

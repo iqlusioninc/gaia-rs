@@ -186,13 +186,15 @@ celestia-rs ports Celestia's CometBFT fork. Known differences to handle:
    transactions of the Hub's blocks 34394001 to 34394300, it makes blocks with the
    same hashes.
 4. The reactors for consensus, the mempool, evidence, block sync and state sync,
-   on the network stack of celestia-rs. **Started** (`gaia-network`): block
-   sync, consensus and the mempool. On one machine, a CometBFT v0.38.27 node
+   on the network stack of celestia-rs. All but state sync are
+   there (`gaia-network`). On one machine, a CometBFT v0.38.27 node
    gave `gaia-rs sync` 200 of the Hub's blocks, and another one got them from
    it. Two CometBFT nodes and two of `gaia-network`, with a small application,
    agree on blocks while any one of them is killed and restarted, and
    transactions that users send to one of them get into one block each, except the
-   last ones that a killed node had. With 400 recorded series of random
+   last ones that a killed node had. In such a network, nodes that only know one
+   other find the rest, evidence passes from each kind to the other, and blocks get
+   it when a validator's key is used twice. With 400 recorded series of random
    transactions and blocks, the mempool does what CometBFT's does. The RPC server
    (`gaia-rpc`) answers 964 recorded requests and 38 WebSocket messages as CometBFT
    does, byte for byte. With 200 of the Hub's blocks, it also sent the same events to

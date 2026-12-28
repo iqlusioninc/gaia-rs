@@ -69,18 +69,21 @@ target/release/gaia-rs replay --rpc <url> --trust-height <height> \
   --trust-hash <header hash> --state state --blocks 100
 ```
 
-`sync` takes the same arguments. It also stores the blocks, in `node` in the
-directory of the state, and executes a block before the next header confirms its
-app hash. To get the blocks from other nodes, name them, as there is no discovery
-yet. Once it has them all, it follows the validators as they agree on new ones, and
-passes on transactions. With `--listen`, other nodes can connect and get blocks from
-it:
+`sync` takes the same arguments. It also stores the blocks, in `node` in the directory
+of the state, and executes a block before the next header confirms its app hash. To get
+the blocks from other nodes, name some with `--peer`, to stay connected with them, or
+with `--seed`, to ask them for others. Once it has them all, it follows the validators
+as they agree on new ones, and passes on transactions and evidence against validators.
+With `--listen`, other nodes can connect and get blocks from it:
 
 ```sh
 target/release/gaia-rs sync --rpc <url> --trust-height <height> \
   --trust-hash <header hash> --state state \
-  --peer <node id>@<host>:26656 --listen tcp://0.0.0.0:26656
+  --seed <node id>@<host>:26656 --listen tcp://0.0.0.0:26656
 ```
+
+It remembers the nodes that it found in `node/addrbook.json`. With `--peer` alone, it
+does not look for others.
 
 With `--rpc-listen 127.0.0.1:26657`, clients can ask it for blocks, transactions and
 the state, submit transactions, and subscribe to events, as with a CometBFT node:
