@@ -34,7 +34,6 @@ use crate::unsupported;
 use crate::wasm::settle_out_of_gas;
 
 pub(crate) use x_transfer::{PORT_ID as PORT, VERSION};
-const DENOM_KEY: u8 = 3;
 /// `DenomMetadataPrefix` of x/bank.
 const BANK_METADATA_KEY: u8 = 1;
 
@@ -134,9 +133,9 @@ impl Denom {
                 trace: vec![],
             });
         };
-        let bytes = hex::decode(hash)
+        let bytes = cosmos_sdk_ibc::transfer::parse_hex_hash(&gostr::to_go_bytes(hash))
             .map_err(|e| transfer_errors::invalid_denom_for_transfer(&e.to_string()))?;
-        let key = [&[DENOM_KEY], bytes.as_slice()].concat();
+        let key = IbcGo::V10.denom_key(&bytes);
         let denom = ctx.get(x_transfer::STORE_KEY, &key)?;
         let denom = denom
             .filter(|denom| !denom.is_empty())
@@ -394,7 +393,7 @@ fn receive_tokens(
         return release(ctx, port, id, &coin, &receiver);
     }
 
-    let key = [&[DENOM_KEY], &denom.hash()[..]].concat();
+    let key = IbcGo::V10.denom_key(&denom.hash());
     if !ctx.has(x_transfer::STORE_KEY, &key)? {
         ctx.set(x_transfer::STORE_KEY, key, denom.stored())?;
     }

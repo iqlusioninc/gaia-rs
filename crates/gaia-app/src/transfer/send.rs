@@ -4,6 +4,7 @@ use celestia_proto::cosmos::base::v1beta1::Coin as RawCoin;
 use celestia_proto::ibc::applications::transfer;
 use celestia_proto::ibc::applications::transfer::v1::MsgTransferResponse;
 use celestia_proto::ibc::core::client::v1::Height;
+use cosmos_sdk_ibc::transfer::{DestinationError, validate_destination};
 use prost::Name;
 
 use super::*;
@@ -81,16 +82,16 @@ pub(crate) fn validate_message(msg: &MsgTransfer) -> Result<()> {
     if msg.sender.trim().is_empty() {
         return Err(errors::invalid_address("missing sender address"));
     }
-    if msg.receiver.trim().is_empty() {
-        return Err(errors::invalid_address("missing recipient address"));
-    }
-    if msg.receiver.len() > relay::MAXIMUM_RECEIVER_LENGTH {
-        return Err(errors::invalid_address("recipient address is too long"));
-    }
-    if msg.memo.len() > relay::MAXIMUM_MEMO_LENGTH {
-        return Err(transfer_errors::invalid_memo("memo is too long"));
-    }
-    Ok(())
+    validate_destination(
+        &gostr::to_go_bytes(&msg.receiver),
+        &gostr::to_go_bytes(&msg.memo),
+    )
+    .map_err(|err| match err {
+        DestinationError::MissingReceiver | DestinationError::ReceiverTooLong => {
+            errors::invalid_address(err.to_string())
+        }
+        DestinationError::MemoTooLong => transfer_errors::invalid_memo(&err.to_string()),
+    })
 }
 
 /// The message server's `Transfer`.
@@ -541,7 +542,7 @@ mod tests {
         let stores = &mut stores();
         let coin = Coin::new(&name, 100);
         let ctx = &mut context(stores, &coin);
-        let key = [&[DENOM_KEY], &denom.hash()[..]].concat();
+        let key = IbcGo::V10.denom_key(&denom.hash());
         assert!(Denom::of_local(ctx, &name).is_err());
         ctx.set(x_transfer::STORE_KEY, key, denom.stored()).unwrap();
         assert_eq!(Denom::of_local(ctx, &name).unwrap(), denom);
@@ -589,6 +590,18 @@ mod tests {
             ..MsgTransfer::default()
         };
         validate_message(&valid).unwrap();
+        // The string adapter expands invalid Go bytes in memory. Count
+        // the wire bytes even when both fields are exactly at the limit.
+        let mut limit = valid.clone();
+        limit.receiver = gostr::from_go_bytes(&[0xff; 2048]).into_owned();
+        limit.memo = gostr::from_go_bytes(&vec![0xff; 32_768]).into_owned();
+        validate_message(&limit).unwrap();
+        limit.memo.push('m');
+        let memo_error = validate_message(&limit).unwrap_err();
+        assert_eq!(memo_error.code, 11);
+        limit.receiver.push('r');
+        let receiver_error = validate_message(&limit).unwrap_err();
+        assert_eq!(receiver_error.code, 5);
         let code = |change: fn(&mut MsgTransfer)| {
             let mut message = valid.clone();
             change(&mut message);
