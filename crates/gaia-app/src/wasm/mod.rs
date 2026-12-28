@@ -31,6 +31,7 @@ use celestia_core_proto::abci::Event;
 use celestia_proto::Any;
 use celestia_proto::cosmos::base::v1beta1::Coin;
 use cosmos_sdk_store::wasmd::{self, STORE, storage_prefix};
+use cosmos_sdk_wasmd::GAS_MULTIPLIER;
 use cosmwasm_std::Binary;
 use kvstore::GasMeter;
 use prost::Message;
@@ -50,8 +51,6 @@ use self::vm::{ContractInstance, Host, Keys, Owner};
 use crate::go_json;
 use crate::router::Router;
 
-/// The VM's gas for one unit of the SDK's (`DefaultGasMultiplier`).
-const GAS_MULTIPLIER: u64 = 140_000;
 /// `DefaultInstanceCost`.
 const INSTANCE_COST: u64 = 60_000;
 /// What storing a byte of code costs in the VM.
