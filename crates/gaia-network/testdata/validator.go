@@ -115,6 +115,16 @@ func (a *app) FinalizeBlock(_ context.Context, r *abci.RequestFinalizeBlock) (*a
 		number(int64(vote.BlockIdFlag))
 	}
 	number(int64(len(r.Misbehavior)))
+	for _, e := range r.Misbehavior {
+		b = append(b, e.Validator.Address...)
+		number(int64(e.Type))
+		number(e.Validator.Power)
+		number(e.Height)
+		number(e.Time.Unix())
+		number(int64(e.Time.Nanosecond()))
+		number(e.TotalVotingPower)
+		fmt.Printf("evidence %d %X at %d\n", r.Height, e.Validator.Address, e.Height)
+	}
 	hash := sha256.Sum256(b)
 	a.next, a.nextHash = r.Height, hash[:]
 	response := &abci.ResponseFinalizeBlock{AppHash: hash[:]}
@@ -145,7 +155,9 @@ func main() {
 	home := flag.String("home", "", "directory with genesis.json and the keys")
 	listen := flag.String("listen", "", "tcp://ip:port")
 	peers := flag.String("peers", "", "id@host:port, separated by commas")
+	seeds := flag.String("seeds", "", "find other nodes, first through these; or `none`")
 	faulty := flag.Bool("faulty", false, "propose blocks that others refuse")
+	accuse := flag.String("accuse", "", "sign twice with this validator's key file, and report it")
 	user := flag.String("user", "", "send transactions with this name")
 	level := flag.String("log", "error", "log level")
 	flag.Parse()
@@ -156,7 +168,11 @@ func main() {
 	c.Genesis, c.NodeKey = "genesis.json", "node_key.json"
 	c.PrivValidatorKey, c.PrivValidatorState = "priv_validator_key.json", "priv_validator_state.json"
 	c.P2P.ListenAddress, c.P2P.PersistentPeers = *listen, *peers
-	c.P2P.AllowDuplicateIP, c.P2P.AddrBookStrict, c.P2P.PexReactor = true, false, false
+	c.P2P.AllowDuplicateIP, c.P2P.AddrBookStrict, c.P2P.PexReactor = true, false, *seeds != ""
+	c.P2P.AddrBook = "addrbook.json"
+	if *seeds != "none" {
+		c.P2P.Seeds = *seeds
+	}
 	c.RPC.ListenAddress = ""
 	c.TxIndex.Indexer = "null"
 	// As in `examples/validator.rs`.
@@ -180,6 +196,22 @@ func main() {
 		must(p2p.LoadNodeKey(c.NodeKeyFile())), proxy.NewLocalClientCreator(a), nm.DefaultGenesisDocProviderFunc(c),
 		cfg.DefaultDBProvider, nm.DefaultMetricsProvider(c.Instrumentation), logger))
 	must(0, node.Start())
+	if *accuse != "" {
+		for a.seen.Load() < 6 {
+			time.Sleep(100 * time.Millisecond)
+		}
+		state := node.EvidencePool().State()
+		key := types.NewMockPVWithParams(privval.LoadFilePVEmptyState(*accuse, "").Key.PrivKey, false, false)
+		twice := must(types.NewMockDuplicateVoteEvidenceWithValidator(state.LastBlockHeight, state.LastBlockTime, key, state.ChainID))
+		evidence := must(types.NewDuplicateVoteEvidence(twice.VoteA, twice.VoteB, state.LastBlockTime, state.LastValidators))
+		must(0, node.EvidencePool().AddEvidence(evidence))
+		fmt.Println("accused at", state.LastBlockHeight)
+	}
+	go func() {
+		for ; ; time.Sleep(time.Second) {
+			fmt.Println("peers", node.Switch().Peers().Size())
+		}
+	}()
 	for i := 0; *user != ""; i++ {
 		time.Sleep(20 * time.Millisecond)
 		// Every tenth is soon too late, and may never be in a block.

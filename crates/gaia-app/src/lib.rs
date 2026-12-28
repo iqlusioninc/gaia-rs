@@ -17,6 +17,7 @@ mod feemarket;
 mod go_cases;
 mod go_json;
 mod gov;
+mod grants;
 mod handshake;
 mod ibc;
 mod ibc_v2;
@@ -67,13 +68,13 @@ const SHARED_MODULE_RULES: u64 = 12;
 /// `orderBeginBlockers`, without the modules that have no begin blocker.
 const BEGIN_BLOCKERS: [(&str, BeginBlocker); 9] = [
     ("mint", mint::begin_block),
-    ("distribution", x_distribution::begin_block),
+    ("distribution", distribution::begin_block),
     ("slashing", slashing::begin_block),
     ("evidence", evidence::begin_block),
     ("staking", x_staking::begin_block),
     ("ibc", ibc::clients::begin_block),
     ("ratelimit", ratelimit::begin_block),
-    ("authz", x_authz::begin_block),
+    ("authz", grants::begin_block),
     ("liquid", liquid::begin_block),
 ];
 

@@ -10,7 +10,8 @@ use consensus::peer_state::PeerState;
 use consensus::ticker::system_now;
 use gaia_consensus::{Halt, Parts, RoundState, Runner};
 use gaia_execution::{Application, Executor, Stores};
-use p2p::{NodeInfo, Peer};
+use p2p::pex::AddrBook;
+use p2p::{NodeInfo, Peer, Reactor};
 use privval::PrivValidator;
 
 use crate::gossip::Gossip;
@@ -78,7 +79,12 @@ impl<A: Application> Node<A> {
         let mempool = executor.txs().clone();
         let (stores, evidence) = (executor.stores().clone(), executor.evidence().clone());
         let gossip = Gossip::new(mempool.clone(), consensus.clone());
-        let network = Network::start(config, vec![sync.clone(), consensus.clone(), gossip])?;
+        let network = {
+            let evidence = Arc::new(evidence::Reactor::new(evidence.clone()));
+            let reactors: Vec<Arc<dyn Reactor>> =
+                vec![sync.clone(), consensus.clone(), gossip, evidence];
+            Network::start(config, reactors)?
+        };
         Ok(Self {
             stage: Stage::Sync(Box::new(executor), role),
             mempool,
@@ -227,6 +233,12 @@ impl View {
     #[must_use]
     pub fn evidence(&self) -> &evidence::Pool {
         &self.evidence
+    }
+
+    /// The nodes that this one knows of, with [`Discovery`](crate::Discovery).
+    #[must_use]
+    pub fn address_book(&self) -> Option<Arc<AddrBook>> {
+        self.switch.addr_book()
     }
 
     /// Whether it still gets blocks that the validators agreed on earlier.

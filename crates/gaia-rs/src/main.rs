@@ -110,7 +110,23 @@ enum Command {
         #[arg(long, default_value_t = sync::INITIAL_HEIGHT)]
         initial_height: i64,
         #[command(flatten)]
-        peers: sync::Peers,
+        peers: Box<sync::Peers>,
+    },
+    /// Run a node of a test network (Gaia v29). Its genesis file must have the app hash
+    /// of the state, and the next height as the first one.
+    Start {
+        /// CometBFT's `genesis.json`. Its `app_state` is not used.
+        #[arg(long)]
+        genesis: PathBuf,
+        /// Directory of the state. It is changed. The blocks are stored in its
+        /// directory `node`.
+        #[arg(long)]
+        state: PathBuf,
+        /// Stop after this many blocks (default: never).
+        #[arg(long)]
+        blocks: Option<u64>,
+        #[command(flatten)]
+        peers: Box<sync::Peers>,
     },
     /// Execute the blocks of a CometBFT v0.38 node, which connects over the
     /// ABCI socket (Gaia v29). The node must start at the state's height, or
@@ -380,7 +396,13 @@ fn main() -> Result<()> {
             blocks,
             initial_height,
             peers,
-        } => sync::sync(&trust, &state, blocks, initial_height, peers),
+        } => sync::sync(&trust, &state, blocks, initial_height, *peers),
+        Command::Start {
+            genesis,
+            state,
+            blocks,
+            peers,
+        } => sync::from_genesis(&genesis, &state, blocks, *peers),
         Command::Serve {
             state,
             listen,

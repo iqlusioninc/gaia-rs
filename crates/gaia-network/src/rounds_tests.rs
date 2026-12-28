@@ -11,16 +11,16 @@ use consensus::peer_state::PeerState;
 use consensus::vote_set::BitArray;
 use crypto::ed25519;
 use ctypes::vote::{PRECOMMIT_TYPE, PREVOTE_TYPE};
-use ctypes::{BlockId, PartSet, PartSetHeader, Proposal, Vote};
+use ctypes::{BlockId, DuplicateVoteEvidence, Evidence, PartSet, PartSetHeader, Proposal, Vote};
 use gaia_consensus::{Event, Input, RoundState, RoundStep, Timeouts};
 use gaia_execution::Stores;
-use p2p::NodeKey;
+use p2p::{NetAddress, NodeKey};
 use privval::{FilePv, FilePvKey};
 
 use crate::rounds::{
     Consensus, DATA_CHANNEL, Next, STATE_CHANNEL, VOTE_CHANNEL, VOTE_SET_BITS_CHANNEL, sent,
 };
-use crate::{Mempool, NotTaken, toy};
+use crate::{Mempool, NotTaken, View, toy};
 
 const MS: i64 = 1_000_000;
 
@@ -43,6 +43,7 @@ struct Running {
     address: String,
     mempool: Mempool,
     stores: Stores,
+    view: View,
     /// The app hash after each block.
     blocks: Receiver<(i64, Vec<u8>)>,
     stop: Option<Sender<()>>,
@@ -55,11 +56,27 @@ impl Running {
     }
 
     fn with(home: &Path, faulty: bool, timeouts: Timeouts, peers: Vec<String>) -> Self {
+        Self::run(home, faulty, timeouts, peers, None)
+    }
+
+    /// Finds other nodes through these.
+    fn discovers(home: &Path, seeds: Vec<String>) -> Self {
+        Self::run(home, false, TIMEOUTS, vec![], Some(seeds))
+    }
+
+    fn run(
+        home: &Path,
+        faulty: bool,
+        timeouts: Timeouts,
+        peers: Vec<String>,
+        seeds: Option<Vec<String>>,
+    ) -> Self {
         let listen = Some("tcp://127.0.0.1:0".into());
-        let mut node = toy::start(home, faulty, timeouts, listen, peers);
+        let mut node = toy::start(home, faulty, timeouts, listen, peers, seeds);
         let address = node.network().address().unwrap();
         let mempool = node.mempool().clone();
         let stores = node.executor().unwrap().stores().clone();
+        let view = node.view();
         let (send, blocks) = channel();
         let (stop, stopped) = channel::<()>();
         let thread = std::thread::spawn(move || {
@@ -78,10 +95,27 @@ impl Running {
             address,
             mempool,
             stores,
+            view,
             blocks,
             stop: Some(stop),
             thread: Some(thread),
         }
+    }
+
+    /// Waits until exactly these are connected.
+    #[track_caller]
+    fn wait_for_peers(&self, others: &[&Self]) {
+        let mut others: Vec<_> = others.iter().map(|other| other.view.info().id).collect();
+        others.sort();
+        wait(|| {
+            let peers = self.view.peers();
+            let mut ids: Vec<_> = peers
+                .iter()
+                .map(|(peer, _)| peer.id().to_string())
+                .collect();
+            ids.sort();
+            ids == others
+        });
     }
 
     fn send(&self, tx: &str) {
@@ -115,6 +149,15 @@ impl Running {
             }
             assert!(at < height, "already at {at}, not {height}");
         }
+    }
+}
+
+#[track_caller]
+fn wait(mut done: impl FnMut() -> bool) {
+    let until = Instant::now() + Duration::from_secs(30);
+    while !done() {
+        assert!(Instant::now() < until, "it did not happen");
+        std::thread::sleep(Duration::from_millis(20));
     }
 }
 
@@ -190,6 +233,124 @@ fn transactions_get_into_blocks() {
     }
 }
 
+/// The nodes only know the first one, and find each other. They remember it.
+#[test]
+fn nodes_find_each_other() {
+    let dir = tempfile::tempdir().unwrap();
+    let homes = toy::homes(dir.path(), 3, 0);
+    let a = Running::discovers(&homes[0], vec![]);
+    let b = Running::discovers(&homes[1], vec![a.address.clone()]);
+    a.wait_for_peers(&[&b]);
+    let c = Running::discovers(&homes[2], vec![a.address.clone()]);
+    c.wait_for_peers(&[&a, &b]);
+    b.wait_for_peers(&[&a, &c]);
+
+    // Peers that send much that is new get into the better part of the book.
+    let good = |node: &Running, peer: &Running| {
+        let book = node.view.address_book().unwrap();
+        book.is_good(&NetAddress::parse(&peer.address).unwrap())
+    };
+    wait(|| good(&c, &b));
+
+    drop(c);
+    let c = Running::discovers(&homes[2], vec![]);
+    // As with CometBFT, the seeds are not in the book.
+    c.wait_for_peers(&[&b]);
+    let hash = c.hash_after(c.stores.heights().1 + 5);
+    assert!(!hash.is_empty());
+    // What it sent was new, so it counts.
+    let peers = c.view.peers();
+    let from_b = peers
+        .iter()
+        .find(|(peer, _)| peer.id().to_string() == b.view.info().id);
+    let (_, state) = from_b.unwrap();
+    let (_, stats) = state.as_ref().unwrap().round_state_and_stats();
+    assert!(stats.votes >= 5 && stats.block_parts >= 3, "{stats:?}");
+}
+
+/// Evidence gets from a node that is no validator into a block, through another one.
+#[test]
+fn evidence_gets_into_blocks() {
+    let dir = tempfile::tempdir().unwrap();
+    let homes = toy::homes(dir.path(), 2, 2);
+    let a = Running::start(&homes[0], false, vec![]);
+    let b = Running::start(&homes[1], false, vec![a.address.clone()]);
+    let c = Running::start(&homes[2], false, vec![b.address.clone()]);
+    let d = Running::start(&homes[3], false, vec![c.address.clone()]);
+    d.hash_after(5);
+
+    let block = |n: u8| BlockId {
+        hash: vec![n; 32],
+        part_set_header: PartSetHeader {
+            total: 1,
+            hash: vec![n; 32],
+        },
+    };
+    let [one, other] = [1, 2].map(|n| sign(PRECOMMIT_TYPE, 4, 0, block(n)));
+    let time = d.stores.meta(4).unwrap().unwrap().header.time;
+    let validators = d.stores.validators(4).unwrap();
+    let evidence = DuplicateVoteEvidence::new(one, other, time, &validators).unwrap();
+    let evidence = Evidence::DuplicateVote(evidence);
+    d.view.evidence().add_evidence(evidence.clone()).unwrap();
+
+    let mut found = 0;
+    wait(|| {
+        let (first, last) = a.stores.heights();
+        for height in first.max(found + 1)..=last {
+            let block = a.stores.block(height).unwrap().unwrap().0;
+            found = height;
+            if !block.block().evidence.evidence.is_empty() {
+                assert_eq!(
+                    block.block().evidence.evidence,
+                    std::slice::from_ref(&evidence)
+                );
+                return true;
+            }
+        }
+        false
+    });
+    let hash = a.hash_after(found + 2);
+    for node in [&b, &c, &d] {
+        assert_eq!(node.hash_after(found + 2), hash);
+    }
+}
+
+/// Two nodes have the key of the same validator. The others notice.
+#[test]
+fn others_notice_a_validator_that_signs_twice() {
+    let dir = tempfile::tempdir().unwrap();
+    let homes = toy::homes(dir.path(), 4, 1);
+    for file in ["priv_validator_key.json", "priv_validator_state.json"] {
+        std::fs::copy(homes[0].join(file), homes[4].join(file)).unwrap();
+    }
+    let mut nodes: Vec<Running> = vec![];
+    for (i, home) in homes.iter().enumerate() {
+        let peers = nodes.iter().map(|node| node.address.clone()).collect();
+        // The two propose different blocks.
+        nodes.push(Running::start(home, i == 4, peers));
+    }
+    let twice = sign(PREVOTE_TYPE, 3, 0, BlockId::default()).validator_address;
+    let mut looked = 2;
+    wait(|| {
+        let last = nodes[1].stores.heights().1;
+        while looked < last {
+            looked += 1;
+            let block = nodes[1].stores.block(looked).unwrap().unwrap().0;
+            if let Some(evidence) = block.block().evidence.evidence.first() {
+                let Evidence::DuplicateVote(evidence) = evidence else {
+                    panic!("{evidence:?}");
+                };
+                let vote = evidence.vote_a.as_ref().unwrap();
+                assert_eq!(vote.validator_address, twice);
+                return true;
+            }
+        }
+        false
+    });
+    let hash = nodes[1].hash_after(looked + 1);
+    assert_eq!(nodes[2].hash_after(looked + 1), hash);
+}
+
 #[test]
 fn blocks_wait_for_transactions() {
     let dir = tempfile::tempdir().unwrap();
@@ -234,7 +395,7 @@ fn alone(dir: &Path, to: i64) -> (Stores, RoundState) {
         commit: MS,
         ..TIMEOUTS
     };
-    let mut node = toy::start(home, false, timeouts, None, vec![]);
+    let mut node = toy::start(home, false, timeouts, None, vec![], None);
     while node.executor().unwrap().state().last_block_height < to {
         node.step(Duration::from_secs(5)).unwrap();
     }

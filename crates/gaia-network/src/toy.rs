@@ -18,7 +18,7 @@ use gaia_execution::{Application, CheckTx, Config, Executor, Stores, at_genesis}
 use nodestore::GenesisDoc;
 use privval::{FilePv, FilePvKey};
 
-use gaia_network::{Config as Connections, Mempool, Node, NodeKey, Role};
+use gaia_network::{Config as Connections, Discovery, Mempool, Node, NodeKey, Role};
 
 pub(crate) struct App {
     validators: Vec<ctypes::PubKey>,
@@ -108,6 +108,20 @@ impl Application for App {
             number(&mut bytes, vote.block_id_flag.into());
         }
         number(&mut bytes, i64::try_from(r.misbehavior.len()).unwrap());
+        for evidence in r.misbehavior {
+            let (validator, time) = (evidence.validator.unwrap(), evidence.time.unwrap());
+            bytes.extend(validator.address);
+            for n in [
+                evidence.r#type.into(),
+                validator.power,
+                evidence.height,
+                time.seconds,
+                time.nanos.into(),
+                evidence.total_voting_power,
+            ] {
+                number(&mut bytes, n);
+            }
+        }
         let hash = if self.quiet && r.txs.is_empty() {
             self.saved.1.clone()
         } else {
@@ -182,13 +196,14 @@ pub(crate) fn homes(dir: &Path, validators: u8, others: u8) -> Vec<PathBuf> {
 
 /// Starts a node, or starts it again. The directory has the files of CometBFT:
 /// `genesis.json`, `node_key.json`, and for a validator `priv_validator_key.json` and
-/// `priv_validator_state.json`.
+/// `priv_validator_state.json`. With `seeds`, it finds other nodes by itself.
 pub(crate) fn start(
     home: &Path,
     faulty: bool,
     timeouts: gaia_consensus::Timeouts,
     listen: Option<String>,
     peers: Vec<String>,
+    seeds: Option<Vec<String>>,
 ) -> Node<App> {
     let now = consensus::ticker::system_now;
     let genesis = std::fs::read(home.join("genesis.json")).unwrap();
@@ -220,6 +235,11 @@ pub(crate) fn start(
         log: Box::new(consensus::FileWal::open(home.join("wal"), now()).unwrap()),
         signer: signer.map(|signer| Box::new(signer) as _),
     };
+    let discovery = seeds.map(|seeds| Discovery {
+        seeds,
+        file: Some(home.join("addrbook.json")),
+        private_addresses: true,
+    });
     let config = Connections {
         chain_id: genesis.chain_id.clone(),
         app_version: 0,
@@ -228,6 +248,8 @@ pub(crate) fn start(
         listen,
         peers,
         allow_duplicate_ip: true,
+        external: None,
+        discovery,
         rpc: None,
     };
     Node::start(executor, role, config).unwrap()

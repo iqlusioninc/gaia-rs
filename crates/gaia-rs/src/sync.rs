@@ -10,13 +10,16 @@ use consensus::FileWal;
 use ctypes::PubKey;
 use gaia_app::App;
 use gaia_consensus::{Blocks as _, Proposed};
-use gaia_execution::{Application as _, Config, Executor, Gaia, Stores, after_snapshot};
-use gaia_network::{Mempool, Node, NodeKey, Role};
+use gaia_execution::{
+    Application as _, Config, Executor, Gaia, Stores, after_snapshot, at_genesis,
+};
+use gaia_network::{Discovery, Mempool, Node, NodeKey, Role};
 use gaia_rpc::{Index, Server};
 use gaia_verify::CHAIN_ID;
 use gaia_verify::chain::{now, signed_block};
 use gaia_verify::source::{self, Source};
 use gaia_verify::state::STORES_V29;
+use nodestore::GenesisDoc;
 use privval::{FilePv, PrivValidator as _};
 
 use crate::{FAILURES_MAX, TIP_POLL, Trust};
@@ -95,10 +98,24 @@ pub(crate) struct Peers {
     /// CometBFT. May be repeated. The RPC server is then only used the first time.
     #[arg(long = "peer")]
     peers: Vec<String>,
+    /// Ask this node, `id@host:port`, for others to connect to. May be repeated.
+    #[arg(long = "seed")]
+    seeds: Vec<String>,
+    /// Find more nodes by asking those that are connected, and tell them of others.
+    /// `--seed` does this too.
+    #[arg(long)]
+    discover: bool,
+    /// Also find nodes with addresses that are not public.
+    #[arg(long)]
+    allow_private_ip: bool,
     /// Let other nodes connect here and give them blocks, for example
     /// `tcp://0.0.0.0:26656`.
     #[arg(long)]
     listen: Option<String>,
+    /// Tell other nodes to connect here instead, for example if this one is behind a
+    /// router: `203.0.113.7:26656`.
+    #[arg(long, requires = "listen")]
+    external_address: Option<String>,
     /// Answer clients here, as the RPC server of CometBFT does, for example at
     /// `127.0.0.1:26657`. Whoever can connect can ask for much and submit transactions.
     #[arg(long)]
@@ -135,6 +152,7 @@ fn from_peers(
     blocks: Option<u64>,
     mut executor: Executor<Gaia, Mempool>,
 ) -> Result<(u64, i64)> {
+    let chain_id = executor.state().chain_id.clone();
     let signer = match (peers.validator_key, peers.validator_state) {
         (Some(key), Some(state)) => {
             Some(FilePv::load(key, state).map_err(|e| anyhow!("the validator's files: {e}"))?)
@@ -155,12 +173,18 @@ fn from_peers(
         signer: signer.map(|signer| Box::new(signer) as _),
     };
     let config = gaia_network::Config {
-        chain_id: CHAIN_ID.to_owned(),
+        chain_id,
         app_version: executor.state().version.app,
         moniker: peers.moniker,
         key: node_key,
         listen: peers.listen,
+        external: peers.external_address,
         peers: peers.peers,
+        discovery: (peers.discover || !peers.seeds.is_empty()).then(|| Discovery {
+            seeds: peers.seeds,
+            file: Some(dir.join("addrbook.json")),
+            private_addresses: peers.allow_private_ip,
+        }),
         allow_duplicate_ip: peers.allow_duplicate_ip,
         rpc: peers.rpc_listen.map(|address| format!("tcp://{address}")),
     };
@@ -217,6 +241,52 @@ fn print_executed(node: &Executor<Gaia, Mempool>, block: &Proposed) {
     );
 }
 
+/// Prints what the network and the stores report. `RUST_LOG` selects more.
+fn log() {
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn"));
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr)
+        .init();
+}
+
+/// Runs a node of a network whose genesis file has the app hash of the state in `dir`.
+pub(crate) fn from_genesis(
+    genesis: &Path,
+    dir: &Path,
+    blocks: Option<u64>,
+    peers: Peers,
+) -> Result<()> {
+    log();
+    let app = App::open(dir, &STORES_V29)?;
+    let stores = Stores::open(&dir.join("node")).map_err(|e| anyhow!(e))?;
+    let json = std::fs::read(genesis).with_context(|| genesis.display().to_string())?;
+    let genesis = GenesisDoc::from_json(&json, now()).map_err(|e| anyhow!("{e}"))?;
+    match stores.state().map_err(|e| anyhow!(e))? {
+        Some(state) => ensure!(
+            state.chain_id == genesis.chain_id,
+            "the state is that of {}",
+            state.chain_id
+        ),
+        None => {
+            let height = app.height();
+            ensure!(
+                height > 0 && height + 1 == genesis.initial_height,
+                "the state is at height {height}, and the first block is {}",
+                genesis.initial_height
+            );
+            let state = at_genesis(&genesis).map_err(|e| anyhow!(e))?;
+            stores.start(&state, None).map_err(|e| anyhow!(e))?;
+        }
+    }
+    let app = Gaia::new(app, dir, genesis.chain_id);
+    let node = Executor::open(app, Mempool::default(), stores, Config::new(now))?;
+    let (done, last) = from_peers(peers, &dir.join("node"), blocks, node)?;
+    println!("executed {done} blocks; the state is at {last}");
+    Ok(())
+}
+
 pub(crate) fn sync(
     trust: &Trust,
     dir: &Path,
@@ -224,18 +294,14 @@ pub(crate) fn sync(
     initial_height: i64,
     peers: Peers,
 ) -> Result<()> {
-    // What the network and the stores report. `RUST_LOG` selects more.
-    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn"));
-    tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_writer(std::io::stderr)
-        .init();
-
-    let alone = peers.peers.is_empty() && peers.listen.is_none();
+    log();
+    let alone = peers.peers.is_empty()
+        && peers.seeds.is_empty()
+        && !peers.discover
+        && peers.listen.is_none();
     ensure!(
         !alone || peers.rpc_listen.is_none(),
-        "--rpc-listen needs --peer or --listen: only a node of the P2P network answers clients"
+        "--rpc-listen needs --peer, --seed, --discover or --listen: only a node of the P2P network answers clients"
     );
     let app = App::open(dir, &STORES_V29)?;
     let stores = Stores::open(&dir.join("node")).map_err(|e| anyhow!(e))?;

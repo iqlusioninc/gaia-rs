@@ -94,18 +94,21 @@ target/release/gaia-rs replay --rpc <url> --trust-height <height> \
   --trust-hash <header hash> --state state --blocks 100
 ```
 
-`sync` takes the same arguments. It also stores the blocks, in `node` in the
-directory of the state, and executes a block before the next header confirms its
-app hash. To get the blocks from other nodes, name them, as there is no discovery
-yet. Once it has them all, it follows the validators as they agree on new ones, and
-passes on transactions. With `--listen`, other nodes can connect and get blocks from
-it:
+`sync` takes the same arguments. It also stores the blocks, in `node` in the directory
+of the state, and executes a block before the next header confirms its app hash. To get
+the blocks from other nodes, name some with `--peer`, to stay connected with them, or
+with `--seed`, to ask them for others. Once it has them all, it follows the validators
+as they agree on new ones, and passes on transactions and evidence against validators.
+With `--listen`, other nodes can connect and get blocks from it:
 
 ```sh
 target/release/gaia-rs sync --rpc <url> --trust-height <height> \
   --trust-hash <header hash> --state state \
-  --peer <node id>@<host>:26656 --listen tcp://0.0.0.0:26656
+  --seed <node id>@<host>:26656 --listen tcp://0.0.0.0:26656
 ```
+
+It remembers the nodes that it found in `node/addrbook.json`. With `--peer` alone, it
+does not look for others.
 
 With `--rpc-listen 127.0.0.1:26657`, clients can ask it for blocks, transactions and
 the state, submit transactions, and subscribe to events, as with a CometBFT node:
@@ -121,6 +124,11 @@ to overload it.
 
 With `--validator-key` and `--validator-state` it signs as a validator. That is only
 for test networks so far.
+
+`gaia-rs start --genesis genesis.json --state state` runs a node of another network that
+goes on from the Hub's state, with the same options. The genesis file has the app hash
+of the state. `crates/gaia-rs/testdata/network.sh` makes such a network of two `gaiad` and
+two gaia-rs validators.
 
 Or let a CometBFT node execute new blocks with it. In the home directory of a
 Go node that has no blocks, set `rpc_servers`, `trust_height` and `trust_hash`

@@ -186,18 +186,25 @@ celestia-rs ports Celestia's CometBFT fork. Known differences to handle:
    transactions of the Hub's blocks 34394001 to 34394300, it makes blocks with the
    same hashes.
 4. The reactors for consensus, the mempool, evidence, block sync and state sync,
-   on the network stack of celestia-rs. **Started** (`gaia-network`): block
-   sync, consensus and the mempool. On one machine, a CometBFT v0.38.27 node
+   on the network stack of celestia-rs. All but state sync are
+   there (`gaia-network`). On one machine, a CometBFT v0.38.27 node
    gave `gaia-rs sync` 200 of the Hub's blocks, and another one got them from
    it. Two CometBFT nodes and two of `gaia-network`, with a small application,
    agree on blocks while any one of them is killed and restarted, and
    transactions that users send to one of them get into one block each, except the
-   last ones that a killed node had. With 400 recorded series of random
+   last ones that a killed node had. In such a network, nodes that only know one
+   other find the rest, evidence passes from each kind to the other, and blocks get
+   it when a validator's key is used twice. With 400 recorded series of random
    transactions and blocks, the mempool does what CometBFT's does. The RPC server
    (`gaia-rpc`) answers 964 recorded requests and 38 WebSocket messages as CometBFT
    does, byte for byte. With 200 of the Hub's blocks, it also sent the same events to
    subscribers. It has no TLS, CORS, gRPC or unsafe routes.
-5. A node that follows mainnet, then test networks together with Go nodes.
+5. A node that follows mainnet, and test networks together with Go nodes.
+   **Started**: a network of two `gaiad` validators and two of gaia-rs goes on from the
+   Hub's state at 34394000 (`crates/gaia-rs/testdata/network.sh`). All got the same
+   blocks and results, with transactions of 14 kinds, while one of each kind was killed.
+   This found two differences that the Hub's blocks do not show: what happens to fees
+   in a block without votes, and to more than 200 grants that expire at once.
 
 A validator comes last, with small stake, after long mixed Go and Rust test
 networks.
