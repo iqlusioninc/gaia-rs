@@ -6,13 +6,15 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use consensus::Wal;
+use consensus::peer_state::PeerState;
 use consensus::ticker::system_now;
-use gaia_consensus::{Halt, Parts, Runner};
-use gaia_execution::{Application, Executor};
+use gaia_consensus::{Halt, Parts, RoundState, Runner};
+use gaia_execution::{Application, Executor, Stores};
+use p2p::{NodeInfo, Peer};
 use privval::PrivValidator;
 
 use crate::gossip::Gossip;
-use crate::{BlockSync, Consensus, Mempool, Network, StartError, Status};
+use crate::{BlockSync, Consensus, Listener, Mempool, Network, StartError, Status};
 
 /// How a node takes part in consensus.
 pub struct Role {
@@ -46,6 +48,8 @@ enum Stage<A> {
 pub struct Node<A> {
     stage: Stage<A>,
     mempool: Mempool,
+    stores: Stores,
+    evidence: evidence::Pool,
     sync: Arc<BlockSync>,
     pub(crate) consensus: Arc<Consensus>,
     network: Network,
@@ -72,11 +76,14 @@ impl<A: Application> Node<A> {
         let initial = executor.state().initial_height;
         let consensus = Consensus::new(executor.stores().clone(), initial);
         let mempool = executor.txs().clone();
+        let (stores, evidence) = (executor.stores().clone(), executor.evidence().clone());
         let gossip = Gossip::new(mempool.clone(), consensus.clone());
         let network = Network::start(config, vec![sync.clone(), consensus.clone(), gossip])?;
         Ok(Self {
             stage: Stage::Sync(Box::new(executor), role),
             mempool,
+            stores,
+            evidence,
             sync,
             consensus,
             network,
@@ -163,10 +170,99 @@ impl<A: Application> Node<A> {
         &self.mempool
     }
 
+    /// What clients may see of it.
+    #[must_use]
+    pub fn view(&self) -> View {
+        View {
+            stores: self.stores.clone(),
+            mempool: self.mempool.clone(),
+            evidence: self.evidence.clone(),
+            consensus: Arc::clone(&self.consensus),
+            switch: self.network.switch().clone(),
+        }
+    }
+
+    /// Has this called with what happens in consensus. Only the first one counts.
+    pub fn listen(&self, listener: Listener) {
+        self.consensus.listen(listener);
+    }
+
     /// The connections.
     #[must_use]
     pub fn network(&self) -> &Network {
         &self.network
+    }
+}
+
+/// What others may see of a [`Node`] while it runs.
+#[derive(Clone)]
+pub struct View {
+    stores: Stores,
+    mempool: Mempool,
+    evidence: evidence::Pool,
+    consensus: Arc<Consensus>,
+    switch: p2p::Switch,
+}
+
+impl fmt::Debug for View {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "view of node {}", self.switch.node_id())
+    }
+}
+
+impl View {
+    /// The databases.
+    #[must_use]
+    pub fn stores(&self) -> &Stores {
+        &self.stores
+    }
+
+    /// The transactions that wait for a block.
+    #[must_use]
+    pub fn mempool(&self) -> &Mempool {
+        &self.mempool
+    }
+
+    /// The evidence that waits for a block.
+    #[must_use]
+    pub fn evidence(&self) -> &evidence::Pool {
+        &self.evidence
+    }
+
+    /// Whether it still gets blocks that the validators agreed on earlier.
+    #[must_use]
+    pub fn syncing(&self) -> bool {
+        !self.consensus.started()
+    }
+
+    /// Where consensus is, once it began.
+    #[must_use]
+    pub fn round_state(&self) -> Option<Arc<RoundState>> {
+        self.consensus.state()
+    }
+
+    /// What the node says about itself.
+    #[must_use]
+    pub fn info(&self) -> NodeInfo {
+        self.switch.node_info()
+    }
+
+    /// Whether others can connect.
+    #[must_use]
+    pub fn listens(&self) -> bool {
+        self.switch.net_address().is_some()
+    }
+
+    /// The connected nodes, and where they are in consensus.
+    #[must_use]
+    pub fn peers(&self) -> Vec<(Arc<Peer>, Option<Arc<PeerState>>)> {
+        let peers = self.switch.peers().into_iter();
+        peers
+            .map(|peer| {
+                let state = self.consensus.peer(&peer.id());
+                (peer, state)
+            })
+            .collect()
     }
 }
 

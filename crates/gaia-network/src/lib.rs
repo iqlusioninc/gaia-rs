@@ -23,9 +23,9 @@ mod rounds;
 pub use blocksync::{BlockSync, Status};
 pub use mempool::{Mempool, MempoolLimits, NotTaken};
 pub use network::{Config, Network, StartError};
-pub use node::{Node, Role};
+pub use node::{Node, Role, View};
 pub use p2p::{NodeKey, Reactor};
-pub use rounds::Consensus;
+pub use rounds::{Consensus, Listener};
 
 #[cfg(test)]
 mod mempool_tests;

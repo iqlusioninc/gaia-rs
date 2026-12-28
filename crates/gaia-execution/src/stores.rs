@@ -3,7 +3,8 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use ctypes::{BlockId, Commit, Part};
+use ctypes::proto::abci::ResponseFinalizeBlock;
+use ctypes::{BlockId, BlockMeta, Commit, ConsensusParams, Part, ValidatorSet};
 use gaia_consensus::Proposed;
 use kvdb::{DbOptions, KvBackend, MemBackend};
 use nodestore::{BlockStore, State, StateStore};
@@ -82,10 +83,45 @@ impl Stores {
         (self.blocks.base(), self.blocks.height())
     }
 
+    /// The header of the block, with its identifier and size.
+    pub fn meta(&self, height: i64) -> Result<Option<BlockMeta>, String> {
+        let meta = self.blocks.load_block_meta(height);
+        meta.map_err(|e| e.to_string())
+    }
+
+    /// The same for the block with this hash.
+    pub fn meta_by_hash(&self, hash: &[u8]) -> Result<Option<BlockMeta>, String> {
+        let meta = self.blocks.load_block_meta_by_hash(hash);
+        meta.map_err(|e| e.to_string())
+    }
+
+    /// The commit that this node saw for the block.
+    pub fn seen_commit(&self, height: i64) -> Result<Option<Commit>, String> {
+        let commit = self.blocks.load_seen_commit(height);
+        commit.map_err(|e| e.to_string())
+    }
+
+    /// The validators that agree on the block at this height.
+    pub fn validators(&self, height: i64) -> Result<ValidatorSet, String> {
+        let validators = self.states.load_validators(height);
+        validators.map_err(|e| e.to_string())
+    }
+
+    /// The parameters for the block at this height.
+    pub fn params(&self, height: i64) -> Result<ConsensusParams, String> {
+        let params = self.states.load_consensus_params(height);
+        params.map_err(|e| e.to_string())
+    }
+
+    /// What the application answered when it executed the block.
+    pub fn results(&self, height: i64) -> Result<Option<ResponseFinalizeBlock>, String> {
+        let results = self.states.load_finalize_block_response(height);
+        results.map_err(|e| e.to_string())
+    }
+
     /// The identifier of the block.
     pub fn block_id(&self, height: i64) -> Result<Option<BlockId>, String> {
-        let meta = self.blocks.load_block_meta(height);
-        Ok(meta.map_err(|e| e.to_string())?.map(|meta| meta.block_id))
+        Ok(self.meta(height)?.map(|meta| meta.block_id))
     }
 
     /// A part of the encoded block.
@@ -131,8 +167,7 @@ impl Stores {
     /// The commit that this node saw for the block, or else the one in the next
     /// block.
     pub fn commit(&self, height: i64) -> Result<Option<Commit>, String> {
-        let seen = self.blocks.load_seen_commit(height);
-        match seen.map_err(|e| e.to_string())? {
+        match self.seen_commit(height)? {
             None => self.commit_in_next_block(height),
             seen => Ok(seen),
         }

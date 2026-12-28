@@ -25,6 +25,9 @@ pub struct Config {
     pub peers: Vec<String>,
     /// Whether several nodes may have the same IP address.
     pub allow_duplicate_ip: bool,
+    /// Where clients can ask this node, for example `tcp://127.0.0.1:26657`. Others only
+    /// see it.
+    pub rpc: Option<String>,
 }
 
 /// Why the network does not start.
@@ -69,8 +72,8 @@ impl Network {
             version: concat!("gaia-rs-", env!("CARGO_PKG_VERSION")).into(),
             moniker: config.moniker,
             other: NodeInfoOther {
-                tx_index: "off".into(),
-                ..NodeInfoOther::default()
+                tx_index: if config.rpc.is_some() { "on" } else { "off" }.into(),
+                rpc_address: config.rpc.unwrap_or_default(),
             },
             ..NodeInfo::default()
         };
@@ -102,6 +105,10 @@ impl Network {
                 .map_err(StartError::Switch)?;
         }
         Ok(network)
+    }
+
+    pub(crate) fn switch(&self) -> &Switch {
+        &self.switch
     }
 
     /// Where others can connect, as `id@ip:port`, if this node listens.
