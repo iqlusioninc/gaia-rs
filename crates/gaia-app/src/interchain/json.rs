@@ -11,11 +11,12 @@ use std::sync::LazyLock;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use celestia_proto::extension::RegisteredType;
+use cosmos_sdk_json::compact;
+use cosmos_sdk_types::time;
 use gojson::{Kind, Value};
 use math::{Int, LegacyDec};
 use prost::encoding::{WireType, encode_key, encode_varint};
 use protobuf_wkt::Timestamp;
-use sdk::time;
 use serde::Deserialize;
 
 /// How messages can not be read.
@@ -324,58 +325,19 @@ fn encoded_time(seconds: i64, nanos: i32) -> Vec<u8> {
     prost::Message::encode_to_vec(&timestamp)
 }
 
-/// The fraction of a second with as few groups of three digits as possible.
-fn fraction(nanos: u32) -> String {
-    let mut text = format!(".{nanos:09}");
-    while text.ends_with("000") {
-        text.truncate(text.len() - 3);
-    }
-    if text == "." { String::new() } else { text }
+fn time_read(seconds: i64, nanos: i32) -> Result<Read> {
+    let text = time::format_json_timestamp(seconds, nanos)
+        .ok_or_else(|| Fail::Error("bad Timestamp".to_owned()))?;
+    Ok(Read::bytes(encoded_time(seconds, nanos), quoted(&text)))
 }
 
-fn time_read(seconds: i64, nanos: i32) -> Read {
-    let whole = time::format_rfc3339_nano(&Timestamp { seconds, nanos: 0 });
-    let whole = whole.trim_end_matches('Z');
-    let json = format!("\"{whole}{}Z\"", fraction(nanos.unsigned_abs()));
-    Read::bytes(encoded_time(seconds, nanos), json)
-}
-
-fn duration_read(all: i64) -> Read {
-    let (seconds, nanos) = (all / 1_000_000_000, all % 1_000_000_000);
-    let sign = if all < 0 { "-" } else { "" };
-    let rest = fraction(u32::try_from(nanos.unsigned_abs()).unwrap_or_default());
-    let json = format!("\"{sign}{}{rest}s\"", seconds.unsigned_abs());
-    let nanos = i32::try_from(nanos).unwrap_or_default();
-    Read::bytes(encoded_time(seconds, nanos), json)
-}
-
-/// The JSON in `source` as Go's `json.Marshal` writes a `json.RawMessage`.
-fn compact(source: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(source.len());
-    let (mut is_text, mut i) = (false, 0);
-    while let Some(&byte) = source.get(i) {
-        i += 1;
-        match byte {
-            b'<' | b'>' | b'&' => out.extend(format!("\\u{byte:04x}").bytes()),
-            // U+2028 and U+2029
-            0xe2 if matches!(source.get(i..i + 2), Some([0x80, 0xa8 | 0xa9])) => {
-                let last = source[i + 1] & 0xf;
-                out.extend(format!("\\u202{last:x}").bytes());
-                i += 2;
-            }
-            b'\\' if is_text => {
-                out.push(byte);
-                out.extend(source.get(i));
-                i += 1;
-            }
-            b' ' | b'\t' | b'\r' | b'\n' if !is_text => {}
-            _ => {
-                is_text ^= byte == b'"';
-                out.push(byte);
-            }
-        }
-    }
-    out
+fn duration_read(all: i64) -> Result<Read> {
+    let seconds = all / 1_000_000_000;
+    let nanos =
+        i32::try_from(all % 1_000_000_000).map_err(|_| Fail::Error("bad Duration".to_owned()))?;
+    let text = time::format_json_duration(seconds, nanos)
+        .ok_or_else(|| Fail::Error("bad Duration".to_owned()))?;
+    Ok(Read::bytes(encoded_time(seconds, nanos), quoted(&text)))
 }
 
 const ACCESS_TYPES: [(&str, u64); 3] = [("Nobody", 1), ("Everybody", 3), ("AnyOfAddresses", 4)];
@@ -526,13 +488,13 @@ impl<'s> Reader<'s> {
                 // The years 1 to 9999
                 match parsed {
                     Some((seconds, nanos)) if (FIRST..=LAST).contains(&seconds) => {
-                        time_read(seconds, nanos)
+                        time_read(seconds, nanos)?
                     }
                     _ => return fail("bad Timestamp"),
                 }
             }
             Shape::Duration => {
-                duration_read(time::parse_duration(text(value)?).map_err(Fail::Error)?)
+                duration_read(time::parse_duration(text(value)?).map_err(Fail::Error)?)?
             }
             Shape::AccessType => {
                 let Kind::String(name) = &value.kind else {
@@ -676,8 +638,8 @@ impl<'s> Reader<'s> {
                 Read::bytes(bytes, [b"{", fields.as_slice(), b"}"].concat())
             }
             Shape::Any => Read::bytes(vec![], ""),
-            Shape::Time => time_read(FIRST, 0),
-            Shape::Duration => duration_read(0),
+            Shape::Time => time_read(FIRST, 0)?,
+            Shape::Duration => duration_read(0)?,
             Shape::Bytes | Shape::Raw => Read::bytes(vec![], "null"),
             Shape::Hex | Shape::String => Read::bytes(vec![], "\"\""),
             Shape::AccessType => Read::number(0, "\"Unspecified\"".into()),
@@ -791,4 +753,43 @@ fn encode(number: u32, wire: Wire) -> Vec<u8> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod time_tests {
+    use super::*;
+
+    #[test]
+    fn interchain_time_wire_and_json() -> Result<()> {
+        for (nanos, json) in [
+            (0, "\"1969-12-31T23:59:59Z\""),
+            (1_000_000, "\"1969-12-31T23:59:59.001Z\""),
+            (120_300_000, "\"1969-12-31T23:59:59.120300Z\""),
+            (10, "\"1969-12-31T23:59:59.000000010Z\""),
+        ] {
+            let parsed = time_read(-1, nanos)?;
+            assert_eq!(parsed.json, json.as_bytes());
+            let Wire::Bytes(wire) = parsed.wire else {
+                return fail("expected timestamp bytes");
+            };
+            assert_eq!(wire, encoded_time(-1, nanos));
+        }
+        assert!(time_read(0, -1).is_err());
+        assert!(time_read(0, 1_000_000_000).is_err());
+        for (value, json) in [
+            (-1_000_000, "\"-0.001s\""),
+            (-2_000_000_001, "\"-2.000000001s\""),
+            (i64::MIN, "\"-9223372036.854775808s\""),
+        ] {
+            let parsed = duration_read(value)?;
+            assert_eq!(parsed.json, json.as_bytes());
+            let Wire::Bytes(wire) = parsed.wire else {
+                return fail("expected duration bytes");
+            };
+            let t = <Timestamp as prost::Message>::decode(wire.as_slice())
+                .map_err(|e| Fail::Error(e.to_string()))?;
+            assert_eq!(time::unix_nanos(t.seconds, t.nanos), i128::from(value));
+        }
+        Ok(())
+    }
 }

@@ -30,6 +30,8 @@ mod vm;
 use celestia_core_proto::abci::Event;
 use celestia_proto::Any;
 use celestia_proto::cosmos::base::v1beta1::Coin;
+use cosmos_sdk_store::wasmd::{self, STORE, storage_prefix};
+use cosmos_sdk_wasmd::GAS_MULTIPLIER;
 use cosmwasm_std::Binary;
 use kvstore::GasMeter;
 use prost::Message;
@@ -49,16 +51,13 @@ use self::vm::{ContractInstance, Host, Keys, Owner};
 use crate::go_json;
 use crate::router::Router;
 
-const STORE: &str = "wasm";
-/// The VM's gas for one unit of the SDK's (`DefaultGasMultiplier`).
-const GAS_MULTIPLIER: u64 = 140_000;
 /// `DefaultInstanceCost`.
-const INSTANCE_COST: u64 = 60_000;
+const INSTANCE_COST: u64 = cosmos_sdk_wasmd::events::setup_cost(false);
 /// What storing a byte of code costs in the VM.
 const COMPILE_COST: u64 = 3 * GAS_MULTIPLIER;
 /// `DefaultInstanceCostDiscount`, for pinned codes and replies. Gaia does not
 /// give it to a transaction's later calls of a contract.
-const PINNED_INSTANCE_COST: u64 = 2_000;
+const PINNED_INSTANCE_COST: u64 = cosmos_sdk_wasmd::events::setup_cost(true);
 const MAX_CALL_DEPTH: u32 = 100;
 /// What a call from a contract may take of the stack, in bytes, and by how much
 /// the stack grows if there is less.
@@ -233,28 +232,18 @@ pub(crate) fn execute_failed(log: &str) -> SdkError {
 /// Like Go's `json.Marshal`, which also escapes what is special in HTML.
 pub(crate) fn go_json(value: &impl Serialize) -> Result<Vec<u8>> {
     let json = serde_json::to_string(value).map_err(|e| errors::json_marshal(e.to_string()))?;
-    Ok(escape_html(&json).into_bytes())
-}
-
-fn escape_html(json: &str) -> String {
-    let mut escaped = String::with_capacity(json.len());
-    for c in json.chars() {
-        match c {
-            // Only strings can contain these.
-            '<' | '>' | '&' | '\u{2028}' | '\u{2029}' => {
-                escaped.push_str(&format!("\\u{:04x}", u32::from(c)));
-            }
-            _ => escaped.push(c),
-        }
-    }
-    escaped
+    Ok(
+        cosmos_sdk_json::escape_encoded(json, cosmos_sdk_json::Escaping::Go)
+            .into_owned()
+            .into_bytes(),
+    )
 }
 
 /// The time of the block. It is far below 0 in a state that was just restored,
 /// which has none.
 fn nanoseconds(ctx: &Context<'_>) -> i128 {
     let time = &ctx.header.time;
-    i128::from(time.seconds) * 1_000_000_000 + i128::from(time.nanos)
+    cosmos_sdk_types::time::unix_nanos(time.seconds, time.nanos)
 }
 
 /// `Env`, in Go's order.
@@ -380,17 +369,8 @@ fn consume_vm_gas(ctx: &mut Context<'_>, used: u64) -> sdk::Result<()> {
     Ok(())
 }
 
-fn code_key(prefix: u8, code_id: u64) -> Vec<u8> {
-    [&[prefix][..], &code_id.to_be_bytes()].concat()
-}
-
-/// `GetContractStorePrefix`.
-fn storage_prefix(contract: &[u8]) -> Vec<u8> {
-    [&[3], contract].concat()
-}
-
 fn find_contract(ctx: &mut Context<'_>, contract: &[u8]) -> Result<Option<ContractInfo>> {
-    let info = ctx.get(STORE, &[&[2], contract].concat())?;
+    let info = ctx.get(STORE, &wasmd::contract_key(contract))?;
     info.as_deref().map(decode_stored).transpose()
 }
 
@@ -409,7 +389,7 @@ fn no_contract(addr: String) -> Failure {
 }
 
 fn get_code(ctx: &mut Context<'_>, code_id: u64) -> Result<CodeInfo> {
-    let Some(info) = ctx.get(STORE, &code_key(1, code_id))? else {
+    let Some(info) = ctx.get(STORE, &wasmd::code_key(code_id))? else {
         return Err(Failure {
             error: wasm_error(28, &format!("code id {code_id}")),
             kind: FailureKind::System(cosmwasm_std::SystemError::NoSuchCode { code_id }),
@@ -423,7 +403,7 @@ fn decode_stored<M: Message + Default>(stored: &[u8]) -> Result<M> {
 }
 
 fn is_pinned(ctx: &mut Context<'_>, code_id: u64) -> sdk::Result<bool> {
-    ctx.has(STORE, &code_key(7, code_id))
+    ctx.has(STORE, &wasmd::pin_key(code_id))
 }
 
 /// `SetupContractCost`, for a call that is not a reply.
@@ -435,42 +415,25 @@ fn setup_cost(ctx: &mut Context<'_>, code_id: u64) -> sdk::Result<u64> {
     })
 }
 
-/// `eventAttributeCosts`. `free` is what is left of the bytes that cost
-/// nothing.
-fn attribute_costs(attributes: &[Attribute], free: &mut u64) -> u64 {
-    let bytes: usize = attributes.iter().map(|a| a.key.len() + a.value.len()).sum();
-    let bytes = bytes as u64;
-    let paid = bytes.saturating_sub(*free);
-    *free = free.saturating_sub(bytes);
-    paid + 10 * attributes.len() as u64
+fn fields(attributes: &[Attribute]) -> impl Iterator<Item = (&str, &str)> {
+    attributes
+        .iter()
+        .map(|a| (a.key.as_str(), a.value.as_str()))
 }
 
-/// `EventCosts`.
 fn event_costs(attributes: &[Attribute], events: &[response::Event]) -> u64 {
-    let mut free = 100;
-    let mut gas = attribute_costs(attributes, &mut free);
-    for event in events {
-        gas += 20 + event.kind.len() as u64 + attribute_costs(&event.attributes, &mut free);
-    }
-    gas
+    cosmos_sdk_wasmd::events::event_costs(
+        fields(attributes),
+        events
+            .iter()
+            .map(|event| (event.kind.as_str(), fields(&event.attributes))),
+    )
 }
 
-/// `contractSDKEventAttributes`.
 fn contract_event(kind: &str, contract: &str, attributes: &[Attribute]) -> Result<Event> {
-    let mut all = vec![("_contract_address", contract)];
-    for Attribute { key, value } in attributes {
-        let key = key.trim();
-        if key.is_empty() {
-            let log = format!("Empty attribute key. Value: {value}");
-            return Err(wasm_error(21, &log).into());
-        }
-        if key.starts_with('_') {
-            let log = format!("Attribute key starts with reserved prefix _: '{key}'");
-            return Err(wasm_error(21, &log).into());
-        }
-        all.push((key, value.trim()));
-    }
-    Ok(sdk::event::event(kind, all))
+    let attrs = cosmos_sdk_wasmd::events::contract_attributes(contract, fields(attributes))
+        .map_err(|reason| wasm_error(21, &reason.to_string()))?;
+    Ok(sdk::event::event(kind, attrs))
 }
 
 /// `BankCoinTransferrer.TransferCoins`.
@@ -623,12 +586,8 @@ impl Router<'_> {
         }
         let mut events = vec![];
         for event in &response.events.0 {
-            let kind = event.kind.trim();
-            if kind.len() <= 2 {
-                let log = format!("Event type too short: '{kind}'");
-                return Err(wasm_error(21, &log).into());
-            }
-            let kind = format!("wasm-{kind}");
+            let kind = cosmos_sdk_wasmd::events::custom_type(&event.kind)
+                .map_err(|reason| wasm_error(21, &reason.to_string()))?;
             events.push(contract_event(&kind, &address, &event.attributes)?);
         }
         ctx.events.emit_all(events);

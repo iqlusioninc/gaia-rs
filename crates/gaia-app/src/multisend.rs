@@ -1,11 +1,8 @@
-//! `MsgMultiSend`, which Gaia makes more expensive the more recipients it has.
-//! The rest is that of cosmos-sdk v0.53, which creates the recipients' accounts
-//! before it moves any coins. The shared one is that of v0.50.
+//! Gaia caps recipients and charges a quadratic surcharge. The shared
+//! keeper selects upstream v0.53 account, balance and event order.
 
-use celestia_proto::cosmos::bank::v1beta1::{Input, MsgMultiSend, MsgMultiSendResponse, Output};
-use sdk::coins::Coins;
+use celestia_proto::cosmos::bank::v1beta1::{MsgMultiSend, MsgMultiSendResponse};
 use sdk::error::sdk as errors;
-use sdk::event::event;
 use sdk::{Context, Result};
 use x_bank::msgs;
 
@@ -27,59 +24,13 @@ pub(crate) fn multi_send(
         .consume(surcharge, "MultiSend quadratic surcharge")
         .map_err(|_| errors::out_of_gas("MultiSend quadratic surcharge"))?;
 
-    let input = match msg.inputs.as_slice() {
-        [] => return Err(msgs::errors::no_inputs()),
-        [input] => input,
-        _ => return Err(msgs::errors::multiple_senders()),
-    };
-    if msg.outputs.is_empty() {
-        return Err(msgs::errors::no_outputs());
-    }
-    msgs::validate_input_outputs(input, &msg.outputs)?;
-    msgs::is_send_enabled_coins(ctx, &Coins::from_proto(&input.coins)?)?;
-    for output in &msg.outputs {
-        if x_bank::is_blocked(&x_auth::parse_bech32(&output.address)?) {
-            return Err(errors::unauthorized(format!(
-                "{} is not allowed to receive funds",
-                output.address
-            )));
-        }
-    }
-    move_coins(ctx, input, &msg.outputs)?;
-    Ok(MsgMultiSendResponse {})
-}
-
-/// `InputOutputCoins`.
-fn move_coins(ctx: &mut Context<'_>, input: &Input, outputs: &[Output]) -> Result<()> {
-    let sender = x_auth::parse_bech32(&input.address)?;
-    let from_sender = || ("sender", input.address.clone());
-    ctx.events.emit(event("message", [from_sender()]));
-    for output in outputs {
-        let recipient = x_auth::parse_bech32(&output.address)?;
-        if !x_auth::has_account(ctx, &recipient)? {
-            let account = x_auth::new_account_with_address(ctx, &recipient)?;
-            x_auth::set_account(ctx, &account)?;
-        }
-    }
-    x_bank::sub_unlocked_coins(ctx, &sender, &Coins::from_proto(&input.coins)?)?;
-    for output in outputs {
-        let coins = Coins::from_proto(&output.coins)?;
-        x_bank::add_coins(ctx, &x_auth::parse_bech32(&output.address)?, &coins)?;
-        ctx.events.emit(event(
-            "transfer",
-            [
-                ("recipient", output.address.clone()),
-                from_sender(),
-                ("amount", coins.to_string()),
-            ],
-        ));
-    }
-    Ok(())
+    msgs::handle_multi_send(ctx, msg)
 }
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "tests fail by panicking")]
 mod tests {
+    use celestia_proto::cosmos::bank::v1beta1::{Input, Output};
     use sdk::coins::Coin;
 
     use super::*;
@@ -101,6 +52,99 @@ mod tests {
             }],
             outputs: recipients.iter().map(output).collect(),
         }
+    }
+
+    /// A transfer rewrites a pre-migration balance in the current encoding.
+    #[test]
+    fn multisend_spends_a_legacy_balance_and_writes_plain_amounts() {
+        use prost::Message as _;
+
+        let stores = &mut stores();
+        let ctx = &mut context(stores);
+        delegate(ctx);
+        let key = x_bank::balance_key(&SENDER, "uatom");
+        let legacy = Coin::new("uatom", 4000).to_proto().encode_to_vec();
+        ctx.set(x_bank::STORE_KEY, key.clone(), legacy).unwrap();
+        multi_send(ctx, &message(&[[8; 20], [9; 20]])).unwrap();
+        let stored = ctx.get(x_bank::STORE_KEY, &key).unwrap();
+        assert_eq!(stored.as_deref(), Some(b"3990".as_slice()));
+        for recipient in [[8; 20], [9; 20]] {
+            let received = x_bank::get_balance(ctx, &recipient, "uatom").unwrap();
+            assert_eq!(received, Coin::new("uatom", 5));
+        }
+    }
+
+    /// Upstream prepares multi-send recipients before the debit. For a
+    /// single send a failed debit must leave the new recipient absent.
+    #[test]
+    fn single_send_creates_the_account_only_after_a_successful_payment() {
+        use celestia_proto::cosmos::bank::v1beta1::MsgSend;
+
+        let stores = &mut stores();
+        let ctx = &mut context(stores);
+        delegate(ctx);
+        ctx.events.take();
+        let recipient = [9; 20];
+        let address = x_auth::bech32(&recipient).unwrap();
+        let mut msg = MsgSend {
+            from_address: x_auth::bech32(&SENDER).unwrap(),
+            to_address: address.to_ascii_uppercase(),
+            amount: vec![Coin::new("uatom", 4_001).to_proto()],
+        };
+        let error = msgs::handle_send(ctx, &msg).unwrap_err();
+        assert_eq!(error.code, 5);
+        assert!(!x_auth::has_account(ctx, &recipient).unwrap());
+        assert_eq!(ctx.events.len(), 0);
+
+        msg.amount[0] = Coin::new("uatom", 4_000).to_proto();
+        msgs::handle_send(ctx, &msg).unwrap();
+        assert!(x_auth::has_account(ctx, &recipient).unwrap());
+        let received = x_bank::get_balance(ctx, &recipient, "uatom").unwrap();
+        assert_eq!(received, Coin::new("uatom", 4_000));
+        let events = ctx.events.take();
+        let kinds: Vec<_> = events.iter().map(|e| e.r#type.as_str()).collect();
+        assert_eq!(
+            kinds,
+            ["coin_spent", "coin_received", "transfer", "message"]
+        );
+        assert_eq!(events[2].attributes[0].value, address);
+    }
+
+    #[test]
+    fn disabled_sends_leave_accounts_untouched_and_keep_the_surcharge() {
+        use celestia_proto::cosmos::bank::v1beta1::MsgSend;
+
+        let stores = &mut stores();
+        let ctx = &mut context(stores);
+        delegate(ctx);
+        ctx.events.take();
+        let recipient = [9; 20];
+        let msg = MsgSend {
+            from_address: x_auth::bech32(&SENDER).unwrap(),
+            to_address: x_auth::bech32(&recipient).unwrap(),
+            amount: vec![Coin::new("uatom", 5).to_proto()],
+        };
+        x_bank::set_send_enabled(ctx, "uatom", false).unwrap();
+        let before = ctx.gas.consumed();
+        let error = msgs::handle_send(ctx, &msg).unwrap_err();
+        assert_eq!((error.codespace, error.code), ("bank", 5));
+        let single = ctx.gas.consumed() - before;
+        let before = ctx.gas.consumed();
+        let error = multi_send(ctx, &message(&[recipient, recipient])).unwrap_err();
+        assert_eq!((error.codespace, error.code), ("bank", 5));
+        assert_eq!(ctx.gas.consumed() - before, single + 4 * super::GAS_FACTOR);
+        assert_eq!(ctx.events.len(), 0);
+        assert!(!x_auth::has_account(ctx, &recipient).unwrap());
+        assert_eq!(
+            x_bank::get_balance(ctx, &SENDER, "uatom").unwrap(),
+            Coin::new("uatom", 4_000)
+        );
+        x_bank::set_send_enabled(ctx, "uatom", true).unwrap();
+        msgs::handle_send(ctx, &msg).unwrap();
+        assert_eq!(
+            x_bank::get_balance(ctx, &recipient, "uatom").unwrap(),
+            Coin::new("uatom", 5)
+        );
     }
 
     #[test]
@@ -131,6 +175,56 @@ mod tests {
                 "transfer"
             ]
         );
+    }
+
+    #[test]
+    fn repeated_recipients_keep_their_original_address_spelling() {
+        let stores = &mut stores();
+        let ctx = &mut context(stores);
+        delegate(ctx);
+        ctx.events.take();
+        let to = [8; 20];
+        let mut msg = message(&[to, to]);
+        msg.outputs[0].address.make_ascii_uppercase();
+        multi_send(ctx, &msg).unwrap();
+        let events = ctx.events.take();
+        let addresses: Vec<_> = events
+            .iter()
+            .filter(|event| event.r#type == "transfer")
+            .map(|event| event.attributes[0].value.as_str())
+            .collect();
+        assert_eq!(
+            addresses,
+            [
+                msg.outputs[0].address.as_str(),
+                msg.outputs[1].address.as_str()
+            ]
+        );
+        assert_eq!(
+            x_bank::get_balance(ctx, &to, "uatom").unwrap(),
+            Coin::new("uatom", 10)
+        );
+    }
+
+    /// Check the upstream order on the message cache, before the caller
+    /// rolls back the failed transaction.
+    #[test]
+    fn recipients_are_prepared_even_when_the_debit_fails() {
+        let stores = &mut stores();
+        let ctx = &mut context(stores);
+        delegate(ctx);
+        ctx.events.take();
+        let to = [9; 20];
+        let mut msg = message(&[to]);
+        let amount = Coin::new("uatom", 4_001).to_proto();
+        msg.inputs[0].coins = vec![amount.clone()];
+        msg.outputs[0].coins = vec![amount];
+        let error = multi_send(ctx, &msg).unwrap_err();
+        assert_eq!(error.code, 5);
+        assert!(x_auth::has_account(ctx, &to).unwrap());
+        assert_eq!(ctx.events.len(), 1);
+        assert_eq!(ctx.events.events()[0].r#type, "message");
+        assert!(x_bank::get_balance(ctx, &to, "uatom").unwrap().is_zero());
     }
 
     #[test]

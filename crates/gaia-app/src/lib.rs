@@ -4,9 +4,9 @@
 //! yet, and checks transactions for the mempool. Always
 //! compare the app hash with the next header's before [`App::commit`].
 //!
-//! The cosmos-sdk modules come from celestia-rs, which ports Celestia's SDK
-//! fork. They run with the rules of celestia-app v12, the first version on
-//! upstream cosmos-sdk v0.53, which Gaia v29 uses as well.
+//! Gaia v29 uses the upstream Cosmos SDK v0.53.9. Shared keepers resolve
+//! its rules at startup, independently of the app version used by the
+//! Celestia compatibility layer.
 
 mod accounts;
 mod checks;
@@ -57,7 +57,11 @@ use sdk::error::sdk as errors;
 use sdk::store::{Kind, MultiStore};
 use sdk::{Context, ExecMode, Header, Result};
 
-/// The celestia-app version whose rules the shared modules run with.
+/// Exact SDK in Gaia's Go module graph.
+pub use gaia_state::SDK_VERSION;
+
+/// Select the Celestia compatibility paths for app-level gates such as
+/// message encoding. The SDK itself is selected by [`SDK_VERSION`].
 const SHARED_MODULE_RULES: u64 = 12;
 
 /// `orderBeginBlockers`, without the modules that have no begin blocker.
@@ -142,6 +146,49 @@ impl From<Executed> for ResponseFinalizeBlock {
     }
 }
 
+// A matching height alone cannot identify the state the block builds on.
+// Check before pre-block upgrades or any change to the cached stores.
+fn check_parent(stores: &MultiStore, header: &Header) -> Result<()> {
+    let height = stores.version();
+    if height.checked_add(1) != Some(header.height) {
+        return Err(errors::logic(format!(
+            "block {} does not follow the state at {height}",
+            header.height
+        )));
+    }
+    // The first block has no committed parent.
+    if height > 0 && header.app_hash != stores.working_hash()? {
+        return Err(errors::logic(format!(
+            "block {} has a different parent app hash at {height}",
+            header.height
+        )));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_block_must_follow_the_same_state_at_the_same_height() -> Result<()> {
+    let mut stores = MultiStore::new();
+    stores.mount("bank", Kind::Iavl)?;
+    let commit = stores.commit()?;
+    let mut header = Header {
+        height: commit.version + 1,
+        app_hash: commit.hash.to_vec(),
+        ..Header::default()
+    };
+    check_parent(&stores, &header)?;
+    header.app_hash[0] ^= 1;
+    assert!(check_parent(&stores, &header).is_err());
+    header.app_hash.clear();
+    assert!(check_parent(&stores, &header).is_err());
+    header.app_hash = commit.hash.to_vec();
+    header.height = commit.version;
+    assert!(check_parent(&stores, &header).is_err());
+    assert_eq!(stores.version(), commit.version);
+    assert_eq!(stores.working_hash()?, commit.hash);
+    Ok(())
+}
+
 /// The application, at some height.
 #[derive(Debug)]
 pub struct App {
@@ -170,7 +217,12 @@ impl App {
         for name in stores {
             ms.mount(name, Kind::Iavl)?;
         }
-        ms.load_latest_version()?;
+        let commit = ms.load_latest_version()?;
+        if commit.version > 0 && ms.working_hash()? != commit.hash {
+            return Err(errors::io(
+                "mounted store roots disagree with the last commit",
+            ));
+        }
         Ok(Self {
             stores: ms,
             contracts: wasm::Contracts::new(dir.to_owned()),
@@ -219,13 +271,7 @@ impl App {
         if self.uncommitted.is_some() {
             return Err(errors::logic("the last block was not committed"));
         }
-        if block.header.height != self.height() + 1 {
-            return Err(errors::logic(format!(
-                "block {} does not follow the state at {}",
-                block.header.height,
-                self.height()
-            )));
-        }
+        check_parent(&self.stores, &block.header)?;
 
         UNSUPPORTED.take();
         sdk::version::set_app_version(SHARED_MODULE_RULES);
@@ -249,7 +295,7 @@ impl App {
         }
 
         // `orderEndBlockers`, without the modules that have no end blocker.
-        let router = router::Router::new(&self.contracts, None, block_gas.consumed);
+        let router = router::Router::new(&self.contracts, None, block_gas.consumed());
         x_gov::end_block(ctx, &router).map_err(|e| in_module("gov", e))?;
         let validator_updates = x_staking::end_block(ctx).map_err(|e| in_module("staking", e))?;
         x_feegrant::end_block(ctx).map_err(|e| in_module("feegrant", e))?;
@@ -415,6 +461,8 @@ const MAX_METADATA_LEN: usize = 10_200;
 /// The shared crates use Celestia's messages and address prefixes unless told
 /// otherwise.
 fn configure_shared_crates() -> Result<()> {
+    sdk::version::set_sdk_source(sdk::version::SdkSource::Fixed(SDK_VERSION))
+        .map_err(errors::logic)?;
     celestia_proto::extension::register_with(MESSAGES, REPLACED).map_err(errors::logic)?;
     celestia_proto::extension::replace_registry(interchain::registry()).map_err(errors::logic)?;
     sdk::address::set_prefixes(sdk::address::Prefixes {
@@ -427,17 +475,9 @@ fn configure_shared_crates() -> Result<()> {
         .map_err(|_| errors::logic("other module accounts are in use"))?;
     x_gov::keeper::set_max_metadata_len(MAX_METADATA_LEN)
         .map_err(|_| errors::logic("another limit for metadata is in use"))?;
-    x_gov::keeper::set_keeps_error_texts(true)
-        .map_err(|_| errors::logic("errors of proposals are shortened"))?;
     x_ibc::commitment::set_checks_as_v10(true)
         .map_err(|_| errors::logic("proofs are checked as in ibc-go v8"))?;
-    x_staking::msgs::set_unlimited_commission(true)
-        .map_err(|_| errors::logic("commissions are limited"))?;
-    x_ante::signing::set_descriptors(&DESCRIPTORS).map_err(errors::logic)?;
-    x_ante::set_sdk_v053(true)
-        .map_err(|_| errors::logic("signatures are those of another cosmos-sdk"))?;
-    grpc_query::set_sdk_v053(true)
-        .map_err(|_| errors::logic("queries are those of another cosmos-sdk"))
+    x_ante::signing::set_descriptors(&DESCRIPTORS).map_err(errors::logic)
 }
 
 /// `StakingKeeper.SetHooks` in Gaia's order.

@@ -1,18 +1,14 @@
-//! `x/slashing`'s begin blocker. Celestia moved the bitmap of missed blocks to
-//! another key, so the shared one does not find Gaia's.
+//! Gaia's x/slashing begin blocker. The shared SDK supplies the window
+//! cursor, key layout and bitmap codec. Gaia owns the events and penalties.
 
+use cosmos_sdk_slashing::{Chunk, MissedBlocks, SigningWindow, VoteUpdate};
 use sdk::error::sdk as errors;
 use sdk::event::event;
 use sdk::{Context, Result};
 use x_slashing::STORE_KEY;
 use x_staking::addr::cons_to_string;
 
-const MISSED_BLOCKS: u8 = 2;
-/// Bits in a chunk of the bitmap.
-const CHUNK_BITS: i64 = 1024;
-/// A chunk is stored as its number of bits, then big-endian words of 64 bits.
-const CHUNK_HEADER: usize = 8;
-const CHUNK_LEN: usize = CHUNK_HEADER + 1024 / 8;
+const MISSED: MissedBlocks = MissedBlocks::for_sdk(crate::SDK_VERSION);
 
 pub(crate) fn begin_block(ctx: &mut Context<'_>) -> Result<()> {
     for vote in ctx.vote_infos.clone() {
@@ -32,14 +28,17 @@ fn handle_signature(ctx: &mut Context<'_>, address: &[u8], power: i64, missed: b
         .ok_or_else(x_slashing::errors::no_signing_info_found)?;
     let params = x_slashing::get_params(ctx)?;
     let window = params.signed_blocks_window;
-    let index = info
-        .index_offset
-        .checked_rem(window)
+    let vote = MISSED
+        .position(
+            window,
+            ctx.header.height,
+            info.start_height,
+            info.index_offset,
+        )
         .ok_or_else(|| errors::logic("the window of signed blocks is empty"))?;
-    info.index_offset += 1;
-    if set_missed(ctx, address, index, missed)? {
-        info.missed_blocks_counter += if missed { 1 } else { -1 };
-    }
+    info.index_offset = vote.next_offset;
+    let update = set_missed(ctx, address, vote.index, info.missed_blocks_counter, missed)?;
+    info.missed_blocks_counter = update.counter;
 
     let name = cons_to_string(address)?;
     let height = ctx.header.height;
@@ -54,11 +53,16 @@ fn handle_signature(ctx: &mut Context<'_>, address: &[u8], power: i64, missed: b
         ));
     }
 
-    let max_missed = window - params.min_signed_per_window_blocks()?;
-    if height > info.start_height + window && info.missed_blocks_counter > max_missed {
-        // The stake that signed the last block is that of the block before.
+    let signing = SigningWindow {
+        start_height: info.start_height,
+        size: window,
+        min_signed: params.min_signed_per_window_blocks()?,
+    };
+    if let Some(distribution_height) =
+        signing.distribution_height(height, info.missed_blocks_counter)
+    {
         let fraction = &params.slash_fraction_downtime;
-        let burned = x_staking::slash(ctx, address, height - 2, power, fraction)?;
+        let burned = x_staking::slash(ctx, address, distribution_height, power, fraction)?;
         ctx.events.emit(event(
             "slash",
             [
@@ -74,7 +78,7 @@ fn handle_signature(ctx: &mut Context<'_>, address: &[u8], power: i64, missed: b
             sdk::time::add_duration(&ctx.header.time, &params.downtime_jail_duration);
         info.missed_blocks_counter = 0;
         info.index_offset = 0;
-        let mut chunks = ctx.prefix_iter(STORE_KEY, &bitmap_key(address))?;
+        let mut chunks = ctx.prefix_iter(STORE_KEY, &bitmap_key(address)?)?;
         while let Some((key, _)) = chunks.next(ctx)? {
             ctx.delete(STORE_KEY, &key)?;
         }
@@ -89,33 +93,37 @@ fn is_jailed(ctx: &mut Context<'_>, address: &[u8]) -> Result<bool> {
 }
 
 /// `ValidatorMissedBlockBitmapPrefixKey`.
-fn bitmap_key(address: &[u8]) -> Vec<u8> {
-    [&[MISSED_BLOCKS], &*sdk::codec::length_prefixed(address)].concat()
+fn bitmap_key(address: &[u8]) -> Result<Vec<u8>> {
+    MISSED
+        .validator_prefix(address)
+        .map_err(|e| errors::logic(e.to_string()))
 }
 
-/// Records whether a validator missed the block at `index` of the window.
-/// Returns whether that differs from what was recorded there.
-fn set_missed(ctx: &mut Context<'_>, address: &[u8], index: i64, missed: bool) -> Result<bool> {
-    let mut key = bitmap_key(address);
-    key.extend((index / CHUNK_BITS).to_le_bytes());
-    let mut chunk = ctx.get(STORE_KEY, &key)?.unwrap_or_else(|| {
-        let mut chunk = vec![0; CHUNK_LEN];
-        chunk[..CHUNK_HEADER].copy_from_slice(&CHUNK_BITS.to_be_bytes());
-        chunk
-    });
-    let bit = usize::try_from(index % CHUNK_BITS).map_err(|e| errors::logic(e.to_string()))?;
-    // The bytes of a word are in reverse order.
-    let byte = CHUNK_HEADER + ((bit / 8) ^ 7);
-    let mask = 1 << (bit % 8);
-    if chunk.len() != CHUNK_LEN {
-        return Err(errors::logic("failed to decode bitmap chunk"));
+/// Record the vote, writing only when it differs from the previous window.
+fn set_missed(
+    ctx: &mut Context<'_>,
+    address: &[u8],
+    index: i64,
+    counter: i64,
+    missed: bool,
+) -> Result<VoteUpdate> {
+    let key = MISSED
+        .key(address, index)
+        .map_err(|e| errors::logic(e.to_string()))?;
+    let stored = ctx.get(STORE_KEY, &key)?;
+    let mut chunk = stored
+        .as_deref()
+        .map(Chunk::from_fixed)
+        .transpose()
+        .map_err(|e| errors::logic(e.to_string()))?
+        .unwrap_or_default();
+    let update = MISSED
+        .record_bitmap(&mut chunk, index, counter, missed)
+        .map_err(|e| errors::logic(e.to_string()))?;
+    if update.write_vote {
+        ctx.set(STORE_KEY, key, chunk.encode())?;
     }
-    if (chunk[byte] & mask != 0) == missed {
-        return Ok(false);
-    }
-    chunk[byte] ^= mask;
-    ctx.set(STORE_KEY, key, chunk)?;
-    Ok(true)
+    Ok(update)
 }
 
 #[cfg(test)]
@@ -134,7 +142,9 @@ mod tests {
     const DELEGATOR: [u8; 20] = [1; 20];
 
     fn missed_chunks(ctx: &mut Context<'_>, address: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)> {
-        let mut chunks = ctx.prefix_iter(STORE_KEY, &bitmap_key(address)).unwrap();
+        let mut chunks = ctx
+            .prefix_iter(STORE_KEY, &bitmap_key(address).unwrap())
+            .unwrap();
         let mut found = vec![];
         while let Some(chunk) = chunks.next(ctx).unwrap() {
             found.push(chunk);
@@ -142,16 +152,39 @@ mod tests {
         found
     }
 
+    /// Gaia's own begin blocker and the shared keeper hooks see the same
+    /// keys on all workers, independent of the app version in the header.
+    #[test]
+    fn keeper_hooks_use_the_upstream_layout() {
+        crate::configure_shared_crates().unwrap();
+        let address = [9; 20];
+        assert_eq!(sdk::version::sdk_version(1), crate::SDK_VERSION);
+        assert_eq!(
+            x_slashing::missed_bitmap_key(&address, 1),
+            MISSED.key(&address, 1025).unwrap()
+        );
+        let worker = std::thread::spawn(|| sdk::version::sdk_version(9));
+        assert_eq!(worker.join().unwrap(), crate::SDK_VERSION);
+    }
+
     #[test]
     fn stores_missed_blocks_as_go_does() {
         let stores = &mut stores();
         let ctx = &mut context(stores);
         let address = [9; 20];
-        assert!(!set_missed(ctx, &address, 1024 + 65, false).unwrap());
+        let at = 1024 + 65;
+        let signed = set_missed(ctx, &address, at, 0, false).unwrap();
+        assert!(!signed.write_vote);
+        assert!(signed.write_signing_info);
+        assert_eq!(signed.counter, 0);
         assert!(missed_chunks(ctx, &address).is_empty());
 
-        assert!(set_missed(ctx, &address, 1024 + 65, true).unwrap());
-        assert!(!set_missed(ctx, &address, 1024 + 65, true).unwrap());
+        let missed = set_missed(ctx, &address, at, signed.counter, true).unwrap();
+        assert!(missed.write_vote);
+        assert_eq!(missed.counter, 1);
+        let repeated = set_missed(ctx, &address, at, missed.counter, true).unwrap();
+        assert!(!repeated.write_vote);
+        assert_eq!(repeated.counter, 1);
         // `[0x02, length, address, chunk 1]`, with bit 1 of the second word.
         let key = [&[2, 20], &address[..], &[1, 0, 0, 0, 0, 0, 0, 0]].concat();
         let mut chunk = vec![0; 136];
@@ -160,15 +193,14 @@ mod tests {
         assert_eq!(missed_chunks(ctx, &address), [(key.clone(), chunk.clone())]);
 
         // A cleared chunk is not deleted.
-        assert!(set_missed(ctx, &address, 1024 + 65, false).unwrap());
+        let cleared = set_missed(ctx, &address, at, repeated.counter, false).unwrap();
+        assert!(cleared.write_vote);
+        assert_eq!(cleared.counter, 0);
         chunk[8 + 15] = 0;
         assert_eq!(missed_chunks(ctx, &address), [(key, chunk)]);
     }
 
-    #[test]
-    fn jails_a_validator_that_misses_too_many_blocks() {
-        let stores = &mut stores();
-        let ctx = &mut context(stores);
+    fn bonded_validator(ctx: &mut Context<'_>, window: i64, required_percent: i64) -> Vec<u8> {
         // Enough for a voting power of 1.
         let stake = 1_000_000;
         let operator = delegate(ctx);
@@ -187,8 +219,8 @@ mod tests {
         let address = key.address().unwrap();
         let percent = |n: i64| LegacyDec::from_int_with_prec(&n.into(), 2).unwrap();
         let params = x_slashing::Params {
-            signed_blocks_window: 4,
-            min_signed_per_window: percent(50),
+            signed_blocks_window: window,
+            min_signed_per_window: percent(required_percent),
             downtime_jail_duration: Duration {
                 seconds: 600,
                 nanos: 0,
@@ -198,12 +230,33 @@ mod tests {
         };
         x_slashing::set_params(ctx, &params).unwrap();
 
+        address.to_vec()
+    }
+
+    #[test]
+    fn downtime_uses_go_height_arithmetic() {
+        let stores = &mut stores();
+        let ctx = &mut context(stores);
+        let address = bonded_validator(ctx, i64::MAX, 100);
+        // Go's int64 minimum height wraps. The first miss exceeds the
+        // allowance for a validator required to sign every block.
+        ctx.header.height = 11;
+        handle_signature(ctx, &address, 1, true).unwrap();
+        assert!(is_jailed(ctx, &address).unwrap());
+        assert!(missed_chunks(ctx, &address).is_empty());
+    }
+
+    #[test]
+    fn jails_a_validator_that_misses_too_many_blocks() {
+        let stores = &mut stores();
+        let ctx = &mut context(stores);
+        let address = bonded_validator(ctx, 4, 50);
         // Bonded at height 10, with a window of 4 blocks of which 2 may be missed.
         let mut vote = |height, block_id_flag| {
             ctx.header.height = height;
             ctx.vote_infos = vec![VoteInfo {
                 validator: Some(Validator {
-                    address: address.to_vec(),
+                    address: address.clone(),
                     power: 1,
                 }),
                 block_id_flag,

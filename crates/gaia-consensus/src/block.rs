@@ -35,7 +35,7 @@ impl Proposed {
         let mut block = gogo_decode::<pb::Block>(bytes).map_err(|e| Error::msg(e.to_string()))?;
         if let Some(data) = &mut block.data {
             data.square_size = 0;
-            data.hash = merkle_root(&data.txs);
+            data.hash = cosmos_sdk_comet::chain::data_hash(data.txs.iter().map(Vec::as_slice));
         }
         Self::new(Block::from_proto(&block)?)
     }
@@ -81,10 +81,5 @@ impl Proposed {
 /// The hash of a block's transactions (`Txs.Hash`).
 #[must_use]
 pub fn data_hash(txs: &[Tx]) -> Vec<u8> {
-    merkle_root(txs.iter().map(|tx| &tx.0))
-}
-
-fn merkle_root<'a>(txs: impl IntoIterator<Item = &'a Vec<u8>>) -> Vec<u8> {
-    let hashes: Vec<_> = txs.into_iter().map(|tx| hash::sha256(tx)).collect();
-    ctypes::merkle_proof::hash_from_byte_slices(&hashes)
+    cosmos_sdk_comet::chain::data_hash(txs.iter().map(|tx| tx.0.as_slice()))
 }

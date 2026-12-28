@@ -12,6 +12,9 @@ pub(crate) mod v2;
 use celestia_proto::cosmos::bank::v1beta1::Metadata;
 use celestia_proto::ibc::applications::transfer::v1::DenomTrace;
 use celestia_proto::ibc::core::channel::v1::Packet;
+use cosmos_sdk_ibc::IbcGo;
+pub(crate) use cosmos_sdk_ibc::transfer::is_valid_client_id as is_client_id;
+use cosmos_sdk_ibc::transfer::{ReceiveAction, Trace};
 use gojson::Kind;
 use kvstore::unwind::{self, Unwind};
 use math::Int;
@@ -31,9 +34,7 @@ use crate::router::Router;
 use crate::unsupported;
 use crate::wasm::settle_out_of_gas;
 
-pub(crate) const PORT: &str = "transfer";
-pub(crate) const VERSION: &str = "ics20-1";
-const DENOM_KEY: u8 = 3;
+pub(crate) use x_transfer::{PORT_ID as PORT, VERSION};
 /// `DenomMetadataPrefix` of x/bank.
 const BANK_METADATA_KEY: u8 = 1;
 
@@ -64,26 +65,21 @@ struct Hop {
 impl Denom {
     /// `ExtractDenomFromPath`.
     pub(crate) fn parse(path: &str) -> Result<Self> {
-        let parts: Vec<&str> = path.split('/').collect();
-        let mut trace = vec![];
-        let mut rest = parts.as_slice();
-        while let [port, channel, after @ ..] = rest
-            && parts.len() > 2
-        {
-            // IBC v2 has client IDs in place of channel IDs.
-            if !x_ibc::channel::is_valid_channel_id(channel) && !is_client_id(channel) {
-                break;
-            }
-            trace.push(Hop {
-                port_id: (*port).to_owned(),
-                channel_id: (*channel).to_owned(),
-            });
-            rest = after;
-        }
-        Ok(Self {
-            base: rest.join("/"),
+        Ok(Self::from_trace(IbcGo::V10.parse_denom(path)))
+    }
+
+    fn from_trace(parsed: Trace<'_>) -> Self {
+        let trace = parsed
+            .hops()
+            .map(|(port, channel)| Hop {
+                port_id: port.to_owned(),
+                channel_id: channel.to_owned(),
+            })
+            .collect();
+        Self {
+            base: parsed.base.to_owned(),
             trace,
-        })
+        }
     }
 
     /// `Denom.Validate`.
@@ -141,9 +137,9 @@ impl Denom {
                 trace: vec![],
             });
         };
-        let bytes = hex::decode(hash)
+        let bytes = cosmos_sdk_ibc::transfer::parse_hex_hash(&gostr::to_go_bytes(hash))
             .map_err(|e| transfer_errors::invalid_denom_for_transfer(&e.to_string()))?;
-        let key = [&[DENOM_KEY], bytes.as_slice()].concat();
+        let key = IbcGo::V10.denom_key(&bytes);
         let denom = ctx.get(x_transfer::STORE_KEY, &key)?;
         let denom = denom
             .filter(|denom| !denom.is_empty())
@@ -158,21 +154,14 @@ impl Denom {
 
     /// The denom of a received packet on this chain, and whether it returns
     /// to this chain.
-    pub(crate) fn received(packet: &Packet, path: &str) -> Result<(Self, bool)> {
-        let mut denom = Self::parse(path)?;
-        let returns = denom.came_through(&packet.source_port, &packet.source_channel);
-        if returns {
-            denom.trace.remove(0);
-        } else {
-            denom.trace.insert(
-                0,
-                Hop {
-                    port_id: packet.destination_port.clone(),
-                    channel_id: packet.destination_channel.clone(),
-                },
-            );
-        }
-        Ok((denom, returns))
+    fn received(packet: &Packet, path: &str) -> (Self, bool) {
+        let local = IbcGo::V10.receive_denom(
+            (&packet.source_port, &packet.source_channel),
+            (&packet.destination_port, &packet.destination_channel),
+            path,
+        );
+        let returns = local.action == ReceiveAction::Unescrow;
+        (Self::from_trace(local.trace()), returns)
     }
 
     /// Go's JSON, in which a denom without channels has no empty list.
@@ -210,21 +199,6 @@ impl Denom {
             ..shared
         }
     }
-}
-
-/// `IsValidClientID`.
-pub(crate) fn is_client_id(id: &str) -> bool {
-    let is_word = |c: char| c.is_ascii_alphanumeric() || c == '_';
-    let Some((name, number)) = id.rsplit_once('-') else {
-        return false;
-    };
-    id == "09-localhost"
-        || name.starts_with(is_word)
-            && name.ends_with(is_word)
-            && name.chars().all(|c| is_word(c) || c == '-')
-            && number.len() <= 20
-            && number.chars().all(|c| c.is_ascii_digit())
-            && number.parse::<u64>().is_ok()
 }
 
 /// What a memo has under a key, if it is a JSON object as `encoding/json` reads
@@ -409,14 +383,14 @@ fn receive_tokens(
         )));
     }
 
-    let (denom, returns) = Denom::received(packet, &data.denom)?;
+    let (denom, returns) = Denom::received(packet, &data.denom);
     let coin = relay::new_coin(&denom.local_name(), amount)?;
     if returns {
         let (port, id) = (&packet.destination_port, &packet.destination_channel);
         return release(ctx, port, id, &coin, &receiver);
     }
 
-    let key = [&[DENOM_KEY], &denom.hash()[..]].concat();
+    let key = IbcGo::V10.denom_key(&denom.hash());
     if !ctx.has(x_transfer::STORE_KEY, &key)? {
         ctx.set(x_transfer::STORE_KEY, key, denom.stored())?;
     }
@@ -443,13 +417,7 @@ fn release(
     receiver: &[u8],
 ) -> Result<()> {
     let escrow = x_transfer::escrow_address(port, channel);
-    x_bank::send_coins(ctx, &escrow, receiver, &Coins(vec![coin.clone()])).map_err(|e| {
-        e.wrap(
-            "unable to unescrow tokens, this may be caused by a malicious counterparty module \
-                 or a bug: please open an issue on counterparty module",
-        )
-    })?;
-    relay::sub_escrow(ctx, coin)
+    relay::unescrow_token(ctx, &escrow, receiver, coin)
 }
 
 /// `IsBlockedAddr`: unlike other modules' accounts, this one's may send and
@@ -489,7 +457,7 @@ mod tests {
     #[test]
     fn names_received_tokens() {
         // From mainnet block 34394008.
-        let (denom, returns) = Denom::received(&packet(), "ulava").unwrap();
+        let (denom, returns) = Denom::received(&packet(), "ulava");
         assert!(!returns);
         assert_eq!(
             denom.local_name(),
@@ -502,8 +470,55 @@ mod tests {
     }
 
     #[test]
+    fn receives_the_return_packet_committed_by_osmosis() {
+        // osmosis-1 height 79255111, transfer/channel-0. Check the v8
+        // sender's bytes with the v10 receiver before removing its hop.
+        let packet = Packet {
+            sequence: 4_667_860,
+            source_channel: "channel-0".into(),
+            destination_channel: "channel-141".into(),
+            data: concat!(
+                r#"{"denom":"transfer/channel-0/uatom","amount":"4299408","#,
+                r#""sender":"osmo1m8wg4vxkefhs374qxmmqpyusgz289wmulex5qdwpfx7jnrxzer5s9cv83q","#,
+                r#""receiver":"cosmos1m50uqddrhnkjv2gna5h6yxwhns8churry0udkf"}"#,
+            )
+            .as_bytes()
+            .to_vec(),
+            timeout_height: Some(Default::default()),
+            timeout_timestamp: 1_798_466_495_198_840_600,
+            ..packet()
+        };
+        assert_eq!(
+            hex::encode(x_ibc::channel::commit_packet(&packet)),
+            "a818af6a4f667e9243f1f7d838a5fdd4ea497b4a57287bcd9a4ecc580161bff0"
+        );
+        let data = packet_data(&packet).unwrap();
+        assert_eq!(validate(&data).unwrap(), Int::from_u64(4_299_408));
+        let outgoing = Denom::parse(&data.denom).unwrap();
+        assert_eq!(
+            outgoing.local_name(),
+            "ibc/27394FB092D2ECCD56123C74F36E4C1F926001CEADA9CA97EA622B25F41E5EB2"
+        );
+        let (denom, returns) = Denom::received(&packet, &data.denom);
+        assert!(returns);
+        assert_eq!(denom.local_name(), "uatom");
+    }
+
+    #[test]
+    fn preserves_unparsed_suffixes_and_checks_empty_bases() {
+        let short = Denom::parse("transfer/channel-1").unwrap();
+        assert!(short.trace.is_empty());
+        assert_eq!(short.base, "transfer/channel-1");
+        let empty = Denom::parse("transfer/channel-1/transfer/channel-2").unwrap();
+        assert_eq!(empty.trace.len(), 2);
+        assert!(empty.validate().is_err());
+        let token = Denom::parse("transfer/channel-1/factory/a///b/").unwrap();
+        assert_eq!(token.base, "factory/a///b/");
+    }
+
+    #[test]
     fn removes_the_channel_of_returning_tokens() {
-        let (denom, returns) = Denom::received(&packet(), "transfer/channel-6/uatom").unwrap();
+        let (denom, returns) = Denom::received(&packet(), "transfer/channel-6/uatom");
         assert!(returns);
         assert_eq!(denom.local_name(), "uatom");
     }

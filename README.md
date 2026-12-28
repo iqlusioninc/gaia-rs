@@ -1,7 +1,23 @@
 # gaia-rs
 
 A Rust implementation of the Cosmos Hub, built on the crates of
-[celestia-rs](https://github.com/celestiaorg/celestia-rs).
+[celestia-rs](https://github.com/celestiaorg/celestia-rs) and
+[cosmos-sdk-rs](https://github.com/iqlusioninc/cosmos-sdk-rs). Gaia v29
+selects the upstream SDK v0.53.9 for store keys, vote accounting, signatures
+and query rules. The app supplies Hub-specific hooks and module wiring.
+The state importer selects the same SDK version. The shared
+`cosmos-sdk-restore` adapter imports format-3 dumps into IAVL. It
+uses `cosmos-sdk-snapshots` to stage each restore privately and checks
+the mounted stores, Wasm files and persisted roots before publishing
+the restored directory on Linux, macOS and Android. The same adapter
+pins a committed height during snapshot creation and verifies the Wasm
+files before publishing a dump. Its state-sync receiver checks chunk
+indices and checksums in a private directory for each offer. Gaia selects
+heights, controls database installation and handles retention and peer
+discovery. An empty node that stopped between publishing a dump and
+installing its database can accept the identical offer again. It checks
+the incoming chunks and restores the published files against the trusted
+app hash. A different offer at that height cannot displace the dump.
 
 **Status: early.** Today this verifies blocks read from an untrusted RPC server,
 restores the Hub's state from a snapshot, and executes blocks with the more
@@ -14,7 +30,9 @@ secure funds.
 - **`follow`** verifies every block after a trusted header: the validator
   signatures, that the block encodes to the part set they signed, and the
   roots of its transactions, last commit, evidence, transaction results and
-  consensus params.
+  consensus params. The [shared verifier](https://github.com/iqlusioninc/cosmos-sdk-rs/tree/9c2b5f59fa7c4cf5279c4b484a5ad49ac01cfbec/crates/comet)
+  receives Gaia's chain ID, 21-day unbonding period and local trust
+  settings. The Hub default trusts a header for 14 days.
 - **`stores`** proves the root of each of Gaia v29's 25 stores and rebuilds the
   app hash from them.
 - **`restore`** imports a cosmos-sdk state-sync snapshot, including the
@@ -34,7 +52,11 @@ secure funds.
   transactions of blocks to propose as Gaia does. Do not validate with it: that
   is not tested.
 - **`gaia_verify::state::get`** reads one key with a proof that it is present
-  or absent.
+  or absent. The [shared query reader](https://github.com/iqlusioninc/cosmos-sdk-rs/tree/9c2b5f59fa7c4cf5279c4b484a5ad49ac01cfbec/crates/query)
+  checks the response height and key, the IAVL operation and the multistore
+  commitment. Gaia selects the complete store list and verifies the signed header.
+  The verifier rebuilds the app hash from those roots without mounting
+  IAVL trees or opening an application database.
 
 `follow` checks transaction results against what the validators signed;
 `replay` recomputes them. See the [roadmap](docs/roadmap.md) for what is missing.
@@ -51,17 +73,20 @@ target/release/gaia-rs stores --rpc https://cosmos-rpc.publicnode.com \
   --trust-height <recent height> --trust-hash <header hash>
 ```
 
-To restore a state, first write a snapshot that a Go node has to a directory:
+Pass a Go node's snapshot archive directly to the restore command.
 
 ```sh
 gaiad snapshots list
 gaiad snapshots dump <height> 3 --output snapshot.tar.gz
-mkdir snapshot && tar -xzf snapshot.tar.gz -C snapshot
 target/release/gaia-rs restore --rpc <url> --trust-height <height> \
-  --trust-hash <header hash> --snapshot snapshot --state state
+  --trust-hash <header hash> --snapshot snapshot.tar.gz --state state
 ```
 
-Then execute the blocks after it. This changes the state:
+An unpacked directory also works. For archive input, allow disk space
+beside the new state for the numbered chunks. Restore removes the temporary
+chunks after checking the snapshot.
+
+Replay the following blocks to advance the database.
 
 ```sh
 target/release/gaia-rs replay --rpc <url> --trust-height <height> \
@@ -109,6 +134,11 @@ less than 14 days old. Building needs `libclang` (for RocksDB).
 
 HTTPS requests use the system `curl`. The local clock must be right to within
 10 seconds (`--max-clock-drift-secs`).
+
+For rate-limited archives, `--rpc-interval-ms 1500` spaces successive
+requests by at least 1.5 seconds, including the transition from checkpoint
+verification to block sync. This option applies to `follow`,
+`stores`, `restore`, `replay` and `sync`. The default is zero.
 
 ## Test
 

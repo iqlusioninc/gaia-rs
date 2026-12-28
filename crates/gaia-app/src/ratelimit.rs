@@ -4,12 +4,12 @@
 pub(crate) mod queries;
 
 use celestia_proto::ibc::core::channel::v1::Packet;
+use cosmos_sdk_store::prefix_end;
 use math::Int;
 use prost::{Message, Name};
 use protobuf_wkt::{Duration, Timestamp};
 use sdk::codec::{key, string_non_terminal};
 use sdk::coins::math_err;
-use sdk::context::prefix_end;
 use sdk::error::{go_panic, sdk as errors};
 use sdk::event::event;
 use sdk::{Context, Result, SdkError, time};

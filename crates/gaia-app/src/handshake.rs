@@ -94,7 +94,8 @@ fn validate_counterparty_connection(id: &str) -> Result<()> {
 /// `MsgConnectionOpenInit.ValidateBasic`.
 pub(crate) fn validate_open_init(msg: &MsgConnectionOpenInit) -> Result<()> {
     validate_client_id(&msg.client_id)?;
-    let counterparty = msg.counterparty.clone().unwrap_or_default();
+    let empty = ConnectionCounterparty::default();
+    let counterparty = msg.counterparty.as_ref().unwrap_or(&empty);
     if !counterparty.connection_id.is_empty() {
         let log = "counterparty connection identifier must be empty";
         return Err(connection_errors::invalid_counterparty(log));
@@ -111,7 +112,8 @@ pub(crate) fn validate_open_init(msg: &MsgConnectionOpenInit) -> Result<()> {
 /// `previous_connection_id`.
 pub(crate) fn validate_open_try(msg: &MsgConnectionOpenTry) -> Result<()> {
     validate_client_id(&msg.client_id)?;
-    let counterparty = msg.counterparty.clone().unwrap_or_default();
+    let empty = ConnectionCounterparty::default();
+    let counterparty = msg.counterparty.as_ref().unwrap_or(&empty);
     validate_counterparty_connection(&counterparty.connection_id)?;
     let versions = &msg.counterparty_versions;
     if versions.is_empty() {

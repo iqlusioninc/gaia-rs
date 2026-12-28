@@ -4,15 +4,16 @@ use celestia_proto::ibc::applications::transfer::v1::Params;
 use grpc_query::QResult;
 use grpc_query::error::{invalid_arg, not_found};
 use grpc_query::pagination::paginate;
-use grpc_query::util::{decode, go_hex_decode, validate_denom};
+use grpc_query::util::{decode, validate_denom};
 use prost::Message;
 use sdk::Context;
 use sdk::error::go_panic;
 use x_ibc::errors::channel as channel_errors;
 use x_ibc::host;
 
-use super::{DENOM_KEY, Denom, StoredDenom};
+use super::{Denom, StoredDenom};
 use crate::query::{run, types};
+use cosmos_sdk_ibc::IbcGo;
 
 const STORE: &str = x_transfer::STORE_KEY;
 
@@ -82,13 +83,9 @@ fn denom_not_found(name: &str) -> grpc_query::QueryError {
 
 fn denom(ctx: &mut Context<'_>, query: QueryDenomRequest) -> QResult<QueryDenomResponse> {
     let hash = query.hash.strip_prefix("ibc/").unwrap_or(&query.hash);
-    let hash = go_hex_decode(hash)
-        .and_then(|hash| match hash.len() {
-            0 | 32 => Ok(hash),
-            len => Err(format!("expected size to be 32 bytes, got {len} bytes")),
-        })
+    let hash = cosmos_sdk_ibc::transfer::parse_hex_hash(&gostr::to_go_bytes(hash))
         .map_err(|e| invalid_arg(format!("invalid denom trace hash: , error: {e}")))?;
-    let key = [&[DENOM_KEY], hash.as_slice()].concat();
+    let key = IbcGo::V10.denom_key(&hash);
     let stored = ctx.get(STORE, &key)?.unwrap_or_default();
     if stored.is_empty() {
         return Err(denom_not_found(&query.hash));
@@ -100,10 +97,16 @@ fn denom(ctx: &mut Context<'_>, query: QueryDenomRequest) -> QResult<QueryDenomR
 fn denoms(ctx: &mut Context<'_>, query: QueryDenomsRequest) -> QResult<QueryDenomsResponse> {
     let mut denoms: Vec<StoredDenom> = vec![];
     let page = query.pagination.as_ref();
-    let page = paginate(ctx, STORE, &[DENOM_KEY], page, |_, _, stored| {
-        denoms.push(decode(stored)?);
-        Ok(())
-    })?;
+    let page = paginate(
+        ctx,
+        STORE,
+        IbcGo::V10.denom_prefix(),
+        page,
+        |_, _, stored| {
+            denoms.push(decode(stored)?);
+            Ok(())
+        },
+    )?;
     // `Denoms.Less`: a path has the hops, and the base after them.
     let hops = |denom: &StoredDenom| {
         let hops = denom.trace.iter();
@@ -122,7 +125,7 @@ fn denom_hash(
     let denom = Denom::parse(&query.trace)?;
     denom.validate().map_err(|e| invalid_arg(e.log))?;
     let hash = denom.hash();
-    if !ctx.has(STORE, &[&[DENOM_KEY], hash.as_slice()].concat())? {
+    if !ctx.has(STORE, &IbcGo::V10.denom_key(&hash))? {
         return Err(denom_not_found(&query.trace));
     }
     let hash = hex::encode_upper(hash);

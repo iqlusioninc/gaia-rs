@@ -2,42 +2,23 @@
 //! message may have. They change the codes of failed transactions.
 
 use celestia_proto::Any;
-use celestia_proto::ibc::core::client::v1::{
-    MsgRecoverClient, MsgSubmitMisbehaviour, MsgUpdateClient,
-};
+use celestia_proto::ibc::core::client::v1::MsgRecoverClient;
 use celestia_proto::ibc::core::connection::v1::Counterparty;
-use celestia_proto::ibc::lightclients::tendermint::v1::Misbehaviour;
-use prost::{Message, Name};
+use prost::Name;
 use sdk::{Result, SdkError};
 use x_ibc::{connection, host};
 
-use super::MsgUpgradeClient;
+use super::HOST;
 use crate::router::decode;
 
-/// Makes the shortest identifiers that v10 allows long enough for v8.
-pub(super) const PADDING: &str = ".....";
-
-/// In v8's error for an identifier that is too short.
-pub(super) const SHORTEST_IN_V8: &str = "must be between 9-64 characters";
-
-/// `ClientIdentifierValidator`: 4 characters are enough, not 9.
+/// Check the original bytes with Gaia's four-byte minimum.
 pub(crate) fn client_identifier(id: &str) -> Result<()> {
-    let id = &mut id.to_owned();
-    pad(id);
-    host::client_identifier_validator(id).map_err(as_in_v10)
+    host::client_identifier_validator_for(HOST, id)
 }
 
-/// A connection's `Counterparty.ValidateBasic`.
-pub(crate) fn connection_counterparty(mut counterparty: Counterparty) -> Result<()> {
-    pad(&mut counterparty.client_id);
-    connection::validate_counterparty(&counterparty).map_err(as_in_v10)
-}
-
-fn pad(id: &mut String) {
-    // Others have no valid length or another error comes first.
-    if (4..9).contains(&gostr::go_len(id)) && !id.contains('/') && !id.trim().is_empty() {
-        id.push_str(PADDING);
-    }
+/// Preserve validation order for the connection, client and commitment prefix.
+pub(crate) fn connection_counterparty(counterparty: &Counterparty) -> Result<()> {
+    connection::validate_counterparty_for(HOST, counterparty)
 }
 
 /// `ValidateBasic` of IBC's messages.
@@ -45,9 +26,7 @@ pub(crate) fn validate_basic(msg: &Any) -> Result<()> {
     if msg.type_url == MsgRecoverClient::type_url() {
         return validate_recovery(&decode(msg)?);
     }
-    let padded = padded(msg)?;
-    let msg = padded.as_ref().unwrap_or(msg);
-    x_ibc::msgs::validate_basic(msg)
+    x_ibc::msgs::validate_basic_for(HOST, msg)
         .unwrap_or(Ok(()))
         .map_err(as_in_v10)
 }
@@ -66,53 +45,9 @@ fn validate_recovery(msg: &MsgRecoverClient) -> Result<()> {
     Ok(())
 }
 
-/// The message with longer identifiers, if it has some that may be short.
-fn padded(msg: &Any) -> Result<Option<Any>> {
-    let url = &msg.type_url;
-    Ok(Some(if *url == MsgUpdateClient::type_url() {
-        let mut msg: MsgUpdateClient = decode(msg)?;
-        pad(&mut msg.client_id);
-        pad_misbehaviour(msg.client_message.as_mut());
-        Any::pack(&msg)
-    } else if *url == MsgSubmitMisbehaviour::type_url() {
-        let mut msg: MsgSubmitMisbehaviour = decode(msg)?;
-        pad(&mut msg.client_id);
-        pad_misbehaviour(msg.misbehaviour.as_mut());
-        Any::pack(&msg)
-    } else if *url == MsgUpgradeClient::type_url() {
-        let mut msg: MsgUpgradeClient = decode(msg)?;
-        pad(&mut msg.client_id);
-        Any::pack(&msg)
-    } else {
-        return Ok(None);
-    }))
-}
-
-#[expect(
-    deprecated,
-    reason = "ibc-go still validates the identifier in misbehaviour"
-)]
-fn pad_misbehaviour(message: Option<&mut Any>) {
-    if let Some(any) = message
-        && let Some(Ok(mut misbehaviour)) = any.unpack::<Misbehaviour>()
-        && (4..9).contains(&misbehaviour.client_id.len())
-    {
-        pad(&mut misbehaviour.client_id);
-        any.value = misbehaviour.encode_to_vec();
-    }
-}
-
-/// The error of v10 for one of v8.
-pub(crate) fn as_in_v10(mut error: SdkError) -> SdkError {
+/// Map the v8 trust level error to Gaia's Tendermint error.
+pub(crate) fn as_in_v10(error: SdkError) -> SdkError {
     const TRUST_LEVEL: &str = "trustLevel must be within";
-    if error.log.contains(SHORTEST_IN_V8) {
-        error.log = error
-            .log
-            .replace(SHORTEST_IN_V8, "must be between 4-64 characters");
-    }
-    if error.codespace == "host" {
-        error.log = error.log.replace(PADDING, "");
-    }
     if error.code == 1 && error.log.contains(TRUST_LEVEL) {
         let log = format!("{}: invalid trust level", error.log);
         return SdkError::new(super::TENDERMINT, 15, log);

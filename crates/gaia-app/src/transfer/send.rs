@@ -4,16 +4,13 @@ use celestia_proto::cosmos::base::v1beta1::Coin as RawCoin;
 use celestia_proto::ibc::applications::transfer;
 use celestia_proto::ibc::applications::transfer::v1::MsgTransferResponse;
 use celestia_proto::ibc::core::client::v1::Height;
+use cosmos_sdk_ibc::transfer::{DestinationError, SendAmount, validate_destination};
 use prost::Name;
 
 use super::*;
 use crate::ibc_v2::{MsgSendPacket, Payload};
 use crate::wasm::Contracts;
 use crate::{ibc, ibc_v2};
-
-/// Stands for all that the sender has: 2^256 - 1.
-const ENTIRE_BALANCE: &str =
-    "115792089237316195423570985008687907853269984665640564039457584007913129639935";
 
 /// v8's has no `encoding`.
 #[derive(Clone, PartialEq, Message)]
@@ -81,16 +78,16 @@ pub(crate) fn validate_message(msg: &MsgTransfer) -> Result<()> {
     if msg.sender.trim().is_empty() {
         return Err(errors::invalid_address("missing sender address"));
     }
-    if msg.receiver.trim().is_empty() {
-        return Err(errors::invalid_address("missing recipient address"));
-    }
-    if msg.receiver.len() > relay::MAXIMUM_RECEIVER_LENGTH {
-        return Err(errors::invalid_address("recipient address is too long"));
-    }
-    if msg.memo.len() > relay::MAXIMUM_MEMO_LENGTH {
-        return Err(transfer_errors::invalid_memo("memo is too long"));
-    }
-    Ok(())
+    validate_destination(
+        &gostr::to_go_bytes(&msg.receiver),
+        &gostr::to_go_bytes(&msg.memo),
+    )
+    .map_err(|err| match err {
+        DestinationError::MissingReceiver | DestinationError::ReceiverTooLong => {
+            errors::invalid_address(err.to_string())
+        }
+        DestinationError::MemoTooLong => transfer_errors::invalid_memo(&err.to_string()),
+    })
 }
 
 /// The message server's `Transfer`.
@@ -160,16 +157,8 @@ fn transfer_with(
         return Err(transfer_errors::send_disabled(""));
     }
     let sender = sdk::address::acc_codec_to_bytes(&msg.sender)?;
-    let mut coin = Coin::from_proto(&msg.token.clone().unwrap_or_default())?;
-    if coin.amount.to_string() == ENTIRE_BALANCE {
-        coin.amount = spendable(ctx, &sender, &coin.denom)?;
-        if coin.amount.is_zero() {
-            return Err(transfer_errors::invalid_amount(&format!(
-                "empty spendable balance for {}",
-                coin.denom
-            )));
-        }
-    }
+    let coin = Coin::from_proto(&msg.token.clone().unwrap_or_default())?;
+    let coin = resolve_coin(ctx, &sender, coin)?;
     let denom = Denom::of_local(ctx, &coin.denom)?;
     let data = PacketData {
         denom: denom.path(),
@@ -216,6 +205,21 @@ pub(super) fn report_transfer(ctx: &mut Context<'_>, data: PacketData) {
     ]);
 }
 
+// Resolve the limit before building either packet format. Fixed amounts
+// still go through the bank's usual spend checks at debit time.
+fn resolve_coin(ctx: &mut Context<'_>, sender: &[u8], mut coin: Coin) -> Result<Coin> {
+    if IbcGo::V10.send_amount(&coin.amount.to_string()) == SendAmount::SpendableBalance {
+        coin.amount = spendable(ctx, sender, &coin.denom)?;
+        if coin.amount.is_zero() {
+            return Err(transfer_errors::invalid_amount(&format!(
+                "empty spendable balance for {}",
+                coin.denom
+            )));
+        }
+    }
+    Ok(coin)
+}
+
 /// `SpendableCoin`.
 fn spendable(ctx: &mut Context<'_>, address: &[u8], denom: &str) -> Result<Int> {
     let balance = x_bank::get_balance(ctx, address, denom)?.amount;
@@ -231,19 +235,13 @@ fn spendable(ctx: &mut Context<'_>, address: &[u8], denom: &str) -> Result<Int> 
 
 /// The packet data's `GetBytes`, which leaves out an empty memo.
 pub(super) fn data_json(data: &PacketData) -> Vec<u8> {
-    let mut fields = vec![
-        ("denom", &data.denom),
-        ("amount", &data.amount),
-        ("sender", &data.sender),
-        ("receiver", &data.receiver),
-    ];
-    if !data.memo.is_empty() {
-        fields.push(("memo", &data.memo));
-    }
-    let fields = fields.into_iter();
-    let fields = fields.map(|(name, value)| format!(r#""{name}":{}"#, escape_string(value)));
-    let fields: Vec<String> = fields.collect();
-    format!("{{{}}}", fields.join(",")).into_bytes()
+    cosmos_sdk_ibc::IbcGo::V10.packet_bytes(&cosmos_sdk_ibc::transfer::PacketData {
+        denom: &gostr::to_go_bytes(&data.denom),
+        amount: &gostr::to_go_bytes(&data.amount),
+        sender: &gostr::to_go_bytes(&data.sender),
+        receiver: &gostr::to_go_bytes(&data.receiver),
+        memo: &gostr::to_go_bytes(&data.memo),
+    })
 }
 
 /// `SendTransfer`: burns tokens that return to the chain they came from, and
@@ -268,22 +266,12 @@ pub(super) fn take_tokens(
     let coins = Coins(vec![coin.clone()]);
     x_bank::msgs::is_send_enabled_coins(ctx, &coins)
         .map_err(|e| transfer_errors::send_disabled(&e.log))?;
-    if !denom.came_through(PORT, channel) {
-        x_bank::send_coins(
-            ctx,
-            sender,
-            &x_transfer::escrow_address(PORT, channel),
-            &coins,
-        )?;
-        return relay::add_escrow(ctx, &coin);
-    }
-    x_bank::send_from_account_to_module(ctx, sender, "transfer", &coins)?;
-    x_bank::burn_coins(ctx, "transfer", &coins).map_err(|e| {
-        sdk::error::go_panic(format!(
-            "cannot burn coins after a successful send to a module account: {}",
-            e.log
-        ))
-    })
+    let first = denom
+        .trace
+        .first()
+        .map(|hop| (hop.port_id.as_str(), hop.channel_id.as_str()));
+    let action = relay::SendAction::from_v10_hop(PORT, channel, first);
+    relay::take_tokens(ctx, sender, &coin, action)
 }
 
 /// Sends a packet through the callbacks and rate limit middlewares. The
@@ -446,12 +434,12 @@ pub(super) fn refund(
         )));
     }
     let (port, channel) = (&packet.source_port, &packet.source_channel);
-    let denom = Denom::parse(&data.denom)?;
+    let local = IbcGo::V10.refund_denom((port, channel), &data.denom);
+    let denom = Denom::from_trace(local.trace());
     let coin = relay::new_coin(&denom.local_name(), amount)?;
-    if denom.came_through(port, channel) {
-        mint(ctx, &coin, &sender)
-    } else {
-        release(ctx, port, channel, &coin, &sender)
+    match local.action {
+        ReceiveAction::Mint => mint(ctx, &coin, &sender),
+        ReceiveAction::Unescrow => release(ctx, port, channel, &coin, &sender),
     }
 }
 
@@ -520,6 +508,48 @@ mod tests {
     }
 
     #[test]
+    fn full_transfer_respects_vesting_while_exact_amounts_stay_literal() {
+        use celestia_proto::cosmos::auth::v1beta1::BaseAccount;
+        use celestia_proto::cosmos::vesting::v1beta1::{BaseVestingAccount, DelayedVestingAccount};
+
+        let mut state = stores();
+        let ctx = &mut context(&mut state, &Coin::new("uatom", 100));
+        let base = BaseAccount {
+            address: x_auth::bech32(&SENDER).unwrap(),
+            ..Default::default()
+        };
+        let lock = |amount| {
+            x_auth::Account::DelayedVesting(DelayedVestingAccount {
+                base_vesting_account: Some(BaseVestingAccount {
+                    base_account: Some(base.clone()),
+                    end_time: i64::MAX,
+                    original_vesting: vec![Coin::new("uatom", amount).to_proto()],
+                    ..Default::default()
+                }),
+            })
+        };
+        let mut all = Coin::new("uatom", 1);
+        all.amount = Int::parse(
+            "115792089237316195423570985008687907853269984665640564039457584007913129639935",
+        )
+        .unwrap();
+        x_auth::set_account(ctx, &lock(17)).unwrap();
+        assert_eq!(
+            resolve_coin(ctx, &SENDER, all.clone()).unwrap().amount,
+            Int::from_u64(83)
+        );
+        x_auth::set_account(ctx, &lock(100)).unwrap();
+        let err = resolve_coin(ctx, &SENDER, all).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("empty spendable balance for uatom"),
+            "{err}"
+        );
+        let exact = Coin::new("uatom", 7);
+        assert_eq!(resolve_coin(ctx, &SENDER, exact.clone()).unwrap(), exact);
+    }
+
+    #[test]
     fn keeps_tokens_in_escrow_until_refunded() {
         let stores = &mut stores();
         let coin = Coin::new("uatom", 100);
@@ -541,13 +571,52 @@ mod tests {
     }
 
     #[test]
+    fn outgoing_opaque_base_uses_the_stored_trace() {
+        // The v10 keeper sees an empty trace on an unprefixed bank name,
+        // even when the base looks like a path through this very channel.
+        let name = "transfer/channel-141/uatom";
+        let stores = &mut stores();
+        let coin = Coin::new(name, 100);
+        let ctx = &mut context(stores, &coin);
+        let denom = Denom::of_local(ctx, name).unwrap();
+        assert!(denom.trace.is_empty());
+        take_tokens(ctx, "channel-141", &denom, Int::from_u64(40), &SENDER).unwrap();
+        let escrow = x_transfer::escrow_address(PORT, "channel-141");
+        assert_eq!(balance(ctx, &escrow, &coin), "40");
+        assert_eq!(balance(ctx, &SENDER, &coin), "60");
+        let total = x_transfer::get_total_escrow_for_denom(ctx, name).unwrap();
+        assert_eq!(total.amount, "40");
+        let supply = x_bank::get_supply(ctx, name).unwrap();
+        assert_eq!(supply.amount, Int::from_u64(100));
+    }
+
+    #[test]
+    fn refund_keeps_the_full_voucher_trace_on_another_channel() {
+        let denom = Denom::parse("transfer/channel-5/transfer/channel-141/uatom").unwrap();
+        let name = denom.local_name();
+        let stores = &mut stores();
+        let coin = Coin::new(&name, 100);
+        let ctx = &mut context(stores, &coin);
+        let escrow = x_transfer::escrow_address(PORT, "channel-141");
+        take_tokens(ctx, "channel-141", &denom, Int::from_u64(40), &SENDER).unwrap();
+        assert_eq!(balance(ctx, &escrow, &coin), "40");
+        refund(ctx, &packet(), &data(&denom), Int::from_u64(40)).unwrap();
+        assert_eq!(balance(ctx, &SENDER, &coin), "100");
+        assert_eq!(balance(ctx, &escrow, &coin), "0");
+        let total = x_transfer::get_total_escrow_for_denom(ctx, &name).unwrap();
+        assert_eq!(total.amount, "0");
+        let supply = x_bank::get_supply(ctx, &name).unwrap();
+        assert_eq!(supply.amount, Int::from_u64(100));
+    }
+
+    #[test]
     fn burns_returning_tokens_until_refunded() {
         let denom = Denom::parse("transfer/channel-141/uosmo").unwrap();
         let name = denom.local_name();
         let stores = &mut stores();
         let coin = Coin::new(&name, 100);
         let ctx = &mut context(stores, &coin);
-        let key = [&[DENOM_KEY], &denom.hash()[..]].concat();
+        let key = IbcGo::V10.denom_key(&denom.hash());
         assert!(Denom::of_local(ctx, &name).is_err());
         ctx.set(x_transfer::STORE_KEY, key, denom.stored()).unwrap();
         assert_eq!(Denom::of_local(ctx, &name).unwrap(), denom);
@@ -595,6 +664,18 @@ mod tests {
             ..MsgTransfer::default()
         };
         validate_message(&valid).unwrap();
+        // The string adapter expands invalid Go bytes in memory. Count
+        // the wire bytes even when both fields are exactly at the limit.
+        let mut limit = valid.clone();
+        limit.receiver = gostr::from_go_bytes(&[0xff; 2048]).into_owned();
+        limit.memo = gostr::from_go_bytes(&vec![0xff; 32_768]).into_owned();
+        validate_message(&limit).unwrap();
+        limit.memo.push('m');
+        let memo_error = validate_message(&limit).unwrap_err();
+        assert_eq!(memo_error.code, 11);
+        limit.receiver.push('r');
+        let receiver_error = validate_message(&limit).unwrap_err();
+        assert_eq!(receiver_error.code, 5);
         let code = |change: fn(&mut MsgTransfer)| {
             let mut message = valid.clone();
             change(&mut message);

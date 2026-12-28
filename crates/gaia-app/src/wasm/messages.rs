@@ -28,10 +28,7 @@ use super::response::{
     self, Attribute, BankMsg, CosmosMsg, DistributionMsg, GovMsg, IbcMsg, ReplyOn, StakingMsg,
     SubMsg, WasmMsg,
 };
-use super::{
-    MsgExecuteContract, PINNED_INSTANCE_COST, Result, attribute_costs, charge, is_unwinding,
-    packets, wasm_error,
-};
+use super::{MsgExecuteContract, Result, charge, fields, is_unwinding, packets, wasm_error};
 use crate::interchain::host::read_message;
 use crate::router::{Router, as_held_by_go};
 use crate::{gov, tokenfactory};
@@ -101,16 +98,16 @@ struct MsgResponse {
 impl Reply {
     /// `ReplyCosts`.
     pub(super) fn cost(&self) -> u64 {
-        let mut gas = PINNED_INSTANCE_COST;
-        if let SubMsgResult::Ok(response) = &self.result {
-            let mut all = vec![];
-            for event in &response.events {
-                gas += event.kind.len() as u64;
-                all.extend_from_slice(&event.attributes);
-            }
-            gas += attribute_costs(&all, &mut 100);
-        }
-        gas
+        let events = match &self.result {
+            SubMsgResult::Ok(response) => response.events.as_slice(),
+            SubMsgResult::Err(_) => &[],
+        };
+        cosmos_sdk_wasmd::events::reply_costs(
+            true,
+            events
+                .iter()
+                .map(|event| (event.kind.as_str(), fields(&event.attributes))),
+        )
     }
 }
 

@@ -123,7 +123,7 @@ fn with_contract<T>(response: &str, run: impl FnOnce(&mut Context<'_>, Router<'_
             creator: bech32(&SENDER),
             ..CodeInfo::default()
         };
-        ctx.set(STORE, code_key(1, 5), info.encode_to_vec())
+        ctx.set(STORE, wasmd::code_key(5), info.encode_to_vec())
             .unwrap();
         let info = ContractInfo {
             code_id: 5,
@@ -175,6 +175,44 @@ fn with_chain<T>(run: impl FnOnce(&mut Context<'_>, &Contracts) -> T) -> T {
     ctx.set(STORE, [0x10], params.encode_to_vec()).unwrap();
     ctx.events.take();
     run(ctx, &Contracts::new(dir.path().to_owned()))
+}
+
+#[test]
+fn bank_query_bytes_follow_wasmd_in_raw_key_order() {
+    with_chain(|ctx, contracts| {
+        let query = |ctx: &mut Context<'_>, value: serde_json::Value| {
+            let raw = serde_json::to_vec(&serde_json::json!({"bank":value})).unwrap();
+            let request = super::request::parse(&raw).unwrap();
+            Router::new(contracts, Some(0), 9)
+                .answer(ctx, &CONTRACT, request)
+                .unwrap()
+        };
+        let owner = bech32(&SENDER);
+        assert_eq!(
+            query(
+                ctx,
+                serde_json::json!({"all_balances":{"address":bech32(&RECIPIENT)}})
+            ),
+            br#"{"amount":[]}"#
+        );
+        assert_eq!(
+            query(
+                ctx,
+                serde_json::json!({"balance":{"address":owner,"denom":"uatom"}})
+            ),
+            br#"{"amount":{"denom":"uatom","amount":"100"}}"#
+        );
+        // Exercise Go string quoting on a raw keeper key, separately
+        // from the validation of a denomination supplied by a contract.
+        let mut key = x_bank::balance_key(&SENDER, "x_y");
+        let pos = key.len() - 2;
+        key[pos] = 0xff;
+        ctx.set(x_bank::STORE_KEY, key, b"9".to_vec()).unwrap();
+        assert_eq!(
+            query(ctx, serde_json::json!({"all_balances":{"address":owner}})),
+            br#"{"amount":[{"denom":"uatom","amount":"100"},{"denom":"x\ufffdy","amount":"9"}]}"#
+        );
+    });
 }
 
 fn balance(ctx: &mut Context<'_>, address: &[u8]) -> String {
@@ -247,6 +285,36 @@ fn does_not_exceed_the_limit_when_the_vm_reaches_it() {
     assert!(unwound.is_some());
     assert_eq!(settle_out_of_gas(&mut meter), (AT_THE_LIMIT, 100));
     assert_eq!(meter.consumed(), 100);
+}
+
+#[test]
+fn contract_events_preserve_duplicate_keys_and_keeper_errors() {
+    let attribute = |key: &str, value: &str| Attribute {
+        key: key.into(),
+        value: value.into(),
+    };
+    let fields = [attribute(" k ", "  "), attribute("k", " v ")];
+    let emitted = contract_event("wasm", "owner", &fields).unwrap();
+    let pairs = emitted
+        .attributes
+        .iter()
+        .map(|a| (a.key.as_str(), a.value.as_str()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        pairs,
+        [("_contract_address", "owner"), ("k", ""), ("k", "v")]
+    );
+    for (key, text) in [
+        ("  ", "Empty attribute key. Value:  x "),
+        (
+            " _custom",
+            "Attribute key starts with reserved prefix _: '_custom'",
+        ),
+    ] {
+        let failure = contract_event("wasm", "owner", &[attribute(key, " x ")]).unwrap_err();
+        assert_eq!(failure.error.code, 21);
+        assert!(failure.error.log.contains(text));
+    }
 }
 
 #[test]
@@ -662,7 +730,7 @@ fn governance_pins_codes() {
         assert!(ctx.gas.consumed() - before > 500_000);
         let attributes = pairs(&[("code_id", "2")]);
         assert_eq!(only_event(ctx), ("pin_code".into(), attributes.clone()));
-        assert_eq!(stored(ctx, 7), [(code_key(7, two), vec![1])]);
+        assert_eq!(stored(ctx, 7), [(wasmd::pin_key(two), vec![1])]);
         let [plain, pinned] = [one, two].map(|id| setup_cost(ctx, id).unwrap());
         assert_eq!((plain, pinned), (60_000, 2_000));
 

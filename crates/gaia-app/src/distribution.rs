@@ -1,8 +1,8 @@
 //! cosmos-sdk v0.53.9 `x/distribution`: withdrawing rewards, and to where.
 //!
-//! The shared module ports Celestia's fork, which holds back the rewards that
-//! a change of a delegation withdraws. The Cosmos SDK pays them at once. The
-//! fork also refuses a withdraw address for vesting accounts.
+//! The SDK chooses when to pay and how to settle the change. Gaia
+//! resolves blocked destinations and permits vesting accounts to
+//! register their own withdrawal addresses.
 
 use std::cell::Cell;
 
@@ -11,6 +11,7 @@ use celestia_proto::cosmos::distribution::v1beta1::{
     MsgWithdrawDelegatorRewardResponse, MsgWithdrawValidatorCommission,
     MsgWithdrawValidatorCommissionResponse,
 };
+use cosmos_sdk_coins::distribution::{self as rewards, Settlement, Trigger};
 use math::{Int, LegacyDec};
 use sdk::coins::{Coin, Coins};
 use sdk::dec_coins::DecCoins;
@@ -107,20 +108,62 @@ fn report_redirection(
 }
 
 /// `sendCoinsToDestination`: the remainder goes to the community pool.
-fn pay(ctx: &mut Context<'_>, coins: &DecCoins, to: Option<&[u8]>) -> Result<Coins> {
-    let (whole, mut remainder) = coins.truncate_decimal()?;
-    match to {
-        Some(to) if !whole.is_empty() => {
-            x_bank::send_from_module_to_account(ctx, MODULE_NAME, to, &whole)?;
+fn send_to_destination(
+    ctx: &mut Context<'_>,
+    whole: &Coins,
+    remainder: DecCoins,
+    to: Option<&[u8]>,
+) -> Result<DecCoins> {
+    let Some(to) = to else {
+        return remainder.add(&DecCoins::from_coins(whole)?);
+    };
+    if !whole.is_empty() {
+        x_bank::send_from_module_to_account(ctx, MODULE_NAME, to, whole)?;
+    }
+    Ok(remainder)
+}
+
+fn credit_pool(ctx: &mut Context<'_>, remainder: &DecCoins) -> Result<()> {
+    let pool = store::get_fee_pool(ctx)?.add(remainder)?;
+    store::set_fee_pool(ctx, &pool)
+}
+
+// Validator removal settles its commission without a delegation period.
+fn pay_commission(ctx: &mut Context<'_>, coins: &DecCoins, to: Option<&[u8]>) -> Result<()> {
+    let (whole, remainder) = coins.truncate_decimal()?;
+    let change = send_to_destination(ctx, &whole, remainder, to)?;
+    if !change.is_zero() {
+        credit_pool(ctx, &change)?;
+    }
+    Ok(())
+}
+
+fn pay_reward(
+    ctx: &mut Context<'_>,
+    operator: &[u8],
+    trigger: Trigger,
+    earned: &DecCoins,
+    outstanding: &DecCoins,
+    to: Option<&[u8]>,
+) -> Result<Coins> {
+    let mut plan = rewards::withdrawal(
+        crate::SDK_VERSION,
+        trigger,
+        &earned.0,
+        &outstanding.0,
+        |denom, amount| Coin::with_amount(denom, amount),
+    )
+    .map_err(|e| sdk::error::go_panic(e.panic_message()))?;
+    let paid = Coins(std::mem::take(&mut plan.whole));
+    plan.remainder = send_to_destination(ctx, &paid, DecCoins(plan.remainder), to)?.0;
+    plan.settle(|write| match write {
+        Settlement::CommunityPool(amount) => credit_pool(ctx, &DecCoins(amount)),
+        Settlement::Debit(amount) => {
+            let left = outstanding.sub(&DecCoins(amount))?;
+            store::set_outstanding(ctx, operator, &left)
         }
-        Some(_) => {}
-        None => remainder = remainder.add(&DecCoins::from_coins(&whole)?)?,
-    }
-    if !remainder.is_zero() {
-        let pool = store::get_fee_pool(ctx)?.add(&remainder)?;
-        store::set_fee_pool(ctx, &pool)?;
-    }
-    Ok(whole)
+    })?;
+    Ok(paid)
 }
 
 /// `withdrawDelegationRewards`.
@@ -128,6 +171,7 @@ fn withdraw_rewards(
     ctx: &mut Context<'_>,
     validator: &Validator,
     delegation: &Delegation,
+    trigger: Trigger,
     to: Option<&[u8]>,
 ) -> Result<Coins> {
     let delegator = x_auth::parse_bech32(&delegation.delegator_address)?;
@@ -138,10 +182,7 @@ fn withdraw_rewards(
     let period = keeper::increment_validator_period(ctx, validator)?;
     let earned = keeper::calculate_delegation_rewards(ctx, validator, delegation, period)?;
     let outstanding = store::get_outstanding(ctx, &operator)?;
-    // They can be more by a rounding error.
-    let rewards = earned.intersect(&outstanding);
-    let mut paid = pay(ctx, &rewards, to)?;
-    store::set_outstanding(ctx, &operator, &outstanding.sub(&rewards)?)?;
+    let mut paid = pay_reward(ctx, &operator, trigger, &earned, &outstanding, to)?;
 
     let info = store::get_starting_info(ctx, &operator, &delegator)?;
     keeper::decrement_reference_count(ctx, &operator, info.previous_period)?;
@@ -192,7 +233,7 @@ pub(crate) fn withdraw_delegation_rewards(
     let validator = x_staking::store::validator(ctx, operator)?;
     let delegation = delegation(ctx, delegator, operator)?;
     let to = chosen_destination(ctx, delegator)?;
-    let paid = withdraw_rewards(ctx, &validator, &delegation, Some(&to))?;
+    let paid = withdraw_rewards(ctx, &validator, &delegation, Trigger::Explicit, Some(&to))?;
     keeper::initialize_delegation(ctx, operator, delegator)?;
     Ok(paid)
 }
@@ -215,23 +256,8 @@ pub(crate) fn withdraw_validator_commission(
 ) -> Result<MsgWithdrawValidatorCommissionResponse> {
     let operator = sdk::address::val_codec_to_bytes(&msg.validator_address)
         .map_err(|e| invalid_address("validator", &e))?;
-    let earned = store::get_commission(ctx, &operator)?;
-    if earned.is_zero() {
-        return Err(distribution_errors::no_validator_commission());
-    }
-    let (commission, remainder) = earned.truncate_decimal()?;
-    store::set_commission(ctx, &operator, &remainder)?;
-    let outstanding = store::get_outstanding(ctx, &operator)?;
-    let left = outstanding.sub(&DecCoins::from_coins(&commission)?)?;
-    store::set_outstanding(ctx, &operator, &left)?;
-    if !commission.is_empty() {
-        let to = chosen_destination(ctx, &operator)?;
-        x_bank::send_from_module_to_account(ctx, MODULE_NAME, &to, &commission)?;
-    }
-    ctx.events.emit(event(
-        "withdraw_commission",
-        [("amount", commission.to_string())],
-    ));
+    let commission =
+        keeper::withdraw_validator_commission_with(ctx, &operator, chosen_destination)?;
     Ok(MsgWithdrawValidatorCommissionResponse {
         amount: commission.to_proto(),
     })
@@ -256,7 +282,7 @@ impl StakingHooks for Hooks {
         if !commission.is_zero() {
             outstanding = outstanding.sub(&commission)?;
             let to = destination(ctx, validator)?;
-            pay(ctx, &commission, to.actual.as_deref())?;
+            pay_commission(ctx, &commission, to.actual.as_deref())?;
             let operator = x_staking::addr::val_to_string(validator)?;
             report_redirection(ctx, &to, operator, None)?;
         }
@@ -287,7 +313,13 @@ impl StakingHooks for Hooks {
         let validator = x_staking::store::validator(ctx, operator)?;
         let delegation = delegation(ctx, delegator, operator)?;
         let to = destination(ctx, delegator)?;
-        withdraw_rewards(ctx, &validator, &delegation, to.actual.as_deref())?;
+        withdraw_rewards(
+            ctx,
+            &validator,
+            &delegation,
+            Trigger::BeforeSharesChange,
+            to.actual.as_deref(),
+        )?;
         let delegator = Some(delegation.delegator_address);
         report_redirection(ctx, &to, validator.operator_address, delegator)
     }
@@ -352,5 +384,168 @@ mod tests {
         x_distribution::handle_set_withdraw_address(ctx, &msg).unwrap_err();
         set_withdraw_address(ctx, &msg).unwrap();
         assert_eq!(store::get_withdraw_addr(ctx, &OWNER).unwrap(), [2; 20]);
+    }
+
+    #[test]
+    fn redirected_rewards_credit_the_pool_before_outstanding() -> Result<()> {
+        use sdk::dec_coins::DecCoin;
+        crate::configure_shared_crates()?;
+        sdk::version::set_app_version(crate::SHARED_MODULE_RULES);
+        let mut stores = MultiStore::new();
+        stores.mount(STORE_KEY, Kind::Iavl)?;
+        let ctx = &mut Context::new(&mut stores, Header::default(), ExecMode::Finalize);
+        let operator = [3; 20];
+        let trigger = Trigger::BeforeSharesChange;
+        let whole = DecCoins(vec![DecCoin::new("uatom", LegacyDec::new(4))]);
+        let cap = DecCoins(vec![DecCoin::new(
+            "uatom",
+            LegacyDec::from_str_go("2.125").unwrap(),
+        )]);
+        store::set_outstanding(ctx, &operator, &cap)?;
+        // A missing fee pool must stop the debit, even when the bank
+        // cannot be used and all of the payment goes to the pool.
+        assert!(pay_reward(ctx, &operator, trigger, &whole, &cap, None).is_err());
+        assert_eq!(store::get_outstanding(ctx, &operator)?, cap);
+        store::set_fee_pool(ctx, &DecCoins::new())?;
+        let paid = pay_reward(ctx, &operator, trigger, &whole, &cap, None)?;
+        assert_eq!(paid.to_string(), "2uatom");
+        assert_eq!(store::get_fee_pool(ctx)?, cap);
+        assert!(store::get_outstanding(ctx, &operator)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn validator_commission_checks_blocked_destinations_only_for_whole_coins() -> Result<()> {
+        use sdk::dec_coins::DecCoin;
+
+        crate::configure_shared_crates()?;
+        sdk::version::set_app_version(crate::SHARED_MODULE_RULES);
+        let mut stores = MultiStore::new();
+        stores.mount(STORE_KEY, Kind::Iavl)?;
+        let ctx = &mut Context::new(&mut stores, Header::default(), ExecMode::Finalize);
+        let operator = [4; 20];
+        let to = x_auth::module_address("bonded_tokens_pool");
+        assert!(x_bank::is_blocked(&to));
+        store::set_withdraw_addr(ctx, &operator, &to)?;
+        let msg = MsgWithdrawValidatorCommission {
+            validator_address: x_staking::addr::val_to_string(&operator)?,
+        };
+        let coins = |text| {
+            DecCoins(vec![DecCoin::new(
+                "uatom",
+                LegacyDec::from_str_go(text).unwrap(),
+            )])
+        };
+        store::set_outstanding(ctx, &operator, &coins("3.25"))?;
+        store::set_commission(ctx, &operator, &coins("0.25"))?;
+        let empty = withdraw_validator_commission(ctx, &msg)?;
+        assert!(empty.amount.is_empty());
+        assert_eq!(store::get_commission(ctx, &operator)?, coins("0.25"));
+
+        store::set_commission(ctx, &operator, &coins("2.25"))?;
+        let err = withdraw_validator_commission(ctx, &msg).unwrap_err();
+        assert!(err.log.contains("is not allowed to receive funds"));
+        assert_eq!(store::get_commission(ctx, &operator)?, coins("0.25"));
+        assert_eq!(store::get_outstanding(ctx, &operator)?, coins("1.25"));
+        Ok(())
+    }
+
+    #[test]
+    fn empty_reward_avoids_bank_and_community_pool_lookups() -> Result<()> {
+        crate::configure_shared_crates()?;
+        sdk::version::set_app_version(crate::SHARED_MODULE_RULES);
+        let mut stores = MultiStore::new();
+        stores.mount(STORE_KEY, Kind::Iavl)?;
+        let ctx = &mut Context::new(&mut stores, Header::default(), ExecMode::Finalize);
+        let operator = [4; 20];
+        let none = DecCoins::new();
+        let paid = pay_reward(
+            ctx,
+            &operator,
+            Trigger::Explicit,
+            &none,
+            &none,
+            Some(&[2; 20]),
+        )?;
+        assert!(paid.is_empty());
+        assert!(
+            ctx.get(STORE_KEY, &store::outstanding_key(&operator))?
+                .is_some()
+        );
+        assert!(store::get_fee_pool(ctx).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn reward_history_is_required_inside_the_gaia_keeper() -> Result<()> {
+        crate::configure_shared_crates()?;
+        sdk::version::set_app_version(crate::SHARED_MODULE_RULES);
+        let mut stores = MultiStore::new();
+        stores.mount(STORE_KEY, Kind::Iavl)?;
+        let ctx = &mut Context::new(&mut stores, Header::default(), ExecMode::Finalize);
+        assert_eq!(ctx.sdk_version(), crate::SDK_VERSION);
+        let val = [3; 20];
+
+        // The public read is permissive. Only internal calculations
+        // distinguish an absent key from an encoded empty record.
+        let empty = store::get_historical(ctx, &val, 17)?;
+        assert_eq!(empty.reference_count, 0);
+        assert!(empty.cumulative_reward_ratio.is_empty());
+        let missing = keeper::increment_reference_count(ctx, &val, 17).unwrap_err();
+        assert_eq!(missing.codespace, "distribution");
+        assert_eq!(missing.code, 6);
+        assert!(missing.log.contains("cosmosvaloper1"));
+        assert!(missing.log.contains("period 17"));
+        assert!(
+            ctx.get(STORE_KEY, &store::historical_key(&val, 17))?
+                .is_none()
+        );
+
+        store::set_historical(ctx, &val, 17, &empty)?;
+        keeper::increment_reference_count(ctx, &val, 17)?;
+        assert_eq!(store::get_historical(ctx, &val, 17)?.reference_count, 1);
+        keeper::decrement_reference_count(ctx, &val, 17)?;
+        assert!(
+            ctx.get(STORE_KEY, &store::historical_key(&val, 17))?
+                .is_none()
+        );
+        let missing = keeper::decrement_reference_count(ctx, &val, 17).unwrap_err();
+        assert_eq!(missing.code, 6);
+        assert!(!missing.is_panic());
+        Ok(())
+    }
+
+    #[test]
+    fn gaia_checks_reference_count_after_increment() -> Result<()> {
+        crate::configure_shared_crates()?;
+        sdk::version::set_app_version(crate::SHARED_MODULE_RULES);
+        let mut stores = MultiStore::new();
+        stores.mount(STORE_KEY, Kind::Iavl)?;
+        let ctx = &mut Context::new(&mut stores, Header::default(), ExecMode::Finalize);
+        let val = [3; 20];
+        let mut record = store::get_historical(ctx, &val, 24)?;
+        record.reference_count = 1;
+        store::set_historical(ctx, &val, 24, &record)?;
+        keeper::increment_reference_count(ctx, &val, 24)?;
+        assert_eq!(store::get_historical(ctx, &val, 24)?.reference_count, 2);
+        let failure = keeper::increment_reference_count(ctx, &val, 24).unwrap_err();
+        assert!(failure.is_panic());
+        assert!(
+            failure
+                .log
+                .contains("reference count should never exceed 2")
+        );
+        assert_eq!(store::get_historical(ctx, &val, 24)?.reference_count, 2);
+
+        // SDK v0.53.9 increments a uint32 before it checks the bound.
+        record.reference_count = u32::MAX;
+        store::set_historical(ctx, &val, 25, &record)?;
+        keeper::increment_reference_count(ctx, &val, 25)?;
+        assert!(
+            ctx.get(STORE_KEY, &store::historical_key(&val, 25))?
+                .is_some()
+        );
+        assert_eq!(store::get_historical(ctx, &val, 25)?.reference_count, 0);
+        Ok(())
     }
 }

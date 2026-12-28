@@ -12,7 +12,7 @@ use gaia_execution::{Config, Executor, Gaia, Stores, after_snapshot};
 use gaia_network::{Mempool, Node, NodeKey, Role};
 use gaia_verify::CHAIN_ID;
 use gaia_verify::chain::{now, signed_block};
-use gaia_verify::source::{self, Rpc};
+use gaia_verify::source::{self, Source};
 use gaia_verify::state::STORES_V29;
 use privval::FilePv;
 
@@ -23,25 +23,31 @@ pub(crate) const INITIAL_HEIGHT: i64 = 5_200_791;
 
 /// Stores the state of the chain after the trusted block, which is the last one
 /// that the application executed.
-fn start(trust: &Trust, stores: &Stores, height: i64, initial_height: i64) -> Result<()> {
+fn start(
+    trust: &Trust,
+    rpc: &dyn Source,
+    stores: &Stores,
+    height: i64,
+    initial_height: i64,
+) -> Result<()> {
     ensure!(
         height == trust.trust_height,
         "the state is at height {height}, not {}",
         trust.trust_height
     );
-    let (rpc, mut follower) = trust.start()?;
+    let mut follower = trust.follower(rpc)?;
     let last = follower.trusted_block();
     // This also checks the parameters.
-    follower.advance(&rpc, now())?;
+    follower.advance(rpc, now())?;
     let next = follower.trusted_block();
-    let params = source::consensus_params(&rpc, height + 1)?;
+    let params = source::consensus_params(rpc, height + 1)?;
     ensure!(
         next.header()
             .is_some_and(|h| h.consensus_hash == params.hash()),
         "consensus params do not match header {}",
         height + 1
     );
-    follower.advance(&rpc, now())?;
+    follower.advance(rpc, now())?;
     let after_next = follower.trusted_block();
     let state = after_snapshot(initial_height, &last, &next, &after_next, params)
         .context("incomplete headers")?;
@@ -52,7 +58,7 @@ fn start(trust: &Trust, stores: &Stores, height: i64, initial_height: i64) -> Re
 }
 
 /// Fetches, checks, stores and executes the next block, if there is one.
-fn step(rpc: &Rpc, tip: &mut i64, node: &mut Executor<Gaia, Mempool>) -> Result<bool> {
+fn step(rpc: &dyn Source, tip: &mut i64, node: &mut Executor<Gaia, Mempool>) -> Result<bool> {
     let chain = node.chain();
     let height = chain.last_block_height + 1;
     if *tip < height {
@@ -198,15 +204,17 @@ pub(crate) fn sync(
 
     let app = App::open(dir, &STORES_V29)?;
     let stores = Stores::open(&dir.join("node")).map_err(|e| anyhow!(e))?;
+    // The checkpoint and block requests share the archive's request interval.
+    let rpc = trust.rpc();
     if stores.state().map_err(|e| anyhow!(e))?.is_none() {
-        start(trust, &stores, app.height(), initial_height)?;
+        start(trust, &rpc, &stores, app.height(), initial_height)?;
     }
     let app = Gaia::new(app, CHAIN_ID.to_owned());
     let mut node = Executor::open(app, Mempool::default(), stores, Config::new(now))?;
     println!("the state is at {}", node.state().last_block_height);
 
     let (done, last) = if peers.peers.is_empty() && peers.listen.is_none() {
-        let done = from_rpc(&trust.rpc(), blocks, &mut node)?;
+        let done = from_rpc(&rpc, blocks, &mut node)?;
         (done, node.state().last_block_height)
     } else {
         from_peers(peers, &dir.join("node"), blocks, node)?
@@ -216,7 +224,11 @@ pub(crate) fn sync(
 }
 
 /// Executes the blocks that the RPC server has.
-fn from_rpc(rpc: &Rpc, blocks: Option<u64>, node: &mut Executor<Gaia, Mempool>) -> Result<u64> {
+fn from_rpc(
+    rpc: &dyn Source,
+    blocks: Option<u64>,
+    node: &mut Executor<Gaia, Mempool>,
+) -> Result<u64> {
     let (mut done, mut failures, mut tip) = (0, 0, 0);
     while blocks.is_none_or(|n| done < n) {
         match step(rpc, &mut tip, node) {

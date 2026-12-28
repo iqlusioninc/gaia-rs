@@ -63,9 +63,9 @@ fn authority(
 
 /// `GetDenomsFromCreator`.
 pub(super) fn denoms_by(ctx: &mut Context<'_>, creator: &str) -> Result<Vec<String>> {
-    let prefix = format!("creator|{creator}|");
+    let prefix = super::layout::creator_prefix(creator);
     let mut denoms = vec![];
-    let mut stored = ctx.prefix_iter(STORE, prefix.as_bytes())?;
+    let mut stored = ctx.prefix_iter(STORE, &prefix)?;
     while let Some((key, _)) = stored.next(ctx)? {
         denoms.push(gostr::from_go_bytes(&key[prefix.len()..]).into_owned());
     }

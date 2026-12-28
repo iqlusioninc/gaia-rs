@@ -7,6 +7,9 @@ use std::collections::HashSet;
 
 use celestia_proto::cosmos::bank::v1beta1::{DenomUnit, Metadata};
 use celestia_proto::cosmos::base::v1beta1::Coin as ProtoCoin;
+use cosmos_sdk_store::{bank, tokenfactory as layout};
+use cosmos_sdk_types::DenomRules;
+use cosmos_sdk_types::tokenfactory::{self, CREATOR_BYTES_MAX, SUBDENOM_BYTES_MAX};
 use math::Int;
 use prost::{Message, Name};
 use sdk::coins::{Coin, Coins};
@@ -18,12 +21,8 @@ use x_transfer::relay::acc_address;
 
 use crate::go_json::{self, Amount, List, Struct, Type, object, structs};
 
-const STORE: &str = "tokenfactory";
-/// `DenomMetadataPrefix` of x/bank.
-const BANK_METADATA_KEY: u8 = 1;
+use layout::STORE;
 const PARAMS_KEY: u8 = 0;
-const MAX_SUBDENOM_LENGTH: usize = 44;
-const MAX_CREATOR_LENGTH: usize = 75;
 
 structs! {
     /// The `TokenFactoryMsg` of the module's bindings.
@@ -663,18 +662,20 @@ fn validate_denom(denom: &str) -> Result<()> {
 
 /// `GetTokenDenom`.
 fn token_denom(creator: &str, subdenom: &str) -> Result<String> {
-    if subdenom.len() > MAX_SUBDENOM_LENGTH {
-        let log = format!("subdenom too long, max length is {MAX_SUBDENOM_LENGTH} bytes");
-        return Err(error(8, &log));
-    }
-    if creator.len() > MAX_CREATOR_LENGTH {
-        let log = format!("creator too long, max length is {MAX_CREATOR_LENGTH} bytes");
-        return Err(error(9, &log));
-    }
-    // Valid addresses have no slash.
-    let denom = format!("factory/{creator}/{subdenom}");
-    validate_denom(&denom)?;
-    Ok(denom)
+    let rules = DenomRules::for_sdk(crate::SDK_VERSION);
+    tokenfactory::create(rules, creator, subdenom).map_err(|e| match e {
+        tokenfactory::Error::SubdenomTooLong => {
+            let log = format!("subdenom too long, max length is {SUBDENOM_BYTES_MAX} bytes");
+            error(8, &log)
+        }
+        tokenfactory::Error::CreatorTooLong => {
+            let log = format!("creator too long, max length is {CREATOR_BYTES_MAX} bytes");
+            error(9, &log)
+        }
+        tokenfactory::Error::InvalidDenom(_) | tokenfactory::Error::InvalidCreator => {
+            plain(format!("invalid denom: factory/{creator}/{subdenom}"))
+        }
+    })
 }
 
 /// `MsgCreateDenom.ValidateBasic`. Returns the denom to create.
@@ -684,7 +685,7 @@ pub(crate) fn validate_create_denom(msg: &MsgCreateDenom) -> Result<String> {
 }
 
 fn metadata_key(denom: &str) -> Vec<u8> {
-    [&[BANK_METADATA_KEY], denom.as_bytes()].concat()
+    bank::denom_key(bank::DENOM_METADATA, denom.as_bytes())
 }
 
 pub(crate) fn handle_create_denom(
@@ -711,8 +712,8 @@ pub(crate) fn handle_create_denom(
     };
     x_bank::set_denom_metadata(ctx, &metadata)?;
     set_admin(ctx, &denom, &msg.sender)?;
-    let key = format!("creator|{}|{denom}", msg.sender);
-    ctx.set(STORE, key.into_bytes(), denom.clone().into_bytes())?;
+    let key = layout::creator_key(&msg.sender, &denom);
+    ctx.set(STORE, key, denom.clone().into_bytes())?;
     ctx.events.emit(event(
         "create_denom",
         [
@@ -784,7 +785,7 @@ fn set_admin(ctx: &mut Context<'_>, denom: &str, admin: &str) -> Result<()> {
 }
 
 fn admin_key(denom: &str) -> Vec<u8> {
-    format!("denoms|{denom}|authoritymetadata").into_bytes()
+    layout::authority_key(denom)
 }
 
 /// `MsgChangeAdmin.ValidateBasic`.
@@ -1018,9 +1019,8 @@ fn mint(ctx: &mut Context<'_>, sender: &str, coins: &Coins, recipient: &str) -> 
 
 /// `DeconstructDenom`: `factory/{creator}/{subdenom}`.
 fn check_denom(denom: &str) -> Result<()> {
-    let parts: Vec<&str> = denom.splitn(3, '/').collect();
-    match parts.as_slice() {
-        ["factory", creator, _] if acc_address(creator).is_ok() => Ok(()),
+    match tokenfactory::parts(denom) {
+        Some((creator, _)) if acc_address(creator).is_ok() => Ok(()),
         _ => Err(error(4, "invalid denom").wrap(denom)),
     }
 }

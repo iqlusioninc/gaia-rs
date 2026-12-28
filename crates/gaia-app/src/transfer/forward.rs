@@ -6,7 +6,9 @@
 use celestia_proto::packetforward::v1::InFlightPacket;
 use x_ibc::channel::AckResponse;
 use x_packetforward::memo::{ForwardMetadata, Pfm, Recv, on_recv, retry_next};
-use x_packetforward::middleware::{PacketForwardMiddleware, forward_msg_transfer, get_receiver};
+use x_packetforward::middleware::{
+    PacketForwardMiddleware, forward_msg_transfer, get_receiver, original_packet,
+};
 use x_packetforward::{STORE_KEY, refund_packet_key, set_in_flight_packet};
 
 use super::*;
@@ -86,24 +88,10 @@ fn receive_and_send(
         )));
     }
 
-    let denom = Denom::received(packet, &data.denom)?.0.local_name();
+    let denom = Denom::received(packet, &data.denom).0.local_name();
     let token = relay::new_coin(&denom, amount(data)?)?;
     let (timeout, retries) = PacketForwardMiddleware::new(()).timeout_and_retries(metadata);
-    let height = packet.timeout_height.unwrap_or_default();
-    let original = InFlightPacket {
-        original_sender_address: data.sender.clone(),
-        refund_channel_id: packet.destination_channel.clone(),
-        refund_port_id: packet.destination_port.clone(),
-        packet_src_channel_id: packet.source_channel.clone(),
-        packet_src_port_id: packet.source_port.clone(),
-        packet_timeout_timestamp: packet.timeout_timestamp,
-        packet_timeout_height: x_ibc::height::to_string(&height),
-        packet_data: packet.data.clone(),
-        refund_sequence: packet.sequence,
-        retries_remaining: retries.into(),
-        timeout: timeout.unsigned_abs(),
-        nonrefundable: false,
-    };
+    let original = original_packet(packet, &data.sender, timeout.unsigned_abs(), retries, false);
     send_on(ctx, router, &original, metadata, &token, &account)
 }
 

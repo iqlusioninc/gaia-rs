@@ -6,7 +6,7 @@
 //! - [`source`]: where the JSON comes from (RPC, or a recording in tests).
 
 pub mod chain;
-pub mod source;
+pub use cosmos_sdk_comet::source;
 pub mod state;
 
 /// The Cosmos Hub's chain ID.

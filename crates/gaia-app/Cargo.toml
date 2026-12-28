@@ -12,6 +12,14 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+cosmos-sdk-wasmd.workspace = true
+cosmos-sdk-json.workspace = true
+cosmos-sdk-gas.workspace = true
+cosmos-sdk-slashing.workspace = true
+cosmos-sdk-coins.workspace = true
+cosmos-sdk-store.workspace = true
+cosmos-sdk-ibc.workspace = true
+cosmos-sdk-types.workspace = true
 base64.workspace = true
 blst.workspace = true
 celestia-core-proto.workspace = true
@@ -23,7 +31,7 @@ gaia-state.workspace = true
 grpc-query.workspace = true
 hex.workspace = true
 iavl.workspace = true
-ics23-proofs.workspace = true
+cosmos-sdk-proofs.workspace = true
 kvstore.workspace = true
 gojson.workspace = true
 gostr.workspace = true
@@ -39,6 +47,7 @@ serde_json.workspace = true
 sha2.workspace = true
 stacker.workspace = true
 txdecode.workspace = true
+tempfile.workspace = true
 wasmer.workspace = true
 x-ante.workspace = true
 x-auth.workspace = true
@@ -61,5 +70,4 @@ x-upgrade.workspace = true
 protox.workspace = true
 
 [dev-dependencies]
-tempfile.workspace = true
 wat.workspace = true
