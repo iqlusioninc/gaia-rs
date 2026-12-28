@@ -6,8 +6,11 @@
 //! - IAVL stores in `application.rocksdb/` or, for offline use, `application.redb`
 //! - `wasm/<sha256>`: the CosmWasm contracts' code;
 //! - `08-wasm/<sha256>`: the IBC light clients' code;
-//! - `snapshots/<height>/`: the snapshots that other nodes can get.
+//! - `snapshots/<height>/`: the snapshots that other nodes can get;
+//! - `making/`: one that is not complete.
 
+#[cfg(feature = "sync")]
+mod make;
 #[cfg(feature = "sync")]
 mod sync;
 
@@ -22,6 +25,8 @@ use cosmos_sdk_snapshots::CODE_EXTENSIONS;
 use cosmos_sdk_version::SdkVersion;
 use multistore::{PruningOptions, Store, StoreOptions};
 
+#[cfg(feature = "sync")]
+pub use make::{Source, prune_snapshots};
 #[cfg(feature = "sync")]
 pub use sync::{Added, Description, Incoming, Refusal, snapshot_chunk, snapshots};
 
