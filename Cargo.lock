@@ -1700,10 +1700,13 @@ dependencies = [
  "flate2",
  "hash",
  "hex",
+ "privval",
  "prost-gostr",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.24",
+ "tracing",
 ]
 
 [[package]]

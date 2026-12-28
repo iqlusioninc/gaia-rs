@@ -12,19 +12,25 @@
 //! CometBFT fork has not changed them, except for the data of blocks: see
 //! [`Proposed::decode`].
 //!
-//! There is no networking, write-ahead log or block execution here yet, so this
-//! is not a node.
+//! [`Runner`] runs the machine with a write-ahead log and a signer, and restores
+//! it from them after a crash. There is no networking or block execution here yet,
+//! so this is not a node.
 
 mod block;
 mod host;
 mod machine;
+mod runner;
 mod time;
 
 pub use block::Proposed;
 pub use consensus::height_vote_set::HeightVoteSet;
 pub use consensus::{RoundStep, TimeoutInfo, VoteSet};
-pub use host::{Chain, Event, Host, Input};
+pub use host::{Blocks, Chain, Event, Host, Input};
 pub use machine::{Halt, Handled, Machine, Refusal, RoundState, Timeouts};
+pub use runner::{Config, OnEvent, Parts, Runner, StartError};
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod crash_tests;

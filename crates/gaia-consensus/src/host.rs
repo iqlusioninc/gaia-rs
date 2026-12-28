@@ -70,9 +70,56 @@ pub enum Event {
     Vote(Vote),
 }
 
+/// Makes, checks, stores and executes blocks.
+pub trait Blocks {
+    /// Makes a block to propose. `last_commit` has no signatures at the initial
+    /// height. CometBFT stops if the application fails here.
+    fn create_block(
+        &mut self,
+        chain: &Chain,
+        height: i64,
+        last_commit: Commit,
+        proposer: &[u8],
+    ) -> Result<(Proposed, PartSet), Halt>;
+
+    /// Whether the block follows from the state of the chain
+    /// (`BlockExecutor.ValidateBlock`).
+    fn validate_block(&mut self, chain: &Chain, block: &Proposed) -> Result<(), String>;
+
+    /// Whether the application accepts the block (`ProcessProposal`).
+    fn accepts(&mut self, chain: &Chain, block: &Proposed) -> Result<bool, Halt>;
+
+    /// Whether the last block changed the state, so that a block without
+    /// transactions has to follow and prove it.
+    fn needs_proof_block(&mut self, height: i64) -> bool;
+
+    /// Saves a block and the commit that this node saw, unless it has the block.
+    fn save_block(
+        &mut self,
+        block: &Proposed,
+        parts: &PartSet,
+        seen_commit: Commit,
+    ) -> Result<(), Halt>;
+
+    /// The commit that this node saw for a block it saved, or the one in the next
+    /// block.
+    fn seen_commit(&mut self, height: i64) -> Option<Commit>;
+
+    /// Executes a block that was validated, and returns the new state.
+    fn apply_block(
+        &mut self,
+        chain: &Chain,
+        block: &Arc<Proposed>,
+        parts: &PartSet,
+    ) -> Result<Chain, Halt>;
+
+    /// Reports two votes that a validator signed for the same step.
+    fn report_conflict(&mut self, first: Vote, second: Vote);
+}
+
 /// What the state machine cannot do itself. It calls these in the order in which
 /// CometBFT does it, which a crash at any point depends on.
-pub trait Host {
+pub trait Host: Blocks {
     /// The current time.
     fn now(&mut self) -> Time;
 
@@ -106,44 +153,4 @@ pub trait Host {
 
     /// Signs a proposal, or refuses a conflicting one.
     fn sign_proposal(&mut self, chain_id: &str, proposal: &mut Proposal) -> Result<(), String>;
-
-    /// Makes a block to propose. `last_commit` has no signatures at the initial
-    /// height. CometBFT stops if the application fails here.
-    fn create_block(
-        &mut self,
-        chain: &Chain,
-        height: i64,
-        last_commit: Commit,
-        proposer: &[u8],
-    ) -> Result<(Proposed, PartSet), Halt>;
-
-    /// Whether the block follows from the state of the chain
-    /// (`BlockExecutor.ValidateBlock`).
-    fn validate_block(&mut self, chain: &Chain, block: &Proposed) -> Result<(), String>;
-
-    /// Whether the application accepts the block (`ProcessProposal`).
-    fn accepts(&mut self, chain: &Chain, block: &Proposed) -> Result<bool, Halt>;
-
-    /// Whether the last block changed the state, so that a block without
-    /// transactions has to follow and prove it.
-    fn needs_proof_block(&mut self, height: i64) -> bool;
-
-    /// Saves a block and the commit that this node saw, unless it has the block.
-    fn save_block(
-        &mut self,
-        block: &Proposed,
-        parts: &PartSet,
-        seen_commit: Commit,
-    ) -> Result<(), Halt>;
-
-    /// Executes a block that was validated, and returns the new state.
-    fn apply_block(
-        &mut self,
-        chain: &Chain,
-        block: &Arc<Proposed>,
-        parts: &PartSet,
-    ) -> Result<Chain, Halt>;
-
-    /// Reports two votes that a validator signed for the same step.
-    fn report_conflict(&mut self, first: Vote, second: Vote);
 }
