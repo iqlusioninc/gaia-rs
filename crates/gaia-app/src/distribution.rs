@@ -353,4 +353,43 @@ mod tests {
         set_withdraw_address(ctx, &msg).unwrap();
         assert_eq!(store::get_withdraw_addr(ctx, &OWNER).unwrap(), [2; 20]);
     }
+
+    #[test]
+    fn reward_history_is_required_inside_the_gaia_keeper() -> Result<()> {
+        crate::configure_shared_crates()?;
+        sdk::version::set_app_version(crate::SHARED_MODULE_RULES);
+        let mut stores = MultiStore::new();
+        stores.mount(STORE_KEY, Kind::Iavl)?;
+        let ctx = &mut Context::new(&mut stores, Header::default(), ExecMode::Finalize);
+        assert_eq!(ctx.sdk_version(), crate::SDK_VERSION);
+        let val = [3; 20];
+
+        // The public read is permissive. Only internal calculations
+        // distinguish an absent key from an encoded empty record.
+        let empty = store::get_historical(ctx, &val, 17)?;
+        assert_eq!(empty.reference_count, 0);
+        assert!(empty.cumulative_reward_ratio.is_empty());
+        let missing = keeper::increment_reference_count(ctx, &val, 17).unwrap_err();
+        assert_eq!(missing.codespace, "distribution");
+        assert_eq!(missing.code, 6);
+        assert!(missing.log.contains("cosmosvaloper1"));
+        assert!(missing.log.contains("period 17"));
+        assert!(
+            ctx.get(STORE_KEY, &store::historical_key(&val, 17))?
+                .is_none()
+        );
+
+        store::set_historical(ctx, &val, 17, &empty)?;
+        keeper::increment_reference_count(ctx, &val, 17)?;
+        assert_eq!(store::get_historical(ctx, &val, 17)?.reference_count, 1);
+        keeper::decrement_reference_count(ctx, &val, 17)?;
+        assert!(
+            ctx.get(STORE_KEY, &store::historical_key(&val, 17))?
+                .is_none()
+        );
+        let missing = keeper::decrement_reference_count(ctx, &val, 17).unwrap_err();
+        assert_eq!(missing.code, 6);
+        assert!(!missing.is_panic());
+        Ok(())
+    }
 }
