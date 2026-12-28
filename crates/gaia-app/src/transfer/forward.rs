@@ -43,7 +43,10 @@ pub(crate) fn receive_packet(
 
 /// `newErrorAcknowledgement`.
 fn refuse(error: &str) -> Acknowledgement {
-    Acknowledgement::error_string(&format!("packet-forward-middleware error: {error}"))
+    Acknowledgement::error_string_for(
+        crate::ibc::HOST,
+        &format!("packet-forward-middleware error: {error}"),
+    )
 }
 
 fn amount(data: &PacketData) -> Result<Int> {

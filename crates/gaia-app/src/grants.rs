@@ -1,11 +1,6 @@
-//! cosmos-sdk v0.53.9 `x/authz`: deleting expired grants.
+//! The block driver's SDK release selects the expiration queue limit.
 
-use sdk::{Context, Result};
-
-/// `BeginBlocker`. Celestia's fork deletes at most 200 in a block.
-pub(crate) fn begin_block(ctx: &mut Context<'_>) -> Result<()> {
-    x_authz::dequeue_and_delete_expired_grants(ctx, usize::MAX)
-}
+pub(crate) use x_authz::begin_block;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "tests fail by panicking")]
@@ -13,7 +8,7 @@ mod tests {
     use celestia_proto::cosmos::authz::v1beta1::GenericAuthorization;
     use protobuf_wkt::Timestamp;
     use sdk::store::{Kind, MultiStore};
-    use sdk::{ExecMode, Header};
+    use sdk::{Context, ExecMode, Header};
     use x_authz::{Authorization, STORE_KEY};
 
     use super::*;
@@ -30,6 +25,7 @@ mod tests {
             ..Header::default()
         };
         let ctx = &mut Context::new(&mut stores, header, ExecMode::Finalize);
+        assert_eq!(ctx.sdk_version(), crate::SDK_VERSION);
         let grant = Authorization::Generic(GenericAuthorization {
             msg: "/cosmos.bank.v1beta1.MsgSend".into(),
         });

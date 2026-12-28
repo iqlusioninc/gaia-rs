@@ -31,7 +31,7 @@ use celestia_core_proto::abci::Event;
 use celestia_proto::Any;
 use celestia_proto::cosmos::base::v1beta1::Coin;
 use cosmos_sdk_store::wasmd::{self, STORE, storage_prefix};
-use cosmos_sdk_wasmd::GAS_MULTIPLIER;
+use cosmos_sdk_wasmd::{GAS_MULTIPLIER, errors as wasm_errors};
 use cosmwasm_std::Binary;
 use kvstore::GasMeter;
 use prost::Message;
@@ -194,39 +194,20 @@ impl Failure {
 
 /// An error of x/wasm's own.
 fn wasm_error(code: u32, log: &str) -> SdkError {
-    let description = match code {
-        2 => "create wasm contract failed",
-        3 => "contract account already exists",
-        4 => "instantiate wasm contract failed",
-        5 => "execute wasm contract failed",
-        9 => "query wasm contract failed",
-        10 => "invalid CosmosMsg from the contract",
-        11 => "migrate wasm contract failed",
-        12 => "empty",
-        13 => "exceeds limit",
-        14 => "invalid",
-        15 => "duplicate",
-        17 => "unsupported for this contract",
-        20 => "unknown message from the contract",
-        21 => "invalid event",
-        22 => "no such contract",
-        27 => "max query stack size exceeded",
-        28 => "no such code",
-        29 => "wasmvm error",
-        30 => "max call depth exceeded",
-        _ => "x/wasm",
-    };
-    let log = if log.is_empty() {
-        description.to_owned()
-    } else {
-        format!("{log}: {description}")
-    };
-    SdkError::new("wasm", code, log)
+    // Keep Gaia's fallback for codes outside the wasmd registry.
+    let text = wasm_errors::log(code, log).unwrap_or_else(|| {
+        if log.is_empty() {
+            "x/wasm".to_owned()
+        } else {
+            format!("{log}: x/wasm")
+        }
+    });
+    SdkError::new(wasm_errors::CODESPACE, code, text)
 }
 
 /// `ErrExecuteFailed`.
 pub(crate) fn execute_failed(log: &str) -> SdkError {
-    wasm_error(5, log)
+    wasm_error(wasm_errors::EXECUTE_FAILED, log)
 }
 
 /// Like Go's `json.Marshal`, which also escapes what is special in HTML.
