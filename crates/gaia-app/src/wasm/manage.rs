@@ -608,7 +608,7 @@ fn last_history_entry(
     contract: &[u8],
 ) -> Result<Option<(u64, HistoryEntry)>> {
     let prefix = [&[HISTORY], contract].concat();
-    let end = sdk::context::prefix_end(&prefix);
+    let end = cosmos_sdk_store::prefix_end(&prefix);
     let mut entries = ctx.reverse_iterator(STORE, Some(&prefix), end.as_deref())?;
     while let Some((key, entry)) = entries.next(ctx)? {
         // The prefix may also be that of a contract with a longer address.

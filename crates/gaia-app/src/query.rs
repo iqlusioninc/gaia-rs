@@ -617,7 +617,7 @@ impl KeyQuery {
 }
 
 fn read_all(tree: &iavl::ImmutableTree, prefix: &[u8]) -> Result<ResponseQuery> {
-    let end = sdk::context::prefix_end(prefix);
+    let end = cosmos_sdk_store::prefix_end(prefix);
     let mut pairs = vec![];
     for entry in tree.iter(Some(prefix), end.as_deref()) {
         let entry = entry.map_err(broken)?;

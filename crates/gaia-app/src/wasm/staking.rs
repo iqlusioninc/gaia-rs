@@ -119,7 +119,7 @@ pub(super) fn answer(ctx: &mut Context<'_>, query: StakingQuery) -> Result<Vec<u
 fn bonded_validators(ctx: &mut Context<'_>) -> Result<Vec<Validator>> {
     let max = usize::try_from(store::max_validators(ctx)?).unwrap_or(usize::MAX);
     let prefix = [keys::VALIDATORS_BY_POWER_INDEX];
-    let end = sdk::context::prefix_end(&prefix);
+    let end = cosmos_sdk_store::prefix_end(&prefix);
     let mut stored = ctx.reverse_iterator(x_staking::STORE_KEY, Some(&prefix), end.as_deref())?;
     let mut validators = vec![];
     while let Some((_, operator)) = stored.next(ctx)? {

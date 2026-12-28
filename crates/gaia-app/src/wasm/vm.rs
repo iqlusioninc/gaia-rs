@@ -473,7 +473,7 @@ impl<'a, 'c> Host<'a, 'c> {
         };
         let start = [prefix, start].concat();
         let end = end.map_or_else(
-            || sdk::context::prefix_end(prefix),
+            || cosmos_sdk_store::prefix_end(prefix),
             |end| Some([prefix, end].concat()),
         );
         let prefix = prefix.len();
