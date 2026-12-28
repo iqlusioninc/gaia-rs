@@ -9,6 +9,7 @@
 //! Celestia compatibility layer.
 
 mod accounts;
+mod checks;
 mod distribution;
 mod evidence;
 mod feemarket;
@@ -39,14 +40,15 @@ mod upgrade;
 mod vesting;
 mod wasm;
 
+pub use checks::Checks;
 pub use query::{Queries, Query};
 
 use std::cell::RefCell;
 use std::path::Path;
-use std::sync::{Arc, Once};
+use std::sync::{Arc, Mutex, Once, OnceLock};
 
 use celestia_core_proto::abci::{
-    Event, EventAttribute, ExecTxResult, Misbehavior, ResponseCheckTx, ValidatorUpdate, VoteInfo,
+    Event, EventAttribute, ExecTxResult, Misbehavior, ValidatorUpdate, VoteInfo,
 };
 use celestia_core_proto::tendermint::types::ConsensusParams;
 use multistore::CommitId;
@@ -115,6 +117,10 @@ pub struct App {
     committed: Option<Header>,
     /// What x/upgrade checked since the start.
     node: x_upgrade::NodeState,
+    /// The mempool's state after the last commit, once it is needed.
+    check_state: OnceLock<Arc<Mutex<checks::State>>>,
+    /// The code for it, apart from that of blocks, which do not wait for it.
+    check_contracts: Arc<Mutex<wasm::Contracts>>,
 }
 
 impl App {
@@ -135,6 +141,8 @@ impl App {
             uncommitted: None,
             committed: None,
             node: x_upgrade::NodeState::default(),
+            check_state: OnceLock::new(),
+            check_contracts: Arc::new(Mutex::new(wasm::Contracts::new(dir.to_owned()))),
         })
     }
 
@@ -148,6 +156,11 @@ impl App {
     pub fn app_hash(&self) -> Result<[u8; 32]> {
         let commit = self.stores.root().last_commit_id();
         Ok(commit.map_err(|e| errors::io(e.to_string()))?.hash)
+    }
+
+    /// The state at [`Self::height`], to make a snapshot of it.
+    pub fn snapshot_source(&self) -> Result<gaia_state::Source> {
+        gaia_state::Source::new(self.stores.root()).map_err(|e| errors::io(format!("{e:#}")))
     }
 
     /// The root hash of each store, including an executed block's changes.
@@ -232,46 +245,9 @@ impl App {
             nanos: header.time.nanos,
         });
         let id = self.stores.commit()?;
-        self.stores.reset_check();
+        self.check_state = OnceLock::new();
         self.committed = Some(header);
         Ok(id)
-    }
-
-    /// `CheckTx`: whether a transaction may be in the mempool, after those that
-    /// were checked since the last [`Self::commit`]. `again` is for one that was
-    /// in the mempool when a block was committed.
-    ///
-    /// Before the first commit after a start, all are refused. Go checks them
-    /// with an empty header then, for which most signatures are wrong.
-    ///
-    /// Between [`Self::execute`] and [`Self::commit`], this sees what the block
-    /// changed, except for what earlier checks changed as well. In Go, it does
-    /// not. `CometBFT` checks the mempool again after the commit.
-    pub fn check_tx(&mut self, tx: &[u8], again: bool) -> Result<ResponseCheckTx> {
-        let Some(header) = self.committed.clone() else {
-            return Ok(refused("no block was committed since the start"));
-        };
-        UNSUPPORTED.take();
-        sdk::version::set_app_version(SHARED_MODULE_RULES);
-        let mode = if again {
-            ExecMode::ReCheck
-        } else {
-            ExecMode::Check
-        };
-        let ctx = &mut Context::new(&mut self.stores, header, mode);
-        // What a check that panicked left open.
-        while ctx.multistore().depth() > 1 {
-            ctx.multistore().discard_branch();
-        }
-        ctx.consensus_params = consensus_params(ctx)?;
-        let branch = ctx.branch();
-        let response = tx::check(ctx, &self.contracts, tx);
-        if let Some(what) = UNSUPPORTED.take() {
-            ctx.discard(branch);
-            return Ok(refused(&format!("not implemented: {what}")));
-        }
-        ctx.write(branch);
-        Ok(response)
     }
 }
 
@@ -299,15 +275,6 @@ impl App {
 
 /// The codespace of what is refused only because this is not Gaia.
 pub const CODESPACE: &str = "gaia-rs";
-
-fn refused(log: &str) -> ResponseCheckTx {
-    ResponseCheckTx {
-        code: 1,
-        codespace: CODESPACE.into(),
-        log: log.into(),
-        ..ResponseCheckTx::default()
-    }
-}
 
 fn consensus_params(ctx: &mut Context<'_>) -> Result<ConsensusParams> {
     x_consensus::get_params(ctx)?.ok_or_else(|| errors::logic("no consensus params in the state"))

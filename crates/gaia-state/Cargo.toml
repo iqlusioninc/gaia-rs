@@ -15,10 +15,12 @@ workspace = true
 # Gaia installs peer snapshots into its RocksDB node directory. Offline SDK
 # dump consumers can use the same importer with kvdb's pure Rust backend.
 default = ["sync"]
-sync = ["kvdb/rocksdb"]
+sync = ["kvdb/rocksdb", "dep:flate2", "dep:sha2"]
 
 [dependencies]
 anyhow.workspace = true
+flate2 = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
 cosmos-sdk-snapshots.workspace = true
 cosmos-sdk-version.workspace = true
 iavl.workspace = true

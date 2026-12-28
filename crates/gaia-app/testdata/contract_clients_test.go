@@ -12,6 +12,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/cosmos/gogoproto/proto"
 	"github.com/stretchr/testify/require"
@@ -25,6 +26,8 @@ import (
 	connection "github.com/cosmos/ibc-go/v10/modules/core/03-connection/types"
 	channel "github.com/cosmos/ibc-go/v10/modules/core/04-channel/types"
 	commitment "github.com/cosmos/ibc-go/v10/modules/core/23-commitment/types"
+	clientexported "github.com/cosmos/ibc-go/v10/modules/core/exported"
+	tm "github.com/cosmos/ibc-go/v10/modules/light-clients/07-tendermint"
 )
 
 // storedClient assembles a light client that finds its answers to queries under
@@ -84,6 +87,7 @@ func TestOddClients(t *testing.T) {
 	const id, substitute, link = "08-wasm-0", "08-wasm-1", "connection-0"
 	proof := []byte("proof")
 	message := must(clientv1.NewMsgUpdateClient(id, &ibcwasm.ClientMessage{Data: []byte("message")}, user))
+	wrong := must(clientv1.NewMsgUpdateClient(id, &tm.Header{}, user))
 	upgrade := must(clientv1.NewMsgUpgradeClient(id, &ibcwasm.ClientState{Data: []byte("new"), Checksum: checksumOf(code), LatestHeight: clientv1.NewHeight(2, 1)}, consensus, proof, proof, user))
 	packet := channel.NewPacket([]byte("data"), 7, "transfer", "channel-0", "transfer", "channel-9", clientv1.NewHeight(1, 5), 0)
 	const fine, active = `{"ok":{"messages":[],"attributes":[],"events":[],"data":null}}`, `{"status":"Active","timestamp":1}`
@@ -120,8 +124,24 @@ func TestOddClients(t *testing.T) {
 			change(state)(ctx)
 			clients.SetNextClientSequence(ctx, 1)
 		})
+		r.after("update with a header"+name, wrong, change(state))
 	}
 	with("nothing unusual", ok(active), fine, nil, true)
+
+	// Messages for clients of another type
+	const other7 = "07-tendermint-7"
+	seven := func(ctx sdk.Context) {
+		at := clientv1.NewHeight(1, 50)
+		clients.SetClientState(ctx, other7, tm.NewClientState("other-1", tm.DefaultTrustLevel, 14*24*time.Hour, 21*24*time.Hour, time.Minute, at, commitment.GetSDKSpecs(), nil))
+		clients.SetClientConsensusState(ctx, other7, at, tm.NewConsensusState(start.BlockTime().Add(-time.Hour), commitment.NewMerkleRoot(bytes.Repeat([]byte{1}, 32)), bytes.Repeat([]byte{2}, 32)))
+	}
+	for name, message := range []clientexported.ClientMessage{&tm.Header{}, &tm.Misbehaviour{ClientId: id}, &ibcwasm.ClientMessage{Data: []byte("message")}} {
+		for _, id := range []string{id, other7, "07-tendermint-8", "08-wasm-8", "09-localhost", "06-solomachine-0"} {
+			message := pack(message.(proto.Message))
+			r.after(fmt.Sprintf("message %d for %s", name, id), &clientv1.MsgUpdateClient{ClientId: id, ClientMessage: message, Signer: user}, seven)
+			r.after(fmt.Sprintf("misbehaviour %d of %s", name, id), &clientv1.MsgSubmitMisbehaviour{ClientId: id, Misbehaviour: message, Signer: user}, nothing) //nolint:staticcheck
+		}
+	}
 
 	// Answers to queries
 	for _, answer := range []string{
