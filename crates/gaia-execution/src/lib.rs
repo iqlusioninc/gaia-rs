@@ -18,7 +18,7 @@ mod gaia;
 mod rules;
 mod stores;
 
-pub use executor::{Application, CheckTx, Config, Executor, OpenError, Transactions};
+pub use executor::{Application, CheckTx, Config, Executor, OpenError, Queries, Transactions};
 pub use gaia::Gaia;
 pub use nodestore::State;
 pub use rules::{Invalid, after_snapshot, at_genesis, tx_limits, validate};

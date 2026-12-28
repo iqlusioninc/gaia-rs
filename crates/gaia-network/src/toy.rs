@@ -228,6 +228,7 @@ pub(crate) fn start(
         listen,
         peers,
         allow_duplicate_ip: true,
+        rpc: None,
     };
     Node::start(executor, role, config).unwrap()
 }

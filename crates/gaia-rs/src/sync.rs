@@ -1,20 +1,23 @@
 //! `gaia-rs sync`: a node that gets its blocks from other nodes or an RPC server.
 
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow, ensure};
 use consensus::FileWal;
+use ctypes::PubKey;
 use gaia_app::App;
 use gaia_consensus::{Blocks as _, Proposed};
-use gaia_execution::{Config, Executor, Gaia, Stores, after_snapshot};
+use gaia_execution::{Application as _, Config, Executor, Gaia, Stores, after_snapshot};
 use gaia_network::{Mempool, Node, NodeKey, Role};
+use gaia_rpc::{Index, Server};
 use gaia_verify::CHAIN_ID;
 use gaia_verify::chain::{now, signed_block};
 use gaia_verify::source::{self, Rpc};
 use gaia_verify::state::STORES_V29;
-use privval::FilePv;
+use privval::{FilePv, PrivValidator as _};
 
 use crate::{FAILURES_MAX, TIP_POLL, Trust};
 
@@ -90,6 +93,10 @@ pub(crate) struct Peers {
     /// `tcp://0.0.0.0:26656`.
     #[arg(long)]
     listen: Option<String>,
+    /// Answer clients here, as the RPC server of CometBFT does, for example at
+    /// `127.0.0.1:26657`. Whoever can connect can ask for much and submit transactions.
+    #[arg(long)]
+    rpc_listen: Option<SocketAddr>,
     /// The name that other nodes see.
     #[arg(long, default_value = "gaia-rs")]
     moniker: String,
@@ -120,13 +127,19 @@ fn from_peers(
     peers: Peers,
     dir: &Path,
     blocks: Option<u64>,
-    executor: Executor<Gaia, Mempool>,
+    mut executor: Executor<Gaia, Mempool>,
 ) -> Result<(u64, i64)> {
     let signer = match (peers.validator_key, peers.validator_state) {
         (Some(key), Some(state)) => {
             Some(FilePv::load(key, state).map_err(|e| anyhow!("the validator's files: {e}"))?)
         }
         _ => None,
+    };
+    let node_key = node_key(&dir.join("node_key.json"))?;
+    // A node that is no validator has a key of its own, which no one else needs to know.
+    let public_key = match &signer {
+        Some(signer) => signer.pub_key()?,
+        None => PubKey::Ed25519(node_key.public_key()),
     };
     let log = dir.join("consensus");
     std::fs::create_dir_all(&log)?;
@@ -139,16 +152,30 @@ fn from_peers(
         chain_id: CHAIN_ID.to_owned(),
         app_version: executor.state().version.app,
         moniker: peers.moniker,
-        key: node_key(&dir.join("node_key.json"))?,
+        key: node_key,
         listen: peers.listen,
         peers: peers.peers,
         allow_duplicate_ip: peers.allow_duplicate_ip,
+        rpc: peers.rpc_listen.map(|address| format!("tcp://{address}")),
     };
+    let queries = executor.app().queries();
     let mut last = executor.state().last_block_height;
     let mut node = Node::start(executor, role, config)?;
     if let Some(address) = node.network().address() {
         println!("listening as {address}");
     }
+    // It must stop before the node, whose databases it reads.
+    let server = match peers.rpc_listen {
+        Some(address) => {
+            let config = gaia_rpc::Config::new(address);
+            let index = Index::open(dir).map_err(|e| anyhow!(e))?;
+            let server = Server::start(config, node.view(), queries, public_key, index)?;
+            node.listen(server.listener());
+            println!("answering clients on {}", server.address());
+            Some(server)
+        }
+        None => None,
+    };
     let mut done = 0;
     while blocks.is_none_or(|n| done < n) {
         if node.step(Duration::from_secs(10))? {
@@ -156,6 +183,9 @@ fn from_peers(
             last = executor.state().last_block_height;
             let block = executor.stores().block(last).map_err(|e| anyhow!(e))?;
             print_executed(executor, &block.context("no block")?.0);
+            if let Some(server) = &server {
+                server.publish(last);
+            }
             done += 1;
         } else {
             let connected = node.network().peers();
@@ -196,16 +226,21 @@ pub(crate) fn sync(
         .with_writer(std::io::stderr)
         .init();
 
+    let alone = peers.peers.is_empty() && peers.listen.is_none();
+    ensure!(
+        !alone || peers.rpc_listen.is_none(),
+        "--rpc-listen needs --peer or --listen: only a node of the P2P network answers clients"
+    );
     let app = App::open(dir, &STORES_V29)?;
     let stores = Stores::open(&dir.join("node")).map_err(|e| anyhow!(e))?;
     if stores.state().map_err(|e| anyhow!(e))?.is_none() {
         start(trust, &stores, app.height(), initial_height)?;
     }
-    let app = Gaia::new(app, CHAIN_ID.to_owned());
+    let app = Gaia::new(app, dir, CHAIN_ID.to_owned());
     let mut node = Executor::open(app, Mempool::default(), stores, Config::new(now))?;
     println!("the state is at {}", node.state().last_block_height);
 
-    let (done, last) = if peers.peers.is_empty() && peers.listen.is_none() {
+    let (done, last) = if alone {
         let done = from_rpc(&trust.rpc(), blocks, &mut node)?;
         (done, node.state().last_block_height)
     } else {

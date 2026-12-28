@@ -155,6 +155,7 @@ fn start(node: &Node, seed: u8, listen: bool, peers: Vec<String>) -> (Arc<BlockS
         listen: listen.then(|| "tcp://127.0.0.1:0".into()),
         peers,
         allow_duplicate_ip: true,
+        rpc: None,
     };
     let network = Network::start(config, vec![sync.clone()]).unwrap();
     (sync, network)

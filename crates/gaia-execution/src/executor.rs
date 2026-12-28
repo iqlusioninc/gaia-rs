@@ -7,8 +7,8 @@ use std::sync::Arc;
 use ctypes::evidence::evidence_list_to_abci;
 use ctypes::proto::abci::{
     CommitInfo, ExecTxResult, ExtendedCommitInfo, ExtendedVoteInfo, RequestFinalizeBlock,
-    RequestPrepareProposal, RequestProcessProposal, ResponseCheckTx, ResponseFinalizeBlock,
-    Validator, VoteInfo,
+    RequestPrepareProposal, RequestProcessProposal, RequestQuery, ResponseCheckTx,
+    ResponseFinalizeBlock, ResponseInfo, ResponseQuery, Validator, VoteInfo,
 };
 use ctypes::{BLOCK_PART_SIZE_BYTES, BlockId, Commit, PartSet, Time, Tx, ValidatorSet, Vote};
 use evidence::Pool;
@@ -44,6 +44,31 @@ pub trait Application {
     /// for it. Without this, all are refused.
     fn checks(&mut self) -> Result<Arc<dyn CheckTx>, String> {
         Ok(Arc::new(()))
+    }
+
+    /// What answers the questions of clients. It stays the same while the application
+    /// runs. Without this, all are refused.
+    fn queries(&mut self) -> Arc<dyn Queries> {
+        Arc::new(())
+    }
+}
+
+/// Answers questions about the state after a block.
+pub trait Queries: Send + Sync {
+    /// `Info`
+    fn info(&self) -> Result<ResponseInfo, String>;
+
+    /// `Query`
+    fn query(&self, request: RequestQuery) -> Result<ResponseQuery, String>;
+}
+
+impl Queries for () {
+    fn info(&self) -> Result<ResponseInfo, String> {
+        Err("the application does not answer".into())
+    }
+
+    fn query(&self, _: RequestQuery) -> Result<ResponseQuery, String> {
+        Err("the application does not answer".into())
     }
 }
 

@@ -16,6 +16,7 @@ blocksync.workspace = true
 celestia-core-proto.workspace = true
 consensus.workspace = true
 ctypes.workspace = true
+evidence.workspace = true
 gaia-consensus.workspace = true
 gaia-execution.workspace = true
 hash.workspace = true
