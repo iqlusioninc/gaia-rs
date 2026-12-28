@@ -297,10 +297,11 @@ impl NewFields {
         let now = ctx.header.time;
         match &self.timeout_timestamp {
             Some(timeout)
-                if *timeout != time::go_zero()
-                    && timeout.seconds != 0
-                    && (time::before(timeout, &now)
-                        || (ctx.mode != ExecMode::Finalize && *timeout == now)) =>
+                if cosmos_sdk_types::tx::Rules::for_sdk(crate::SDK_VERSION).timestamp_expired(
+                    basic::timeout_phase(ctx),
+                    (now.seconds, now.nanos),
+                    (timeout.seconds, timeout.nanos),
+                ) =>
             {
                 let log = format!(
                     "block time: {}, timeout timestamp: {}: tx timeout",
@@ -418,7 +419,6 @@ fn ante(ctx: &mut Context<'_>, contracts: &Contracts, tx: &Tx) -> x_ante::R<Opti
     basic::extension_options(tx)?;
     basic::validate_basic(ctx, tx)?;
     basic::timeout_height(ctx, tx)?;
-    check_next_height(ctx, tx)?;
     let new_fields = NewFields::of(tx)?;
     new_fields.check_timeout(ctx)?;
     basic::validate_memo(ctx, tx)?;
@@ -528,19 +528,6 @@ fn is_incomplete(signature: Option<&SigData>) -> bool {
             signatures.is_empty() || signatures.iter().any(|one| is_incomplete(one.as_ref()))
         }
     }
-}
-
-/// The part of `TxTimeoutHeightDecorator` for the mempool: the next block is too
-/// late for a transaction that times out at the last one.
-fn check_next_height(ctx: &Context<'_>, tx: &Tx) -> Result<()> {
-    let timeout = tx.body.timeout_height;
-    if ctx.mode != ExecMode::Finalize && timeout > 0 && ctx.height().unsigned_abs() == timeout {
-        return Err(errors::tx_timeout_height(format!(
-            "block height: {}, timeout height: {timeout}",
-            ctx.height()
-        )));
-    }
-    Ok(())
 }
 
 /// wasmd's `CountTXDecorator`: numbers the transactions of a block.
@@ -753,6 +740,27 @@ mod tests {
         for message in [unknown_field, unknown_message] {
             let result = txdecode::default_tx_decode(&with_messages(vec![message]));
             assert_eq!(result.unwrap_err().code, 2);
+        }
+    }
+
+    #[test]
+    fn timeout_equality_follows_the_committed_check_state() {
+        configure();
+        let mut stores = MultiStore::new();
+        let ctx = &mut Context::new(&mut stores, Header::default(), ExecMode::Finalize);
+        ctx.header.height = 10;
+        ctx.header.time.seconds = 100;
+        let bytes = with_messages(vec![contract_message("{}")]);
+        let mut tx = txdecode::default_tx_decode(&bytes).unwrap();
+        tx.body.timeout_height = 10;
+        let mut fields = NewFields::of(&tx).unwrap();
+        fields.timeout_timestamp = Some(ctx.header.time);
+        basic::timeout_height(ctx, &tx).unwrap();
+        fields.check_timeout(ctx).unwrap();
+        for mode in [ExecMode::Check, ExecMode::ReCheck, ExecMode::Simulate] {
+            ctx.mode = mode;
+            assert!(basic::timeout_height(ctx, &tx).is_err(), "{mode:?}");
+            assert_eq!(fields.check_timeout(ctx).unwrap_err().code, TX_TIMEOUT);
         }
     }
 
