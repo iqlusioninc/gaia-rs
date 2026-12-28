@@ -11,6 +11,7 @@ use std::sync::LazyLock;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use celestia_proto::extension::RegisteredType;
+use cosmos_sdk_json::compact;
 use cosmos_sdk_types::time;
 use gojson::{Kind, Value};
 use math::{Int, LegacyDec};
@@ -337,35 +338,6 @@ fn duration_read(all: i64) -> Result<Read> {
     let text = time::format_json_duration(seconds, nanos)
         .ok_or_else(|| Fail::Error("bad Duration".to_owned()))?;
     Ok(Read::bytes(encoded_time(seconds, nanos), quoted(&text)))
-}
-
-/// The JSON in `source` as Go's `json.Marshal` writes a `json.RawMessage`.
-fn compact(source: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(source.len());
-    let (mut is_text, mut i) = (false, 0);
-    while let Some(&byte) = source.get(i) {
-        i += 1;
-        match byte {
-            b'<' | b'>' | b'&' => out.extend(format!("\\u{byte:04x}").bytes()),
-            // U+2028 and U+2029
-            0xe2 if matches!(source.get(i..i + 2), Some([0x80, 0xa8 | 0xa9])) => {
-                let last = source[i + 1] & 0xf;
-                out.extend(format!("\\u202{last:x}").bytes());
-                i += 2;
-            }
-            b'\\' if is_text => {
-                out.push(byte);
-                out.extend(source.get(i));
-                i += 1;
-            }
-            b' ' | b'\t' | b'\r' | b'\n' if !is_text => {}
-            _ => {
-                is_text ^= byte == b'"';
-                out.push(byte);
-            }
-        }
-    }
-    out
 }
 
 const ACCESS_TYPES: [(&str, u64); 3] = [("Nobody", 1), ("Everybody", 3), ("AnyOfAddresses", 4)];

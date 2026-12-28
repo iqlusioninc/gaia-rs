@@ -233,21 +233,11 @@ pub(crate) fn execute_failed(log: &str) -> SdkError {
 /// Like Go's `json.Marshal`, which also escapes what is special in HTML.
 pub(crate) fn go_json(value: &impl Serialize) -> Result<Vec<u8>> {
     let json = serde_json::to_string(value).map_err(|e| errors::json_marshal(e.to_string()))?;
-    Ok(escape_html(&json).into_bytes())
-}
-
-fn escape_html(json: &str) -> String {
-    let mut escaped = String::with_capacity(json.len());
-    for c in json.chars() {
-        match c {
-            // Only strings can contain these.
-            '<' | '>' | '&' | '\u{2028}' | '\u{2029}' => {
-                escaped.push_str(&format!("\\u{:04x}", u32::from(c)));
-            }
-            _ => escaped.push(c),
-        }
-    }
-    escaped
+    Ok(
+        cosmos_sdk_json::escape_encoded(json, cosmos_sdk_json::Escaping::Go)
+            .into_owned()
+            .into_bytes(),
+    )
 }
 
 /// The time of the block. It is far below 0 in a state that was just restored,
