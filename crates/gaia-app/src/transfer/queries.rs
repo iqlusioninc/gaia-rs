@@ -121,8 +121,7 @@ fn denom_hash(
     ctx: &mut Context<'_>,
     query: QueryDenomHashRequest,
 ) -> QResult<QueryDenomHashResponse> {
-    let denom = Denom::parse(&query.trace)?;
-    denom.validate().map_err(|e| invalid_arg(e.log))?;
+    let denom = Denom::validated(&query.trace).map_err(|e| invalid_arg(e.log))?;
     let hash = denom.hash();
     if !ctx.has(STORE, &crate::ibc::HOST.denom_key(&hash))? {
         return Err(denom_not_found(&query.trace));

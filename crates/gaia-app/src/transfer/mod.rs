@@ -13,7 +13,7 @@ use celestia_proto::cosmos::bank::v1beta1::Metadata;
 use celestia_proto::ibc::applications::transfer::v1::DenomTrace;
 use celestia_proto::ibc::core::channel::v1::Packet;
 pub(crate) use cosmos_sdk_ibc::transfer::is_valid_client_id as is_client_id;
-use cosmos_sdk_ibc::transfer::{ReceiveAction, Trace};
+use cosmos_sdk_ibc::transfer::{DenomError, ReceiveAction, Trace};
 use gojson::Kind;
 use kvstore::unwind::{self, Unwind};
 use math::Int;
@@ -67,6 +67,19 @@ impl Denom {
         Ok(Self::from_trace(crate::ibc::HOST.parse_denom(path)))
     }
 
+    /// The DenomHash query validates the trace before consulting the store.
+    fn validated(path: &str) -> Result<Self> {
+        crate::ibc::HOST
+            .validate_transfer_denom_with(path, gostr::to_go_bytes)
+            .map(Self::from_trace)
+            .map_err(|error| match error {
+                DenomError::BlankBase => {
+                    transfer_errors::invalid_denom_for_transfer(&error.to_string())
+                }
+                DenomError::InvalidHop(reason) => x_ibc::host::err_invalid_id(&reason),
+            })
+    }
+
     fn from_trace(parsed: Trace<'_>) -> Self {
         let trace = parsed
             .hops()
@@ -79,20 +92,6 @@ impl Denom {
             base: parsed.base.to_owned(),
             trace,
         }
-    }
-
-    /// `Denom.Validate`.
-    fn validate(&self) -> Result<()> {
-        if self.base.trim().is_empty() {
-            return Err(transfer_errors::invalid_denom_for_transfer(
-                "base denomination cannot be blank",
-            ));
-        }
-        for hop in &self.trace {
-            x_ibc::host::port_identifier_validator(&hop.port_id)?;
-            x_ibc::host::channel_identifier_validator(&hop.channel_id)?;
-        }
-        Ok(())
     }
 
     fn path(&self) -> String {
@@ -265,27 +264,7 @@ fn decode_packet_data(json: &[u8]) -> std::result::Result<PacketData, String> {
 
 /// `FungibleTokenPacketData.ValidateBasic`.
 fn validate(data: &PacketData) -> Result<Int> {
-    let amount = Int::parse(&data.amount).map_err(|_| {
-        let log = format!(
-            "unable to parse transfer amount ({}) into math.Int",
-            data.amount
-        );
-        transfer_errors::invalid_amount(&log)
-    })?;
-    if !amount.is_positive() {
-        // Go adds where the number is in its memory.
-        return Err(transfer_errors::invalid_amount(
-            "amount must be strictly positive",
-        ));
-    }
-    if data.sender.trim().is_empty() {
-        return Err(errors::invalid_address("sender address cannot be blank"));
-    }
-    if data.receiver.trim().is_empty() {
-        return Err(errors::invalid_address("receiver address cannot be blank"));
-    }
-    Denom::parse(&data.denom)?.validate()?;
-    Ok(amount)
+    data.validate_for(crate::ibc::HOST)
 }
 
 /// The transfer module's `OnRecvPacket`, with the callbacks middleware's.
@@ -504,13 +483,45 @@ mod tests {
     }
 
     #[test]
+    fn packet_validation_retains_v10_trace_context() {
+        let mut data = PacketData {
+            denom: "transfer/channel-1/factory/alice/".into(),
+            amount: "0x10".into(),
+            sender: "sender".into(),
+            receiver: "receiver".into(),
+            memo: String::new(),
+        };
+        assert_eq!(validate(&data).unwrap(), Int::from_u64(16));
+        data.denom = "transfer/channel-1/transfer/channel-2".into();
+        assert_eq!(validate(&data).unwrap_err().code, 3);
+        data.denom = "p/channel-2/base".into();
+        let error = validate(&data).unwrap_err();
+        assert_eq!(error.codespace, "host");
+        assert_eq!(error.code, 2);
+        assert_eq!(Denom::validated(&data.denom).unwrap_err().log, error.log);
+        assert!(
+            error
+                .log
+                .starts_with("invalid trace: invalid hop source port ID p: "),
+            "{}",
+            error.log
+        );
+    }
+
+    #[test]
     fn preserves_unparsed_suffixes_and_checks_empty_bases() {
         let short = Denom::parse("transfer/channel-1").unwrap();
         assert!(short.trace.is_empty());
         assert_eq!(short.base, "transfer/channel-1");
         let empty = Denom::parse("transfer/channel-1/transfer/channel-2").unwrap();
         assert_eq!(empty.trace.len(), 2);
-        assert!(empty.validate().is_err());
+        assert!(empty.base.is_empty());
+        assert_eq!(
+            Denom::validated("transfer/channel-1/transfer/channel-2")
+                .unwrap_err()
+                .code,
+            3
+        );
         let token = Denom::parse("transfer/channel-1/factory/a///b/").unwrap();
         assert_eq!(token.base, "factory/a///b/");
     }
