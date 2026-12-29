@@ -31,7 +31,6 @@ use crate::SHARED_MODULE_RULES;
 /// CometBFT v0.38's `MaxBlockSizeBytes`.
 const MAX_BLOCK_SIZE: i64 = 100 * 1024 * 1024;
 const PUB_KEY_TYPES: [&str; 3] = ["ed25519", "secp256k1", "ml_dsa_65"];
-const MAX_ALLOWED_CLIENTS: usize = 200;
 const MAX_ALLOWED_MESSAGES: usize = 500;
 
 /// What Go panics with for a number that is not in a message.
@@ -238,13 +237,10 @@ fn validate_consensus(params: &ConsensusParams) -> Result<()> {
 
 pub(crate) fn validate_clients(msg: &Clients) -> Result<()> {
     validate_signer(&msg.signer)?;
-    let params = msg.params.clone().unwrap_or_default();
-    if params.allowed_clients.len() > MAX_ALLOWED_CLIENTS {
-        return Err(internal(format!(
-            "allowed clients length must not exceed {MAX_ALLOWED_CLIENTS} items"
-        )));
-    }
-    client::validate_params(&params)
+    client::validate_params_for(
+        crate::ibc::HOST,
+        msg.params.as_ref().unwrap_or(&Default::default()),
+    )
 }
 
 pub(crate) fn clients(ctx: &mut Context<'_>, msg: &Clients) -> Result<ClientsResponse> {

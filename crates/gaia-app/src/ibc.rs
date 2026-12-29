@@ -605,7 +605,7 @@ pub(crate) fn send_packet(
     packet.sequence = sequence;
     packet.destination_port = counterparty.port_id;
     packet.destination_channel = counterparty.channel_id;
-    channel::validate_packet(&packet)
+    channel::validate_packet_for(HOST, &packet)
         .map_err(|e| e.wrap("constructed packet failed basic validation"))?;
 
     let client = connection_of(ctx, &channel)?.client_id;
@@ -1141,28 +1141,10 @@ fn receive(
     Ok(is_new.then_some(channel))
 }
 
-/// `applyReplayProtection`. Returns whether the packet is new.
+/// The v10 application owns the receive event cache. Only dispatch a
+/// packet whose receipt or next sequence was accepted by the keeper.
 fn mark_received(ctx: &mut Context<'_>, packet: &Packet, channel: &Channel) -> Result<bool> {
-    let (port, id) = (&packet.destination_port, &packet.destination_channel);
-    check_start_sequence(ctx, packet)?;
-    if channel.ordering() == Order::Ordered {
-        let next = channel::get_next_sequence_recv(ctx, port, id)?.ok_or_else(|| {
-            channel_errors::sequence_receive_not_found(format!(
-                "destination port: {port}, destination channel: {id}"
-            ))
-        })?;
-        if packet.sequence < next {
-            return Ok(false);
-        }
-        check_order("receive", packet.sequence, next)?;
-        channel::set_next_sequence_recv(ctx, port, id, next.wrapping_add(1))?;
-    } else {
-        if channel::has_packet_receipt(ctx, port, id, packet.sequence)? {
-            return Ok(false);
-        }
-        channel::set_packet_receipt(ctx, port, id, packet.sequence)?;
-    }
-    Ok(true)
+    Ok(channel::mark_received(ctx, packet, channel)? == channel::Outcome::Done)
 }
 
 pub(crate) fn recv_packet(
@@ -1258,6 +1240,90 @@ mod tests {
     use sdk::{ExecMode, Header};
 
     use super::*;
+
+    fn transfer_packet(size: usize) -> Packet {
+        Packet {
+            source_port: "transfer".into(),
+            source_channel: "channel-0".into(),
+            destination_port: "transfer".into(),
+            destination_channel: "channel-8".into(),
+            sequence: 1,
+            timeout_timestamp: 1,
+            data: vec![0; size],
+            ..Packet::default()
+        }
+    }
+
+    #[test]
+    fn v10_packet_limit_applies_to_received_messages() {
+        crate::configure_shared_crates().unwrap();
+        let receive = |size| {
+            Any::pack(&MsgRecvPacket {
+                packet: Some(transfer_packet(size)),
+                proof_commitment: vec![1],
+                signer: x_auth::bech32(&[7; 20]).unwrap(),
+                ..MsgRecvPacket::default()
+            })
+        };
+        validate_basic(&receive(262_144)).unwrap();
+        let error = validate_basic(&receive(262_145)).unwrap_err();
+        assert_eq!(error.code, 13);
+        assert_eq!(
+            error.log,
+            "packet data bytes cannot exceed 262144 bytes: invalid packet"
+        );
+    }
+
+    #[test]
+    fn v10_packet_limit_precedes_connection_lookup_on_send() {
+        let mut stores = MultiStore::new();
+        stores.mount(STORE, Kind::Iavl).unwrap();
+        let ctx = &mut Context::new(&mut stores, Header::default(), ExecMode::Finalize);
+        let contracts = Contracts::new(std::path::PathBuf::new());
+        let packet = transfer_packet(262_145);
+        let channel = Channel {
+            state: State::Open.into(),
+            ordering: Order::Unordered.into(),
+            counterparty: Some(Counterparty {
+                port_id: packet.destination_port.clone(),
+                channel_id: packet.destination_channel.clone(),
+            }),
+            connection_hops: vec!["connection-2".into()],
+            ..Channel::default()
+        };
+        channel::set_channel(ctx, "transfer", "channel-0", &channel).unwrap();
+        channel::set_next_sequence_send(ctx, "transfer", "channel-0", 1).unwrap();
+        let error = send_packet(ctx, &contracts, packet).unwrap_err();
+        assert_eq!(error.code, 13);
+        assert!(error.log.starts_with(
+            "constructed packet failed basic validation: packet data bytes cannot exceed"
+        ));
+        assert_eq!(
+            channel::get_next_sequence_send(ctx, "transfer", "channel-0").unwrap(),
+            Some(1)
+        );
+        assert!(ctx.events.take().is_empty());
+    }
+
+    #[test]
+    fn packet_replay_uses_pending_receipts_and_leaves_events_to_the_router() {
+        let mut stores = MultiStore::new();
+        stores.mount(STORE, Kind::Iavl).unwrap();
+        let ctx = &mut Context::new(&mut stores, Header::default(), ExecMode::Finalize);
+        let packet = transfer_packet(1);
+        let mut channel = Channel {
+            ordering: Order::Unordered.into(),
+            ..Channel::default()
+        };
+        assert!(mark_received(ctx, &packet, &channel).unwrap());
+        assert!(!mark_received(ctx, &packet, &channel).unwrap());
+        let key = host::recv_start_sequence_key("transfer", "channel-8");
+        ctx.set(STORE, key, 2_u64.to_be_bytes().to_vec()).unwrap();
+        assert_eq!(mark_received(ctx, &packet, &channel).unwrap_err().code, 19);
+        channel.ordering = Order::Ordered.into();
+        assert_eq!(mark_received(ctx, &packet, &channel).unwrap_err().code, 19);
+        assert!(ctx.events.take().is_empty());
+    }
 
     #[test]
     fn a_client_can_have_a_list_of_relayers() {
