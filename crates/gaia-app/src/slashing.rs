@@ -36,9 +36,8 @@ fn handle_signature(ctx: &mut Context<'_>, address: &[u8], power: i64, missed: b
             info.index_offset,
         )
         .ok_or_else(|| errors::logic("the window of signed blocks is empty"))?;
-    info.index_offset = vote.next_offset;
     let update = set_missed(ctx, address, vote.index, info.missed_blocks_counter, missed)?;
-    info.missed_blocks_counter = update.counter;
+    info.record_vote(vote, update);
 
     let name = cons_to_string(address)?;
     let height = ctx.header.height;
@@ -76,8 +75,7 @@ fn handle_signature(ctx: &mut Context<'_>, address: &[u8], power: i64, missed: b
         x_staking::jail(ctx, address)?;
         info.jailed_until =
             sdk::time::add_duration(&ctx.header.time, &params.downtime_jail_duration);
-        info.missed_blocks_counter = 0;
-        info.index_offset = 0;
+        info.reset_misses();
         let mut chunks = ctx.prefix_iter(STORE_KEY, &bitmap_key(address)?)?;
         while let Some((key, _)) = chunks.next(ctx)? {
             ctx.delete(STORE_KEY, &key)?;
@@ -266,6 +264,51 @@ mod tests {
         assert_eq!(ctx.sdk_version(), crate::SDK_VERSION);
         assert!(x_staking::end_block(ctx).unwrap().is_empty());
         assert_eq!(ctx.get(store, &key).unwrap(), Some(previous));
+    }
+
+    // BeginBlock advances the same cursor after the staking hook updates
+    // the bond height. Existing misses and the bitmap survive the hook.
+    #[test]
+    fn rebond_keeps_the_vote_cursor_and_bitmap() {
+        use x_staking::StakingHooks as _;
+
+        let stores = &mut stores();
+        let ctx = &mut context(stores);
+        let address = bonded_validator(ctx, 4, 50);
+        ctx.header.height = 11;
+        handle_signature(ctx, &address, 1, true).unwrap();
+        let chunks = missed_chunks(ctx, &address);
+        assert_eq!(chunks.len(), 1);
+        let mut info = x_slashing::get_signing_info(ctx, &address)
+            .unwrap()
+            .unwrap();
+        assert_eq!(info.index_offset, 1);
+        assert_eq!(info.missed_blocks_counter, 1);
+
+        ctx.header.height = 25;
+        let val = x_staking::store::get_validator_by_cons_addr(ctx, &address)
+            .unwrap()
+            .unwrap();
+        x_slashing::Hooks
+            .after_validator_bonded(ctx, &address, &val.operator().unwrap())
+            .unwrap();
+        info.start_height = 25;
+        assert_eq!(
+            x_slashing::get_signing_info(ctx, &address)
+                .unwrap()
+                .unwrap(),
+            info
+        );
+        ctx.header.height = 26;
+        handle_signature(ctx, &address, 1, false).unwrap();
+        info.index_offset = 2;
+        assert_eq!(
+            x_slashing::get_signing_info(ctx, &address)
+                .unwrap()
+                .unwrap(),
+            info
+        );
+        assert_eq!(missed_chunks(ctx, &address), chunks);
     }
 
     #[test]
