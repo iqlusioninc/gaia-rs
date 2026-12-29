@@ -25,15 +25,6 @@ use x_staking::types::{Delegation, Validator};
 /// The denom that the SDK reports for no rewards: Gaia registers no base denom.
 const NO_REWARDS_DENOM: &str = "stake";
 
-/// `BeginBlocker`. The first block of a chain has no votes. Then the community pool
-/// gets the fees, which Celestia's fork leaves for the next block.
-pub(crate) fn begin_block(ctx: &mut Context<'_>) -> Result<()> {
-    if ctx.vote_infos.is_empty() && ctx.header.height > 1 {
-        keeper::allocate_tokens(ctx, 0, &[])?;
-    }
-    x_distribution::begin_block(ctx)
-}
-
 thread_local! {
     /// `IsStrictWithdraw`.
     static IS_STRICT: Cell<bool> = const { Cell::new(false) };
@@ -378,7 +369,7 @@ mod tests {
             let collector = x_bank::module_account_addr(ctx, x_auth::FEE_COLLECTOR).unwrap();
             let fees = Coin::new("uatom", 7);
             x_bank::set_balance(ctx, &collector, &fees).unwrap();
-            begin_block(ctx).unwrap();
+            x_distribution::begin_block(ctx).unwrap();
             let left = x_bank::get_all_balances(ctx, &collector).unwrap();
             assert_eq!(left.is_empty(), moved);
             let pool = store::get_fee_pool(ctx).unwrap();

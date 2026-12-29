@@ -68,7 +68,7 @@ const SHARED_MODULE_RULES: u64 = 12;
 /// `orderBeginBlockers`, without the modules that have no begin blocker.
 const BEGIN_BLOCKERS: [(&str, BeginBlocker); 9] = [
     ("mint", mint::begin_block),
-    ("distribution", distribution::begin_block),
+    ("distribution", x_distribution::begin_block),
     ("slashing", slashing::begin_block),
     ("evidence", evidence::begin_block),
     ("staking", x_staking::begin_block),
