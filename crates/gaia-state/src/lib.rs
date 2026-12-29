@@ -22,7 +22,7 @@ pub use cosmos_sdk_restore::{
 };
 #[cfg(feature = "sync")]
 use cosmos_sdk_snapshots::CODE_EXTENSIONS;
-use cosmos_sdk_version::{IbcVersion, ModuleVersions, SdkVersion, WasmdVersion};
+use cosmos_sdk_version::{EvidenceVersion, IbcVersion, ModuleVersions, SdkVersion, WasmdVersion};
 use multistore::{PruningOptions, Store, StoreOptions};
 
 #[cfg(feature = "sync")]
@@ -34,6 +34,7 @@ pub use sync::{Added, Description, Incoming, Refusal, snapshot_chunk, snapshots}
 pub const MODULES: ModuleVersions = ModuleVersions {
     sdk: SdkVersion::UpstreamV0_53_9,
     ibc: IbcVersion::UpstreamV10_7_0,
+    evidence: EvidenceVersion::UpstreamV0_2_0,
     wasmd: Some(WasmdVersion::V0_60_11),
 };
 
