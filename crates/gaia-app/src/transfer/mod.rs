@@ -14,7 +14,6 @@ use celestia_proto::ibc::applications::transfer::v1::DenomTrace;
 use celestia_proto::ibc::core::channel::v1::Packet;
 pub(crate) use cosmos_sdk_ibc::transfer::is_valid_client_id as is_client_id;
 use cosmos_sdk_ibc::transfer::{DenomError, ReceiveAction, Trace};
-use gojson::Kind;
 use kvstore::unwind::{self, Unwind};
 use math::Int;
 use prost::Message;
@@ -199,67 +198,18 @@ impl Denom {
     }
 }
 
-/// What a memo has under a key, if it is a JSON object as `encoding/json` reads
-/// one into a map. Others are plain text.
-fn instruction(memo: &str, key: &str) -> Option<gojson::Value> {
-    let memo = memo.as_bytes();
-    gojson::on_large_stack(memo.len(), || {
-        let mut memo = gojson::parse(memo).ok()?;
-        let is_float = |n: &str| n.parse::<f64>().is_ok_and(f64::is_finite);
-        if !memo.all(|v| !matches!(&v.kind, Kind::Number(n) if !is_float(n))) {
-            return None;
-        }
-        let Kind::Object(members) = &mut memo.kind else {
-            return None;
-        };
-        let found = members.iter().rposition(|(name, _)| name == key)?;
-        Some(members.swap_remove(found).1)
-    })
+/// Parse the Go memo once. Callers use map_field for exact keys and
+/// the numeric range checks of encoding/json on the whole value.
+fn memo_value(memo: &str) -> Option<gojson::Value> {
+    gojson::parse(&gostr::to_go_bytes(memo)).ok()
 }
 
-/// `FungibleTokenPacketData.UnmarshalJSON`: what `encoding/json` reads, but only
-/// with fields that it knows.
+/// A concrete packet retains its default fields on JSON null. The
+/// channel's v2 interface handles a nil message separately.
 pub(crate) fn packet_data(packet: &Packet) -> Result<PacketData> {
-    decode_packet_data(&packet.data).map_err(x_ibc::errors::unregistered)
-}
-
-fn held_by_go(text: &str) -> String {
-    gostr::from_go_bytes(text.as_bytes()).into_owned()
-}
-
-fn decode_packet_data(json: &[u8]) -> std::result::Result<PacketData, String> {
-    let parsed = gojson::on_large_stack(json.len(), || gojson::parse(json))?;
-    let mut data = PacketData::default();
-    let members = match &parsed.kind {
-        Kind::Object(members) => members.as_slice(),
-        Kind::Null => &[][..],
-        other => return Err(format!("json: cannot unmarshal {}", other.type_name())),
-    };
-    for (name, value) in members {
-        let is = |field: &str| name == field || gostr::equal_fold(&held_by_go(name), field);
-        let field = if is("denom") {
-            &mut data.denom
-        } else if is("amount") {
-            &mut data.amount
-        } else if is("sender") {
-            &mut data.sender
-        } else if is("receiver") {
-            &mut data.receiver
-        } else if is("memo") {
-            &mut data.memo
-        } else {
-            return Err(format!("json: unknown field {name:?}"));
-        };
-        match &value.kind {
-            Kind::String(value) => *field = held_by_go(value),
-            Kind::Null => {}
-            other => {
-                let kind = other.type_name();
-                return Err(format!("json: cannot unmarshal {kind} into {name}"));
-            }
-        }
-    }
-    Ok(data)
+    PacketData::decode_for(crate::ibc::HOST, &packet.data)
+        .map(Option::unwrap_or_default)
+        .map_err(x_ibc::errors::unregistered)
 }
 
 /// `FungibleTokenPacketData.ValidateBasic`.
@@ -563,8 +513,10 @@ mod tests {
     #[test]
     fn finds_instructions_in_the_memo() {
         let has_one = |memo: &str| {
-            let found = instruction(memo, "dest_callback");
-            found.is_some_and(|value| matches!(value.kind, Kind::Object(_)))
+            memo_value(memo)
+                .as_ref()
+                .and_then(|value| value.map_field("dest_callback"))
+                .is_some_and(|value| matches!(value.kind, gojson::Kind::Object(_)))
         };
         let nested = |depth: usize, inner: &str| {
             format!(

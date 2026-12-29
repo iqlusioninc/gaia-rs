@@ -32,8 +32,9 @@ struct Callback {
 
 /// `GetCallbackData`. `None` if the memo does not ask for a callback.
 fn find(memo: &str, key: &str, gas_left: u64) -> Result<Option<Callback>> {
-    let found = instruction(memo, key);
-    let Some(Kind::Object(callback)) = found.as_ref().map(|value| &value.kind) else {
+    let memo = memo_value(memo);
+    let found = memo.as_ref().and_then(|value| value.map_field(key));
+    let Some(Kind::Object(callback)) = found.map(|value| &value.kind) else {
         return Ok(None);
     };
     let get = |key| {

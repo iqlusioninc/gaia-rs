@@ -26,7 +26,11 @@ pub(crate) fn receive_packet(
     router: Router<'_>,
     packet: &Packet,
 ) -> Result<Option<Acknowledgement>> {
-    let data = packet_data(packet)?;
+    // Packet-forward tries ModuleCdc first. The transfer app can still
+    // decode a packet with its v10 struct codec after jsonpb rejects it.
+    let Ok(data) = PacketData::decode(&packet.data) else {
+        return super::receive_packet(ctx, router, packet).map(Some);
+    };
     let metadata = match on_recv_with(&data.memo, FORWARD) {
         Recv::NotForward => return super::receive_packet(ctx, router, packet).map(Some),
         Recv::Forward(metadata) => metadata,
@@ -455,6 +459,30 @@ mod tests {
             ..BankParams::default()
         };
         x_bank::set_params(ctx, bank).unwrap();
+    }
+
+    #[test]
+    fn jsonpb_falls_through_to_the_v10_transfer_decoder() {
+        forwarded("uatom", 1, |ctx, packet, _| {
+            let contracts = crate::wasm::Contracts::new(std::path::PathBuf::new());
+            let mut input = packet.clone();
+            // Only the v10 transfer app recognizes the folded field name.
+            // Its invalid amount must decide the acknowledgement.
+            input.data = br#"{"amount":"0","MEMO":"{\"forward\":{}}"}"#.to_vec();
+            let transfer =
+                super::super::receive_packet(ctx, Router::new(&contracts, None, 0), &input)
+                    .unwrap();
+            assert!(!transfer.success);
+            let forwarded = receive_packet(ctx, Router::new(&contracts, None, 0), &input)
+                .unwrap()
+                .unwrap();
+            assert_eq!(forwarded.bytes, transfer.bytes);
+            input.data = br#"{"amount":"0","memo":"{\"forward\":{}}"}"#.to_vec();
+            let exact = receive_packet(ctx, Router::new(&contracts, None, 0), &input)
+                .unwrap()
+                .unwrap();
+            assert_ne!(exact.bytes, transfer.bytes);
+        });
     }
 
     #[test]

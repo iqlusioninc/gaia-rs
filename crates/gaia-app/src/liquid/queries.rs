@@ -2,6 +2,7 @@
 
 use celestia_proto::cosmos::base::query::v1beta1::{PageRequest, PageResponse};
 use celestia_proto::cosmos::base::v1beta1::{Coin, DecCoin};
+use cosmos_sdk_types::address::bech32::Codec;
 use grpc_query::error::internal;
 use grpc_query::pagination::{filtered_paginate, paginate};
 use grpc_query::util::{acc, codec_to_bytes, decode, valoper};
@@ -236,16 +237,11 @@ fn lock_info(
     ctx: &mut Context<'_>,
     query: QueryTokenizeShareLockInfo,
 ) -> QResult<QueryTokenizeShareLockInfoResponse> {
-    let address = codec_to_bytes(&query.address, acc())
-        // Go does not return this error, and the text of a panic has where an
-        // error of the SDK is from.
-        .map_err(|e| {
-            let mut log = e.go_error_string();
-            if matches!(&e, QueryError::Sdk(e) if e.codespace == "sdk") {
-                log += " [cosmos/cosmos-sdk@v0.53.9/codec/address/bech32_codec.go:37]";
-            }
-            QueryError::Panic(log)
-        })?;
+    // This query panics on a codec error. The recovered Go diagnostic
+    // includes the site at which the executing SDK wrapped the error.
+    let address = Codec::Auth(acc())
+        .decode(&gostr::to_go_bytes(&query.address))
+        .map_err(|err| QueryError::Panic(err.sdk_diagnostic(crate::SDK_VERSION)))?;
     let (status, expiration_time) = match lock::get(ctx, &address)? {
         Lock::Locked => ("LOCKED", String::new()),
         Lock::Unlocked => ("UNLOCKED", String::new()),
@@ -289,4 +285,47 @@ fn rewards(
         rewards,
         total: total.to_proto(),
     })
+}
+
+/// The recovered Go panic reports the SDK call site that wrapped the error.
+#[test]
+fn lock_query_uses_the_gaia_address_diagnostic()
+-> Result<(), cosmos_sdk_types::address::bech32::EncodeError> {
+    let stores = &mut super::tests::stores();
+    let ctx = &mut super::tests::context(stores);
+    for (prefix, size, expected) in [
+        (
+            "other",
+            20,
+            "hrp does not match bech32 prefix: expected 'cosmos' got 'other': internal logic error [cosmos/cosmos-sdk@v0.53.9/codec/address/bech32_codec.go:37]",
+        ),
+        (
+            "cosmos",
+            0,
+            "addresses cannot be empty: unknown address [cosmos/cosmos-sdk@v0.53.9/types/address.go:173]",
+        ),
+        (
+            "cosmos",
+            256,
+            "address max length is 255, got 256: unknown address [cosmos/cosmos-sdk@v0.53.9/types/address.go:177]",
+        ),
+    ] {
+        let address =
+            cosmos_sdk_types::address::bech32::convert_and_encode(prefix, &vec![1; size])?;
+        let result = lock_info(ctx, QueryTokenizeShareLockInfo { address });
+        assert_eq!(result.err(), Some(QueryError::Panic(expected.into())));
+    }
+    let result = lock_info(
+        ctx,
+        QueryTokenizeShareLockInfo {
+            address: String::new(),
+        },
+    );
+    assert_eq!(
+        result.err(),
+        Some(QueryError::Panic(
+            "empty address string is not allowed".into()
+        ))
+    );
+    Ok(())
 }

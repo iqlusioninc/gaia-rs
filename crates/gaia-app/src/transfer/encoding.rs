@@ -10,12 +10,8 @@ pub(crate) const JSON: &str = "application/json";
 const PROTOBUF: &str = "application/x-protobuf";
 const ABI: &str = "application/x-solidity-abi";
 
-/// Go's names for the type of the data, and for it in JSON.
+/// Fully qualified Go type for protobuf diagnostics.
 const TYPE: &str = "types.FungibleTokenPacketData";
-const JSON_TYPE: &str = "ftpdAlias";
-
-/// Their names in JSON. Protobuf numbers them in this order, from 1.
-const FIELDS: [&str; 5] = ["denom", "amount", "sender", "receiver", "memo"];
 
 type Fields = [String; 5];
 
@@ -63,51 +59,18 @@ pub(super) fn decode(value: &[u8], version: &str, encoding: &str) -> Result<(Pac
     Ok((data, amount))
 }
 
-/// `encoding/json` without other fields. It does not mind the case of names.
-/// `None` for `null`.
 fn from_json(value: &[u8]) -> core::result::Result<Option<Fields>, String> {
-    let value = gojson::on_large_stack(value.len(), || gojson::parse(value))?;
-    let mut fields = Fields::default();
-    let mut error = None;
-    match &value.kind {
-        Kind::Null => return Ok(None),
-        Kind::Object(members) => {
-            for (key, value) in members {
-                let named = FIELDS.iter().zip(&mut fields);
-                let Some((name, field)) = named
-                    .into_iter()
-                    .find(|(name, _)| gostr::equal_fold(name, key))
-                else {
-                    // Go reads the rest before it returns the first error.
-                    let unknown = || format!("json: unknown field {}", gostr::quote(key));
-                    error.get_or_insert_with(unknown);
-                    continue;
-                };
-                match &value.kind {
-                    Kind::Null => {}
-                    Kind::String(text) => {
-                        *field = gostr::from_go_bytes(text.as_bytes()).into_owned();
-                    }
-                    other => {
-                        error.get_or_insert_with(|| {
-                            format!(
-                                "json: cannot unmarshal {} into Go struct field \
-                                 {JSON_TYPE}.{name} of type string",
-                                other.type_name()
-                            )
-                        });
-                    }
-                }
-            }
-        }
-        other => {
-            error = Some(format!(
-                "json: cannot unmarshal {} into Go value of type types.{JSON_TYPE}",
-                other.type_name()
-            ));
-        }
-    }
-    error.map_or(Ok(Some(fields)), Err)
+    PacketData::decode_for(crate::ibc::HOST, value).map(|packet| {
+        packet.map(|data| {
+            [
+                data.denom,
+                data.amount,
+                data.sender,
+                data.receiver,
+                data.memo,
+            ]
+        })
+    })
 }
 
 /// Takes a varint off the front.

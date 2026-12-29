@@ -333,8 +333,8 @@ fn read_fields(
     place: &mut Place,
 ) -> Result<()> {
     for (name, value) in members {
-        let find = |is_it: &dyn Fn(&str) -> bool| as_a.fields.iter().position(|(n, _)| is_it(n));
-        let found = find(&|field| field == name).or_else(|| find(&|field| is_folded(name, field)));
+        let tags = as_a.fields.iter().map(|(tag, _)| *tag);
+        let found = cosmos_sdk_json::decode::ascii_field_index(name, tags);
         let Some((index, field)) = found.and_then(|i| Some((i, fields.get_mut(i)?))) else {
             continue;
         };
@@ -346,17 +346,6 @@ fn read_fields(
         place.name = outer;
     }
     Ok(())
-}
-
-/// Whether Go takes the name for the field's, which is in lowercase. Of the
-/// letters that are no ASCII, these are the only ones with such an other case.
-fn is_folded(name: &str, field: &str) -> bool {
-    let folded = name.chars().map(|c| match c {
-        '\u{17f}' => 's',
-        '\u{212a}' => 'k',
-        c => c.to_ascii_lowercase(),
-    });
-    folded.eq(field.chars())
 }
 
 fn short(name: &'static str) -> &'static str {
@@ -608,4 +597,24 @@ fn corrupt_position(text: &[u8]) -> usize {
         }
     }
     text.len() - count
+}
+
+/// A later exact spelling beats an earlier case-insensitive match.
+#[test]
+fn field_selection_preserves_exact_and_folded_names() -> Result<()> {
+    const ROUTE: Type = Type::Struct(&Struct {
+        name: "test.Route",
+        fields: &[
+            ("SIGN", Type::String),
+            ("sign", Type::String),
+            ("key", Type::String),
+        ],
+    });
+    let input = r#"{"sign":"exact","ſign":"folded","Key":"k","sign":null}"#;
+    let result = read(input.as_bytes(), &ROUTE)?;
+    assert_eq!(
+        result,
+        serde_json::json!({"SIGN":"folded","sign":"exact","key":"k"})
+    );
+    Ok(())
 }
