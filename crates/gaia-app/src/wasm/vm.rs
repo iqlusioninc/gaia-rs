@@ -29,7 +29,9 @@ use sdk::context::Iter;
 use sdk::{Context, ExecMode, Result};
 use wasmer::{Engine, Module, Store};
 
-use super::{GAS_MULTIPLIER, STORE, consume_vm_gas, light_client, query, settle_out_of_gas};
+use super::{
+    GAS_MULTIPLIER, STORE, consume_vm_gas, light_client, query, runtime, settle_out_of_gas,
+};
 use crate::go_json::{self, Fail};
 use crate::router::Router;
 use crate::unsupported;
@@ -343,13 +345,12 @@ impl<'a, 'c> Host<'a, 'c> {
             mut gas_used,
         } = outcome?;
         let result = result.and_then(|data| {
-            let gas = gas_used.saturating_add(GAS_MULTIPLIER * data.len() as u64);
-            if gas > gas_limit {
+            let Some(gas) = runtime::response_gas(gas_limit, gas_used, data.len() as u64) else {
                 return Err(format!(
                     "Insufficient gas left to deserialize contract execution result ({} bytes)",
                     data.len()
                 ));
-            }
+            };
             gas_used = gas;
             Ok(data)
         });

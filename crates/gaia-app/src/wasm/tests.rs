@@ -1288,3 +1288,58 @@ fn runtime_gas_matches_the_gaia_keeper_boundaries() {
         assert_eq!(settle_out_of_gas(&mut ctx.gas), (AT_THE_LIMIT, 2));
     });
 }
+
+#[test]
+fn subquery_settles_uncapped_gas_and_discards_child_state() {
+    let request = br#"{"bank":{"all_balances":{"address":"cosmos1test"}}}"#;
+    with_chain(|ctx, _| {
+        ctx.events.take();
+        ctx.events
+            .emit(sdk::event::event("parent", [("source", "query")]));
+        ctx.set(STORE, b"probe".to_vec(), b"parent".to_vec())
+            .unwrap();
+        let depth = ctx.multistore().depth();
+        let mut used = 0;
+        ctx.gas = GasMeter::new(100_000);
+        ctx.gas.consume(11, "setup").unwrap();
+        let response = query::sub_query(ctx, request, 50_001 * GAS_MULTIPLIER - 1, |child, _| {
+            assert_eq!(child.gas.limit(), Some(50_000));
+            assert_eq!(child.gas.consumed(), 0);
+            assert_eq!(
+                child.get(STORE, b"probe").unwrap(),
+                Some(b"parent".to_vec())
+            );
+            child
+                .set(STORE, b"probe".to_vec(), b"child".to_vec())
+                .unwrap();
+            child
+                .events
+                .emit(sdk::event::event("child", [("source", "query")]));
+            used = child.gas.consumed();
+            Ok(b"{}".to_vec())
+        });
+        assert!(response.is_ok());
+        assert!(used > 0);
+        assert_eq!(ctx.gas.consumed(), 11 + used);
+        assert_eq!(ctx.multistore().depth(), depth);
+        assert_eq!(only_event(ctx).0, "parent");
+        assert_eq!(ctx.get(STORE, b"probe").unwrap(), Some(b"parent".to_vec()));
+
+        for limit in [3, 4] {
+            ctx.gas = GasMeter::new(limit);
+            ctx.gas.consume(1, "setup").unwrap();
+            let error = query::sub_query(ctx, request, 2 * GAS_MULTIPLIER, |child, _| {
+                assert!(child.gas.consume(3, "plugin").is_err());
+                Ok(vec![])
+            });
+            assert!(error.is_err());
+            assert_eq!(ctx.gas.limit(), Some(limit));
+            assert_eq!(ctx.gas.consumed(), 4);
+            assert_eq!(
+                ctx.gas.first_out_of_gas(),
+                (limit == 3).then_some(("contract sub-query", 4))
+            );
+            assert_eq!(ctx.multistore().depth(), depth);
+        }
+    });
+}

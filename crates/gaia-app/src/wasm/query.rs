@@ -17,9 +17,9 @@ use serde::{Deserialize, Serialize};
 use super::json::check_json;
 use super::request::{Query, Request, parse};
 use super::{
-    Contracts, Failure, FailureKind, GAS_MULTIPLIER, Result, STORE, bank, charge, distribution,
-    find_contract, get_code, go_json, grpc, instance, is_pinned, no_contract, ports,
-    settle_out_of_gas, setup_cost, staking, storage_prefix, wasm_error,
+    Contracts, Failure, FailureKind, Result, STORE, bank, charge, distribution, find_contract,
+    get_code, go_json, grpc, instance, is_pinned, no_contract, ports, runtime, settle_out_of_gas,
+    setup_cost, staking, storage_prefix, wasm_error,
 };
 use crate::go_json::{Struct, Type};
 use crate::router::Router;
@@ -64,22 +64,30 @@ pub(super) fn sub_query(
         return Ok(SystemResult::Err(error));
     }
 
-    let limit = GasMeter::new(gas_limit / GAS_MULTIPLIER);
-    let outer = std::mem::replace(&mut ctx.gas, limit);
-    let events = ctx.events.take();
-    let depth = ctx.multistore().depth();
-    ctx.branch();
-    let (result, unwound) = unwind::scope(|| answer(ctx, request));
-    while ctx.multistore().depth() > depth {
-        ctx.multistore().discard_branch();
-    }
-    ctx.events.take();
-    ctx.events.emit_all(events);
-    if unwound == Some(Unwind::OutOfGas) {
-        settle_out_of_gas(&mut ctx.gas);
-    }
-    let used = std::mem::replace(&mut ctx.gas, outer).consumed();
-    charge(ctx, used, "contract sub-query").map_err(|_| BackendError::out_of_gas())?;
+    let (result, unwound) = runtime::subquery(
+        ctx,
+        gas_limit,
+        |ctx, sdk_limit| {
+            let limit = GasMeter::new(sdk_limit);
+            let outer = std::mem::replace(&mut ctx.gas, limit);
+            let events = ctx.events.take();
+            let depth = ctx.multistore().depth();
+            ctx.branch();
+            let (result, unwound) = unwind::scope(|| answer(ctx, request));
+            while ctx.multistore().depth() > depth {
+                ctx.multistore().discard_branch();
+            }
+            ctx.events.take();
+            ctx.events.emit_all(events);
+            if unwound == Some(Unwind::OutOfGas) {
+                settle_out_of_gas(&mut ctx.gas);
+            }
+            let used = std::mem::replace(&mut ctx.gas, outer).consumed();
+            ((result, unwound), used)
+        },
+        charge,
+    )
+    .map_err(|_| BackendError::out_of_gas())?;
 
     match unwound {
         Some(Unwind::OutOfGas) => Err(BackendError::out_of_gas()),
