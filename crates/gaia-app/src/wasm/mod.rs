@@ -405,19 +405,34 @@ fn fields(attributes: &[Attribute]) -> impl Iterator<Item = (&str, &str)> {
         .map(|a| (a.key.as_str(), a.value.as_str()))
 }
 
-fn event_costs(attributes: &[Attribute], events: &[response::Event]) -> u64 {
-    cosmos_sdk_wasmd::events::event_costs(
-        fields(attributes),
-        events
-            .iter()
-            .map(|event| (event.kind.as_str(), fields(&event.attributes))),
-    )
+fn custom_fields(
+    events: &[response::Event],
+) -> impl Iterator<Item = (&str, impl Iterator<Item = (&str, &str)>)> {
+    events
+        .iter()
+        .map(|event| (event.kind.as_str(), fields(&event.attributes)))
 }
 
-fn contract_event(kind: &str, contract: &str, attributes: &[Attribute]) -> Result<Event> {
-    let attrs = cosmos_sdk_wasmd::events::contract_attributes(contract, fields(attributes))
-        .map_err(|reason| wasm_error(21, &reason.to_string()))?;
-    Ok(sdk::event::event(kind, attrs))
+fn event_costs(attributes: &[Attribute], events: &[response::Event]) -> u64 {
+    cosmos_sdk_wasmd::events::event_costs(fields(attributes), custom_fields(events))
+}
+
+fn emit_events(
+    contract: &str,
+    attributes: &[Attribute],
+    events: &[response::Event],
+    mut emit: impl FnMut(Event),
+) -> Result<()> {
+    cosmos_sdk_wasmd::events::emit_response(
+        contract,
+        fields(attributes),
+        custom_fields(events),
+        |reason| Failure::from(wasm_error(wasm_errors::INVALID_EVENT, &reason.to_string())),
+        |kind, attrs| {
+            emit(sdk::event::event(kind, attrs));
+            Ok(())
+        },
+    )
 }
 
 /// `BankCoinTransferrer.TransferCoins`.
@@ -464,7 +479,10 @@ impl Router<'_> {
             cosmwasm_vm::call_execute_raw(vm, &env, &message_info, &msg.msg)
         })?;
         let address = x_auth::bech32(&contract)?;
-        ctx.events.emit(contract_event("execute", &address, &[])?);
+        ctx.events.emit(sdk::event::event(
+            "execute",
+            [("_contract_address", address.as_str())],
+        ));
         let data = self.handle_response(ctx, &contract, &info.ibc_port_id, response)?;
         Ok(Any::pack(&MsgExecuteContractResponse {
             data: data.unwrap_or_default().to_vec(),
@@ -486,7 +504,10 @@ impl Router<'_> {
             cosmwasm_vm::call_reply_raw(vm, &env, &reply)
         })?;
         let address = x_auth::bech32(contract)?;
-        ctx.events.emit(contract_event("reply", &address, &[])?);
+        ctx.events.emit(sdk::event::event(
+            "reply",
+            [("_contract_address", address.as_str())],
+        ));
         self.handle_response(ctx, contract, &info.ibc_port_id, response)
             .map_err(|e| {
                 if is_unwinding(ctx, &e) {
@@ -564,17 +585,12 @@ impl Router<'_> {
         let address = x_auth::bech32(contract)?;
         let cost = event_costs(&response.attributes.0, &response.events.0);
         charge(ctx, cost, "Custom contract event attributes")?;
-        if !response.attributes.0.is_empty() {
-            ctx.events
-                .emit(contract_event("wasm", &address, &response.attributes.0)?);
-        }
-        let mut events = vec![];
-        for event in &response.events.0 {
-            let kind = cosmos_sdk_wasmd::events::custom_type(&event.kind)
-                .map_err(|reason| wasm_error(21, &reason.to_string()))?;
-            events.push(contract_event(&kind, &address, &event.attributes)?);
-        }
-        ctx.events.emit_all(events);
+        emit_events(
+            &address,
+            &response.attributes.0,
+            &response.events.0,
+            |event| ctx.events.emit(event),
+        )?;
 
         if self.call_depth >= MAX_CALL_DEPTH {
             return Err(wasm_error(30, "").into());

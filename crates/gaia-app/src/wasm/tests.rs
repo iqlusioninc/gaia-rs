@@ -294,7 +294,11 @@ fn contract_events_preserve_duplicate_keys_and_keeper_errors() {
         value: value.into(),
     };
     let fields = [attribute(" k ", "  "), attribute("k", " v ")];
-    let emitted = contract_event("wasm", "owner", &fields).unwrap();
+    let mut events = Vec::new();
+    emit_events("owner", &fields, &[], |event| events.push(event)).unwrap();
+    assert_eq!(events.len(), 1);
+    let emitted = &events[0];
+    assert_eq!(emitted.r#type, "wasm");
     let pairs = emitted
         .attributes
         .iter()
@@ -311,7 +315,13 @@ fn contract_events_preserve_duplicate_keys_and_keeper_errors() {
             "Attribute key starts with reserved prefix _: '_custom'",
         ),
     ] {
-        let failure = contract_event("wasm", "owner", &[attribute(key, " x ")]).unwrap_err();
+        events.clear();
+        let failure = emit_events("owner", &[attribute(key, " x ")], &[], |event| {
+            events.push(event)
+        })
+        .unwrap_err();
+        assert!(events.is_empty());
+        assert!(matches!(failure.kind, FailureKind::Redacted));
         assert_eq!(failure.error.code, 21);
         assert!(failure.error.log.contains(text));
     }
@@ -1341,5 +1351,21 @@ fn subquery_settles_uncapped_gas_and_discards_child_state() {
             );
             assert_eq!(ctx.multistore().depth(), depth);
         }
+    });
+}
+
+#[test]
+fn bad_custom_event_keeps_the_module_event_and_discards_the_custom_group() {
+    let response = r#"{"ok":{"messages":[],"attributes":[{"key":"action","value":"test"}],"events":[{"type":"valid","attributes":[]},{"type":"bad","attributes":[{"key":" _reserved","value":"no"}]}],"data":null}}"#;
+    execute(response, 1_000_000, |ctx, result, unwound| {
+        assert!(unwound.is_none());
+        let error = result.unwrap_err().error;
+        assert_eq!(error.codespace, "wasm");
+        assert_eq!(error.code, 21);
+        let events: Vec<_> = ctx.events.take().into_iter().map(|e| e.r#type).collect();
+        assert_eq!(
+            events,
+            ["coin_spent", "coin_received", "transfer", "execute", "wasm"]
+        );
     });
 }
