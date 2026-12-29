@@ -4,6 +4,7 @@
 // client_code_test.go into a directory of their own below app/ and run
 //
 //	OUT=<path of validator_edits.json> go test -run ValidatorEdits ./app/<directory>/
+//	OUT=<path of validator_commission_limits.json> go test -run ValidatorCommissionLimits ./app/<directory>/
 package clientcode
 
 import (
@@ -21,6 +22,7 @@ import (
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
 	"github.com/cosmos/cosmos-sdk/x/authz"
+	staking "github.com/cosmos/cosmos-sdk/x/staking/types"
 )
 
 func TestValidatorEdits(t *testing.T) {
@@ -76,4 +78,40 @@ func TestValidatorEdits(t *testing.T) {
 // sorted returns the names in the same order every time.
 func sorted(names map[string]string) []string {
 	return slices.Sorted(maps.Keys(names))
+}
+
+// Gaia applies the validator's own rate ceiling. A commission over
+// 60% must pass the message checks when that ceiling permits it.
+func TestValidatorCommissionLimits(t *testing.T) {
+	app, start := setup(t)
+	validators, err := app.StakingKeeper.GetAllValidators(start)
+	require.NoError(t, err)
+	require.NotEmpty(t, validators)
+	base := validators[0]
+	r := newRecorder(t, app, start)
+	for _, tc := range []struct {
+		name, rate, limit string
+		age               time.Duration
+	}{
+		{"above sixty percent", "0.600000000000000001", "1", 24 * time.Hour},
+		{"at the maximum", "1", "1", 24 * time.Hour},
+		{"over the validator maximum", "0.600000000000000001", "0.6", 24 * time.Hour},
+		{"one nanosecond early", "0.7", "1", 24*time.Hour - time.Nanosecond},
+	} {
+		change := func(ctx sdk.Context) {
+			v := base
+			v.Commission.UpdateTime = start.BlockTime().Add(-tc.age)
+			v.Commission.MaxRate = math.LegacyMustNewDecFromStr(tc.limit)
+			v.Commission.MaxChangeRate = v.Commission.MaxRate
+			require.NoError(t, app.StakingKeeper.SetValidator(ctx, v))
+		}
+		rate := math.LegacyMustNewDecFromStr(tc.rate)
+		desc := staking.NewDescription(staking.DoNotModifyDesc, "", "", "", "commission update")
+		msg := staking.NewMsgEditValidator(base.OperatorAddress, desc, &rate, nil)
+		value, err := msg.Marshal()
+		require.NoError(t, err)
+		r.bytes(tc.name, "/cosmos.staking.v1beta1.MsgEditValidator", value, true, change)
+		r.reset()
+	}
+	r.save()
 }

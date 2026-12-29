@@ -369,6 +369,14 @@ mod edited_validators {
         let fixtures = include_str!("../testdata/validator_edits.json");
         crate::go_cases::repeat(fixtures, 1_700_000_000);
     }
+
+    // Even above 60%, Gaia checks the validator's own maximum. Match
+    // the complete v29.2.1 state changes, events, errors and gas.
+    #[test]
+    fn commission_limits_follow_the_gaia_keeper() {
+        let fixtures = include_str!("../testdata/validator_commission_limits.json");
+        crate::go_cases::repeat(fixtures, 1_700_000_000);
+    }
 }
 
 /// The message after cosmos-sdk decoded it, in an encoding that prost reads
