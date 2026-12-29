@@ -209,7 +209,7 @@ pub(super) fn report_transfer(ctx: &mut Context<'_>, data: PacketData) {
 // still go through the bank's usual spend checks at debit time.
 fn resolve_coin(ctx: &mut Context<'_>, sender: &[u8], mut coin: Coin) -> Result<Coin> {
     if crate::ibc::HOST.send_amount(&coin.amount.to_string()) == SendAmount::SpendableBalance {
-        coin.amount = spendable(ctx, sender, &coin.denom)?;
+        coin.amount = x_bank::spendable_coin(ctx, sender, &coin.denom)?.amount;
         if coin.amount.is_zero() {
             return Err(transfer_errors::invalid_amount(&format!(
                 "empty spendable balance for {}",
@@ -221,18 +221,6 @@ fn resolve_coin(ctx: &mut Context<'_>, sender: &[u8], mut coin: Coin) -> Result<
 }
 
 /// `SpendableCoin`.
-fn spendable(ctx: &mut Context<'_>, address: &[u8], denom: &str) -> Result<Int> {
-    let balance = x_bank::get_balance(ctx, address, denom)?.amount;
-    let locked = x_bank::locked_coins(ctx, address)?.amount_of(denom);
-    let rest = balance.checked_sub(&locked).map_err(sdk::coins::math_err)?;
-    if rest.is_negative() {
-        return Err(sdk::error::go_panic(format!(
-            "negative coin amount: {rest}"
-        )));
-    }
-    Ok(rest)
-}
-
 /// The packet data's `GetBytes`, which leaves out an empty memo.
 pub(super) fn data_json(data: &PacketData) -> Vec<u8> {
     crate::ibc::HOST.packet_bytes(&cosmos_sdk_ibc::transfer::PacketData {
@@ -539,12 +527,16 @@ mod tests {
             Int::from_u64(83)
         );
         x_auth::set_account(ctx, &lock(100)).unwrap();
-        let err = resolve_coin(ctx, &SENDER, all).unwrap_err();
+        let err = resolve_coin(ctx, &SENDER, all.clone()).unwrap_err();
         assert!(
             err.to_string()
                 .contains("empty spendable balance for uatom"),
             "{err}"
         );
+        x_auth::set_account(ctx, &lock(101)).unwrap();
+        let error = sdk::error::recover(|| resolve_coin(ctx, &SENDER, all)).unwrap_err();
+        assert!(error.is_panic());
+        assert_eq!(error.log, "negative coin amount");
         let exact = Coin::new("uatom", 7);
         assert_eq!(resolve_coin(ctx, &SENDER, exact.clone()).unwrap(), exact);
     }

@@ -1042,18 +1042,7 @@ fn module_account(ctx: &mut Context<'_>, module: &str, permission: &str) -> Resu
 fn burn_from_module(ctx: &mut Context<'_>, module: &str, coins: &Coins) -> Result<()> {
     let address = module_account(ctx, module, x_auth::BURNER)?;
     x_bank::sub_unlocked_coins(ctx, &address, coins)?;
-    for coin in coins {
-        let supply = x_bank::get_supply(ctx, &coin.denom)?.amount;
-        let supply = supply
-            .checked_sub(&coin.amount)
-            .map_err(sdk::coins::math_err)?;
-        if supply.is_negative() {
-            return Err(sdk::error::go_panic(format!(
-                "negative coin amount: {supply}"
-            )));
-        }
-        x_bank::set_supply(ctx, &Coin::with_amount(coin.denom.clone(), supply))?;
-    }
+    x_bank::change_supply(ctx, cosmos_sdk_coins::bank::SupplyChange::Burn, coins)?;
     ctx.events.emit(event(
         "burn",
         [
@@ -1068,13 +1057,7 @@ fn burn_from_module(ctx: &mut Context<'_>, module: &str, coins: &Coins) -> Resul
 fn mint_to_module(ctx: &mut Context<'_>, coins: &Coins) -> Result<Vec<u8>> {
     let address = module_account(ctx, STORE, x_auth::MINTER)?;
     x_bank::add_coins(ctx, &address, coins)?;
-    for coin in coins {
-        let supply = x_bank::get_supply(ctx, &coin.denom)?.amount;
-        let supply = supply
-            .checked_add(&coin.amount)
-            .map_err(sdk::coins::add_panic)?;
-        x_bank::set_supply(ctx, &Coin::with_amount(coin.denom.clone(), supply))?;
-    }
+    x_bank::change_supply(ctx, cosmos_sdk_coins::bank::SupplyChange::Mint, coins)?;
     ctx.events.emit(event(
         "coinbase",
         [
@@ -1148,6 +1131,22 @@ mod tests {
 
     fn balance(ctx: &mut Context<'_>, address: &[u8], denom: &str) -> Int {
         x_bank::get_balance(ctx, address, denom).unwrap().amount
+    }
+
+    #[test]
+    fn burn_recovery_includes_the_full_coin() {
+        with_denom(|ctx, denom| {
+            let amount = Coins(vec![Coin::new(denom, 10)]);
+            mint_to_module(ctx, &amount).unwrap();
+            x_bank::set_supply(ctx, &Coin::new(denom, 7)).unwrap();
+            let error = sdk::error::recover(|| burn_from_module(ctx, STORE, &amount)).unwrap_err();
+            assert!(error.is_panic());
+            assert_eq!(error.log, format!("negative coin amount: -3{denom}"));
+            assert_eq!(
+                x_bank::get_supply(ctx, denom).unwrap().amount,
+                Int::from_u64(7)
+            );
+        });
     }
 
     #[test]
