@@ -18,7 +18,7 @@ use sdk::dec_coins::DecCoins;
 use sdk::error::sdk as errors;
 use sdk::event::event;
 use sdk::{Context, Result, SdkError};
-use x_distribution::{MODULE_NAME, STORE_KEY, errors as distribution_errors, keeper, store};
+use x_distribution::{MODULE_NAME, errors as distribution_errors, keeper, store};
 use x_staking::StakingHooks;
 use x_staking::types::{Delegation, Validator};
 
@@ -126,16 +126,6 @@ fn send_to_destination(
 fn credit_pool(ctx: &mut Context<'_>, remainder: &DecCoins) -> Result<()> {
     let pool = store::get_fee_pool(ctx)?.add(remainder)?;
     store::set_fee_pool(ctx, &pool)
-}
-
-// Validator removal settles its commission without a delegation period.
-fn pay_commission(ctx: &mut Context<'_>, coins: &DecCoins, to: Option<&[u8]>) -> Result<()> {
-    let (whole, remainder) = coins.truncate_decimal()?;
-    let change = send_to_destination(ctx, &whole, remainder, to)?;
-    if !change.is_zero() {
-        credit_pool(ctx, &change)?;
-    }
-    Ok(())
 }
 
 fn pay_reward(
@@ -275,22 +265,15 @@ impl StakingHooks for Hooks {
         _: &[u8],
         validator: &[u8],
     ) -> Result<()> {
-        let mut outstanding = store::get_outstanding(ctx, validator)?;
-        let commission = store::get_commission(ctx, validator)?;
-        if !commission.is_zero() {
-            outstanding = outstanding.sub(&commission)?;
+        keeper::remove_validator_with(ctx, validator, |ctx, whole, remainder| {
             let to = destination(ctx, validator)?;
-            pay_commission(ctx, &commission, to.actual.as_deref())?;
+            let change = send_to_destination(ctx, &whole, remainder, to.actual.as_deref())?;
+            if !change.is_zero() {
+                credit_pool(ctx, &change)?;
+            }
             let operator = x_staking::addr::val_to_string(validator)?;
-            report_redirection(ctx, &to, operator, None)?;
-        }
-        let pool = store::get_fee_pool(ctx)?.add(&outstanding)?;
-        store::set_fee_pool(ctx, &pool)?;
-        ctx.delete(STORE_KEY, &store::outstanding_key(validator))?;
-        ctx.delete(STORE_KEY, &store::commission_key(validator))?;
-        store::delete_prefix(ctx, &store::slash_event_prefix(validator))?;
-        store::delete_prefix(ctx, &store::historical_prefix(validator))?;
-        ctx.delete(STORE_KEY, &store::current_key(validator))
+            report_redirection(ctx, &to, operator, None)
+        })
     }
 
     fn before_delegation_created(
@@ -347,6 +330,7 @@ mod tests {
     use sdk::store::{Kind, MultiStore};
     use sdk::{ExecMode, Header};
     use x_auth::Account;
+    use x_distribution::STORE_KEY;
 
     use super::*;
 
@@ -466,6 +450,55 @@ mod tests {
         assert_eq!(paid.to_string(), "2uatom");
         assert_eq!(store::get_fee_pool(ctx)?, cap);
         assert!(store::get_outstanding(ctx, &operator)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn removal_resolves_blocked_destinations_even_for_fractional_commission() -> Result<()> {
+        use sdk::dec_coins::DecCoin;
+
+        crate::configure_shared_crates()?;
+        sdk::version::set_app_version(crate::SHARED_MODULE_RULES);
+        let operator = x_auth::module_address("bonded_tokens_pool");
+        assert!(x_bank::is_blocked(&operator));
+        let coins = |text| {
+            DecCoins(vec![DecCoin::new(
+                "uatom",
+                LegacyDec::from_str_go(text).unwrap(),
+            )])
+        };
+        for earned in ["0.25", "2.25"] {
+            let mut stores = MultiStore::new();
+            stores.mount(STORE_KEY, Kind::Iavl)?;
+            let ctx = &mut Context::new(&mut stores, Header::default(), ExecMode::Finalize);
+            store::set_fee_pool(ctx, &coins("0.75"))?;
+            store::set_commission(ctx, &operator, &coins(earned))?;
+            store::set_outstanding(ctx, &operator, &coins("3.25"))?;
+            let err = strictly(ctx, &operator, |ctx, op| {
+                Hooks.after_validator_removed(ctx, &[], op)
+            })
+            .unwrap_err();
+            assert!(err.log.contains("is not allowed to receive funds"));
+            assert_eq!(store::get_fee_pool(ctx)?, coins("0.75"));
+            assert_eq!(store::get_commission(ctx, &operator)?, coins(earned));
+            assert!(ctx.events.events().is_empty());
+
+            Hooks.after_validator_removed(ctx, &[], &operator)?;
+            assert_eq!(store::get_fee_pool(ctx)?, coins("4"));
+            assert!(
+                ctx.get(STORE_KEY, &store::commission_key(&operator))?
+                    .is_none()
+            );
+            assert!(
+                ctx.get(STORE_KEY, &store::outstanding_key(&operator))?
+                    .is_none()
+            );
+            let events = ctx.events.events();
+            assert_eq!(events.len(), 1);
+            assert_eq!(events[0].r#type, "withdraw_addr_redirected");
+            assert_eq!(events[0].attributes[1].key, "withdraw_address");
+            assert_eq!(events[0].attributes[1].value, "community_pool");
+        }
         Ok(())
     }
 
