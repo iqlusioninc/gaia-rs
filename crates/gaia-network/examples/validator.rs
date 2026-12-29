@@ -1,6 +1,6 @@
 //! A node of a chain with a small application, for a network with CometBFT's nodes:
 //! see `testdata/validator.go`. `-init N` makes the files of N nodes instead. With `-user
-//! NAME`, it also sends transactions.
+//! NAME`, it also sends transactions. Use `-check-mixed DIR` after all nodes stop.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -19,6 +19,9 @@ use ctypes::{BlockId, DuplicateVoteEvidence, Evidence, PartSetHeader, Vote};
 use gaia_consensus::Timeouts;
 use gaia_execution::Stores;
 use privval::{FilePv, FilePvKey, PrivValidator as _};
+
+#[path = "validator/mixed.rs"]
+mod mixed;
 
 #[path = "../src/toy.rs"]
 mod toy;
@@ -71,6 +74,13 @@ fn main() {
     while let Some(arg) = args.next() {
         let mut value = || args.next().expect("a value");
         match arg.as_str() {
+            "-check-mixed" => {
+                if let Err(error) = mixed::verify(Path::new(&value())) {
+                    eprintln!("{error}");
+                    std::process::exit(1);
+                }
+                return;
+            }
             "-home" => home = value(),
             "-listen" => listen = Some(value()),
             "-peers" => peers = value().split(',').map(Into::into).collect(),

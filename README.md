@@ -4,7 +4,8 @@ A Rust implementation of the Cosmos Hub, built on the crates of
 [celestia-rs](https://github.com/celestiaorg/celestia-rs) and
 [cosmos-sdk-rs](https://github.com/iqlusioninc/cosmos-sdk-rs). Gaia v29
 selects the upstream SDK v0.53.9 for store keys, vote accounting, signatures
-and query rules. The app supplies Hub-specific hooks and module wiring.
+and query rules. It also selects IBC-Go v10.7.0, wasmd v0.60.11 and
+x/evidence v0.2.0. The app supplies Hub-specific hooks and module wiring.
 The state importer selects the same SDK version. The shared
 `cosmos-sdk-restore` adapter imports format-3 dumps into IAVL. It
 uses `cosmos-sdk-snapshots` to stage each restore privately and checks
@@ -30,7 +31,7 @@ secure funds.
 - **`follow`** verifies every block after a trusted header: the validator
   signatures, that the block encodes to the part set they signed, and the
   roots of its transactions, last commit, evidence, transaction results and
-  consensus params. The [shared verifier](https://github.com/iqlusioninc/cosmos-sdk-rs/tree/c3e306428aa0805a2e45626860a87c19c60c6e14/crates/comet)
+  consensus params. The [shared verifier](https://github.com/iqlusioninc/cosmos-sdk-rs/tree/7c808741e7925054f2c7f923d69341e3000ecc1c/crates/comet)
   receives Gaia's chain ID, 21-day unbonding period and local trust
   settings. The Hub default trusts a header for 14 days.
 - **`stores`** proves the root of each of Gaia v29's 25 stores and rebuilds the
@@ -53,7 +54,7 @@ secure funds.
   transactions of blocks to propose as Gaia does. Do not validate with it: that
   is not tested.
 - **`gaia_verify::state::get`** reads one key with a proof that it is present
-  or absent. The [shared query reader](https://github.com/iqlusioninc/cosmos-sdk-rs/tree/c3e306428aa0805a2e45626860a87c19c60c6e14/crates/query)
+  or absent. The [shared query reader](https://github.com/iqlusioninc/cosmos-sdk-rs/tree/7c808741e7925054f2c7f923d69341e3000ecc1c/crates/query)
   checks the response height and key, the IAVL operation and the multistore
   commitment. Gaia selects the complete store list and verifies the signed header.
   The verifier rebuilds the app hash from those roots without mounting
@@ -170,6 +171,23 @@ cargo test
 The tests replay recorded mainnet answers and restore small generated
 snapshots, both intact and tampered with. `scripts/record-fixture.py` makes a
 new recording.
+
+To compare consensus with CometBFT v0.38.27, build the Go validator
+following the instructions in `crates/gaia-network/testdata/validator.go`.
+Pass its path and a new directory to the loopback test.
+
+```sh
+cargo build --locked -p gaia-network --example validator
+bash crates/gaia-network/testdata/mixed.sh target/debug/examples/validator /path/to/go-validator /path/to/new-directory
+```
+
+This test runs a small application, restarts validators and temporarily
+removes quorum. After stopping the nodes it checks the app hash at each
+common height against both Rust databases and the Go execution logs.
+The next header commits the previous height's app hash. Use
+`target/debug/examples/validator -check-mixed /path/to/new-directory`
+to repeat the comparison on the stopped nodes. The separate
+`crates/gaia-rs/testdata/network.sh` test runs the Hub application.
 
 ## License
 
