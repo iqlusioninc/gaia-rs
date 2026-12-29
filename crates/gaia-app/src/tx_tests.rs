@@ -404,3 +404,46 @@ fn report(mut differences: Vec<String>, cases: usize) {
         differences.join("\n")
     );
 }
+
+#[test]
+fn explicit_payer_uses_gaia_signer_order_and_address_identity() {
+    use celestia_proto::Any;
+    use celestia_proto::cosmos::bank::v1beta1::MsgSend;
+    use celestia_proto::cosmos::tx::v1beta1::Fee;
+    use prost::Message as _;
+    use sdk::tx::Tx;
+    use x_ante::txview::signers;
+
+    crate::configure_shared_crates().unwrap();
+    sdk::version::set_app_version(crate::SHARED_MODULE_RULES);
+    assert_eq!(sdk::version::sdk_version(0), crate::SDK_VERSION);
+    let first = [2; 20];
+    let second = [1; 20];
+    let third = [3; 20];
+    let payer = x_auth::bech32(&first).unwrap();
+    assert!(payer.starts_with("cosmos1"));
+    let mut tx = Tx::default();
+    for sender in [first, second, first] {
+        let msg = MsgSend {
+            from_address: x_auth::bech32(&sender).unwrap(),
+            to_address: x_auth::bech32(&third).unwrap(),
+            amount: vec![],
+        };
+        tx.body.messages.push(Any {
+            type_url: "/cosmos.bank.v1beta1.MsgSend".into(),
+            value: msg.encode_to_vec(),
+        });
+    }
+    for spelling in [payer.to_ascii_uppercase(), payer] {
+        tx.auth_info.fee = Some(Fee {
+            payer: spelling,
+            ..Fee::default()
+        });
+        assert_eq!(signers(&tx).unwrap(), [first, second]);
+    }
+    tx.auth_info.fee = Some(Fee {
+        payer: x_auth::bech32(&third).unwrap(),
+        ..Fee::default()
+    });
+    assert_eq!(signers(&tx).unwrap(), [first, second, third]);
+}

@@ -4,8 +4,9 @@
 //! The acknowledgement of the first packet waits for that of the second.
 
 use celestia_proto::packetforward::v1::InFlightPacket;
+use cosmos_sdk_ibc::forward::{Middleware, PacketForwardVersion};
 use x_ibc::channel::AckResponse;
-use x_packetforward::memo::{ForwardMetadata, Pfm, Recv, on_recv, retry_next};
+use x_packetforward::memo::{ForwardMetadata, Recv, on_recv_with, retry_next};
 use x_packetforward::middleware::{
     PacketForwardMiddleware, forward_msg_transfer, get_receiver, original_packet,
 };
@@ -14,9 +15,10 @@ use x_packetforward::{STORE_KEY, refund_packet_key, set_in_flight_packet};
 use super::*;
 use crate::{ibc, ratelimit};
 
-/// Where builds of Celestia, and thus the shared crate, have ibc-go from.
-const CELESTIA_IBC: &str = " [celestiaorg/ibc-go/v8@v8.7.2/";
-const GAIA_IBC: &str = " [cosmos/ibc-go/v10@v10.7.0/";
+/// Identifier errors in acknowledgements include the linked IBC host.
+const FORWARD: Middleware =
+    Middleware::for_releases(PacketForwardVersion::UpstreamV10_6_0, crate::MODULES.ibc)
+        .expect("Gaia v29 packet-forward and IBC host releases");
 
 /// The middleware's `OnRecvPacket`. `None` if the packet was sent on.
 pub(crate) fn receive_packet(
@@ -25,10 +27,10 @@ pub(crate) fn receive_packet(
     packet: &Packet,
 ) -> Result<Option<Acknowledgement>> {
     let data = packet_data(packet)?;
-    let metadata = match on_recv(&data.memo, Pfm::Upstream) {
+    let metadata = match on_recv_with(&data.memo, FORWARD) {
         Recv::NotForward => return super::receive_packet(ctx, router, packet).map(Some),
         Recv::Forward(metadata) => metadata,
-        Recv::Error(error) => return Ok(Some(refuse(&as_in_gaia(error)))),
+        Recv::Error(error) => return Ok(Some(refuse(&error))),
         Recv::NilForwardPanic => {
             let error = "invalid memory address or nil pointer dereference";
             return Err(sdk::error::go_panic(error));
@@ -54,17 +56,6 @@ fn amount(data: &PacketData) -> Result<Int> {
     Int::parse(amount).map_err(|_| {
         x_ibc::errors::unregistered(format!("error parsing amount for forward: {amount}"))
     })
-}
-
-/// Errors about an identifier end with the place in Go's source where they are
-/// made. The other chain gets this text.
-fn as_in_gaia(error: String) -> String {
-    if error.starts_with("failed to validate metadata: ")
-        && let Some((reason, place)) = error.rsplit_once(CELESTIA_IBC)
-    {
-        return format!("{reason}{GAIA_IBC}{place}");
-    }
-    error
 }
 
 fn receive_and_send(
@@ -165,7 +156,7 @@ pub(crate) fn time_out_packet(
     }
     send::refund_timed_out(ctx, router, packet, data, relayer)?;
 
-    let next = retry_next(&data.memo, Pfm::Upstream)
+    let next = retry_next(&data.memo, FORWARD.rules())
         .map_err(|e| x_ibc::errors::unregistered(format!("error unmarshaling memo json: {e}")))?;
     let metadata = ForwardMetadata {
         receiver: data.receiver.clone(),
@@ -492,6 +483,14 @@ mod tests {
             assert_eq!(ack, format!("{start}{expected}"));
             let expected = r#"failed to validate metadata. receiver cannot be empty"}"#;
             let ack = receive(r#""channel":"channel-141""#).unwrap();
+            assert_eq!(ack, format!("{start}{expected}"));
+            // The host module path is part of the acknowledgement on the wire.
+            let expected = concat!(
+                "failed to validate metadata: identifier ch has invalid length: 2, ",
+                "must be between 8-64 characters: invalid identifier ",
+                r#"[cosmos/ibc-go/v10@v10.7.0/modules/core/24-host/validate.go:49]"}"#,
+            );
+            let ack = receive(r#""receiver":"alice","channel":"ch","next":null"#).unwrap();
             assert_eq!(ack, format!("{start}{expected}"));
         });
     }
