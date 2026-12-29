@@ -17,6 +17,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Sender, channel};
 use std::thread;
 
+use cosmos_sdk_store::wasmd::StorageRange;
 use cosmos_sdk_wasmd::{AddressApi, ModuleCache, Verifier};
 use cosmwasm_std::{Binary, Checksum, ContractResult, Order, Record, SystemResult};
 use cosmwasm_vm::internals::{Logger, check_wasm, compile_module, instance_from_module};
@@ -468,15 +469,9 @@ impl<'a, 'c> Host<'a, 'c> {
         let Some((prefix, (start, end))) = self.keys.bounds(start, end) else {
             return self.closed_scan();
         };
-        let start = [prefix, start].concat();
-        let end = end.map_or_else(
-            || cosmos_sdk_store::prefix_end(prefix),
-            |end| Some([prefix, end].concat()),
-        );
+        let range = StorageRange::new(prefix, Some(start), end);
         let prefix = prefix.len();
-        // The shared store panics if they are the wrong way around.
-        let end = end.map(|end| end.max(start.clone()));
-        let (start, end) = (Some(start.as_slice()), end.as_deref());
+        let (start, end) = (Some(range.start()), range.end());
         let mut entries = match order {
             Order::Ascending => self.ctx.iterator(self.store, start, end),
             Order::Descending => self.ctx.reverse_iterator(self.store, start, end),
@@ -775,4 +770,56 @@ fn publishing_code_twice_leaves_one_authenticated_file() -> io::Result<()> {
         assert_eq!(std::fs::read_dir(tmp.path().join(kind))?.count(), 1);
     }
     Ok(())
+}
+
+/// Metered rows from the Go wasmd adapter over a cached prefix store.
+#[test]
+#[allow(
+    clippy::unwrap_used,
+    reason = "a failed store or VM call fails the test"
+)]
+fn contract_scan_keeps_cached_rows_and_charges_full_keys() {
+    use sdk::store::{Kind, MultiStore};
+
+    crate::configure_shared_crates().unwrap();
+    let mut stores = MultiStore::new();
+    stores.mount(STORE, Kind::Iavl).unwrap();
+    let ctx = &mut Context::new(&mut stores, sdk::Header::default(), ExecMode::Finalize);
+    let address = [0xff; 20];
+    let prefix = cosmos_sdk_store::wasmd::storage_prefix(&address);
+    let full = |k: &[u8]| [prefix.as_slice(), k].concat();
+    for (key, value) in [
+        (b"a".as_slice(), b"one".as_slice()),
+        (b"a\0", b"two"),
+        (b"b", b"changed"),
+        (b"d", b""),
+    ] {
+        ctx.set(STORE, full(key), value.to_vec()).unwrap();
+    }
+    let contracts = Contracts::new(PathBuf::new());
+    let owner = Owner::Wasmd(Router::new(&contracts, Some(0), 0), &address);
+    let mut host = Host::new(ctx, owner, Keys::Prefixed(prefix.clone()));
+    let vm_gas = |sdk| GasInfo::with_externally_used(sdk * GAS_MULTIPLIER);
+    let (scan, gas) = host.metered(|h| h.scan(None, None, Order::Ascending));
+    assert_eq!(gas, vm_gas(105));
+    let id = scan.unwrap();
+    host.ctx.set(STORE, full(b"b"), b"later".to_vec()).unwrap();
+    host.ctx.delete(STORE, &full(b"a")).unwrap();
+    host.ctx
+        .set(STORE, full(b"aa"), b"insert".to_vec())
+        .unwrap();
+    for (key, value, cost) in [
+        (b"a".as_slice(), b"one".as_slice(), 105),
+        (b"a\0", b"two", 108),
+        (b"b", b"changed", 117),
+        (b"d", b"", 96),
+    ] {
+        let (record, gas) = host.next(id);
+        assert_eq!(record.unwrap(), Some((key.to_vec(), value.to_vec())));
+        assert_eq!(gas, vm_gas(cost));
+    }
+    assert_eq!(host.next(id), (Ok(None), GasInfo::free()));
+    let (empty, gas) = host.metered(|h| h.scan(None, Some(b""), Order::Descending));
+    assert_eq!(gas, vm_gas(30));
+    assert_eq!(host.next(empty.unwrap()), (Ok(None), GasInfo::free()));
 }

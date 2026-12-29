@@ -246,6 +246,28 @@ mod tests {
         assert!(missed_chunks(ctx, &address).is_empty());
     }
 
+    /// The v0.53 keeper compares the decoded integer before emitting an update.
+    #[test]
+    fn last_power_uses_the_numeric_value() {
+        let stores = &mut stores();
+        let ctx = &mut context(stores);
+        let address = bonded_validator(ctx, 4, 50);
+        let validator = x_staking::store::get_validator_by_cons_addr(ctx, &address)
+            .unwrap()
+            .unwrap();
+        let key = x_staking::keys::last_validator_power(&validator.operator().unwrap());
+        let store = x_staking::STORE_KEY;
+        let mut previous = ctx.get(store, &key).unwrap().unwrap();
+        assert_eq!(previous, [8, 1]);
+        previous.extend([0x10, 1]);
+        ctx.set(store, key.clone(), previous.clone()).unwrap();
+
+        ctx.header.height += 1;
+        assert_eq!(ctx.sdk_version(), crate::SDK_VERSION);
+        assert!(x_staking::end_block(ctx).unwrap().is_empty());
+        assert_eq!(ctx.get(store, &key).unwrap(), Some(previous));
+    }
+
     #[test]
     fn jails_a_validator_that_misses_too_many_blocks() {
         let stores = &mut stores();
