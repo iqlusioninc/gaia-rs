@@ -264,7 +264,7 @@ impl WasmClient<'_> {
         read: Read<R>,
     ) -> Called<R> {
         // Unlike in wasmd, this is before the cost of loading the contract.
-        let gas_limit = vm_gas_left(ctx);
+        let gas_limit = vm_gas_left(ctx)?;
         if nanoseconds(ctx) < 0 {
             return Err(go_panic("block (unix) time must never be negative "));
         }

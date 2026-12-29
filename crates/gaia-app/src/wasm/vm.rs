@@ -17,7 +17,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Sender, channel};
 use std::thread;
 
-use cosmos_sdk_wasmd::{AddressApi, ModuleCache, Verifier, Version};
+use cosmos_sdk_wasmd::{AddressApi, ModuleCache, Verifier};
 use cosmwasm_std::{Binary, Checksum, ContractResult, Order, Record, SystemResult};
 use cosmwasm_vm::internals::{Logger, check_wasm, compile_module, instance_from_module};
 use cosmwasm_vm::{
@@ -670,10 +670,9 @@ fn not_implemented<T>(function: &str) -> BackendResult<T> {
 }
 
 pub(super) fn host_addresses() -> AddressApi<'static> {
-    const VERSION: Version = crate::MODULES.wasmd.expect("Gaia v29 requires wasmd");
     AddressApi {
         prefix: sdk::address::prefixes().acc,
-        version: VERSION,
+        version: super::WASMD,
         verifier: Verifier::Sdk,
     }
 }

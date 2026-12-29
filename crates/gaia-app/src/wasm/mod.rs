@@ -31,7 +31,7 @@ use celestia_core_proto::abci::Event;
 use celestia_proto::Any;
 use celestia_proto::cosmos::base::v1beta1::Coin;
 use cosmos_sdk_store::wasmd::{self, STORE, storage_prefix};
-use cosmos_sdk_wasmd::{GAS_MULTIPLIER, errors as wasm_errors};
+use cosmos_sdk_wasmd::{GAS_MULTIPLIER, Version, errors as wasm_errors, runtime};
 use cosmwasm_std::Binary;
 use kvstore::GasMeter;
 use prost::Message;
@@ -54,6 +54,7 @@ use crate::router::Router;
 /// `DefaultInstanceCost`.
 const INSTANCE_COST: u64 = cosmos_sdk_wasmd::events::setup_cost(false);
 /// What storing a byte of code costs in the VM.
+const WASMD: Version = crate::MODULES.wasmd.expect("Gaia v29 requires wasmd");
 const COMPILE_COST: u64 = 3 * GAS_MULTIPLIER;
 /// `DefaultInstanceCostDiscount`, for pinned codes and replies. Gaia does not
 /// give it to a transaction's later calls of a contract.
@@ -66,7 +67,7 @@ const STACK_ADDED: usize = 16 << 20;
 /// `ReplyPayloadMaxBytes`.
 const MAX_PAYLOAD: usize = 128 * 1024;
 /// Where Go reports that a contract used all gas and no more.
-pub(crate) const AT_THE_LIMIT: &str = "Wasm engine function execution";
+pub(crate) const AT_THE_LIMIT: &str = runtime::AT_LIMIT;
 
 /// Names x/wasm's types.
 macro_rules! name {
@@ -326,17 +327,17 @@ pub(crate) fn settle_out_of_gas(meter: &mut GasMeter) -> (&'static str, u64) {
 }
 
 /// `runtimeGasForContract`.
-fn vm_gas_left(ctx: &Context<'_>) -> u64 {
-    // The gas limit of a transaction is far below what overflows here.
-    ctx.gas
-        .remaining()
-        .map_or(u64::MAX, |gas| gas.saturating_mul(GAS_MULTIPLIER))
+fn vm_gas_left(ctx: &Context<'_>) -> sdk::Result<u64> {
+    runtime::budget(WASMD, ctx.gas.limit(), ctx.gas.consumed()).map_err(|error| match error {
+        runtime::LimitError::OutOfGas(label) => errors::out_of_gas(label),
+        runtime::LimitError::GasOverflow(label) => sdk::error::go_panic(format!("{{{label}}}")),
+    })
 }
 
 /// `consumeRuntimeGas`.
 fn consume_vm_gas(ctx: &mut Context<'_>, used: u64) -> sdk::Result<()> {
-    const REASON: &str = "wasm contract";
-    let mut gas = used / GAS_MULTIPLIER;
+    let usage = runtime::charge(used, ctx.gas.remaining());
+    let mut gas = usage.sdk_gas;
     if ctx.gas.first_out_of_gas().is_some()
         && let Some(limit) = ctx.gas.limit()
     {
@@ -345,8 +346,8 @@ fn consume_vm_gas(ctx: &mut Context<'_>, used: u64) -> sdk::Result<()> {
         gas = gas.saturating_add(ctx.gas.consumed());
         ctx.gas = GasMeter::new(limit);
     }
-    charge(ctx, gas, REASON)?;
-    if ctx.gas.is_out_of_gas() {
+    charge(ctx, gas, runtime::CONTRACT)?;
+    if usage.at_limit {
         charge(ctx, 1, AT_THE_LIMIT)?;
     }
     Ok(())
@@ -515,7 +516,7 @@ impl Router<'_> {
         entry: impl FnOnce(&mut ContractInstance) -> cosmwasm_vm::VmResult<Vec<u8>> + Send,
         read: impl FnOnce(&[u8]) -> go_json::Result<R>,
     ) -> Result<core::result::Result<R, String>> {
-        let gas_limit = vm_gas_left(ctx);
+        let gas_limit = vm_gas_left(ctx)?;
         let host = Host::new(
             ctx,
             Owner::Wasmd(self, contract),

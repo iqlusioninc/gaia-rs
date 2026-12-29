@@ -1262,3 +1262,29 @@ fn callbacks_have_their_own_gas_limit() {
         assert_eq!(ctx.gas.consumed(), 50_000);
     });
 }
+
+// All three values come from the Gaia v29 keeper's runtime gas conversions.
+#[test]
+fn runtime_gas_matches_the_gaia_keeper_boundaries() {
+    with_chain(|ctx, _| {
+        ctx.gas = GasMeter::new(u64::MAX / 2);
+        ctx.gas.consume(3, "setup").unwrap();
+        assert_eq!(vm_gas_left(ctx).unwrap(), 18_446_744_073_708_991_616);
+        ctx.gas = GasMeter::new(u64::MAX);
+        ctx.gas.consume(u64::MAX - 1, "setup").unwrap();
+        assert_eq!(vm_gas_left(ctx).unwrap(), u64::MAX);
+        ctx.gas.consume(1, "setup").unwrap();
+        assert_eq!(vm_gas_left(ctx).unwrap(), 0);
+        ctx.gas = GasMeter::new(u64::MAX / GAS_MULTIPLIER + 1);
+        let error = sdk::error::recover(|| vm_gas_left(ctx)).unwrap_err();
+        assert!(error.is_panic());
+        assert!(error.log.contains("ToWasmVMGas"));
+
+        ctx.gas = GasMeter::new(2);
+        consume_vm_gas(ctx, GAS_MULTIPLIER + 1).unwrap();
+        assert_eq!(ctx.gas.consumed(), 1);
+        let (_, unwound) = unwind::scope(|| consume_vm_gas(ctx, GAS_MULTIPLIER));
+        assert!(unwound.is_some());
+        assert_eq!(settle_out_of_gas(&mut ctx.gas), (AT_THE_LIMIT, 2));
+    });
+}
