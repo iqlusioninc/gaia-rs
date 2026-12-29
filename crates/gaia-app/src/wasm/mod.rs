@@ -182,13 +182,15 @@ impl Failure {
 
     /// `redactError`.
     pub(crate) fn into_text(self) -> String {
+        use cosmos_sdk_wasmd::submessage::ReplyError;
         match self.kind {
-            FailureKind::Deterministic => self.error.log,
-            FailureKind::Redacted | FailureKind::System(_) => format!(
-                "codespace: {}, code: {}",
-                self.error.codespace, self.error.code
-            ),
+            FailureKind::Deterministic => ReplyError::Deterministic(self.error.log),
+            FailureKind::Redacted | FailureKind::System(_) => ReplyError::Redacted {
+                codespace: self.error.codespace,
+                code: self.error.code,
+            },
         }
+        .into_text()
     }
 }
 
@@ -602,3 +604,21 @@ fn instance(ctx: &mut Context<'_>, contract: &[u8]) -> Result<(ContractInfo, Cod
 
 #[cfg(test)]
 pub(crate) mod tests;
+
+#[cfg(test)]
+mod reply_failure_tests {
+    use super::{Failure, wasm_error};
+
+    #[test]
+    fn reply_wrap_hides_deterministic_error_text() {
+        let rejected = || Failure::deterministic(wasm_error(5, "denied"));
+        assert_eq!(
+            rejected().into_text(),
+            "denied: execute wasm contract failed"
+        );
+        assert_eq!(
+            rejected().wrap("reply").into_text(),
+            "codespace: wasm, code: 5"
+        );
+    }
+}

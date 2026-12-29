@@ -120,11 +120,17 @@ impl Router<'_> {
         port: &str,
         messages: Vec<SubMsg>,
     ) -> Result<Option<Binary>> {
+        use cosmos_sdk_wasmd::submessage::{Action, ReplyOn as Policy};
+
         let mut data = None;
         for message in messages {
-            if message.reply_on == ReplyOn::Unset {
-                return Err(wasm_error(14, "replyOn value").into());
-            }
+            let policy = match message.reply_on {
+                ReplyOn::Never => Policy::Never,
+                ReplyOn::Success => Policy::Success,
+                ReplyOn::Error => Policy::Error,
+                ReplyOn::Always => Policy::Always,
+                ReplyOn::Unset => return Err(wasm_error(14, "replyOn value").into()),
+            };
             let is_wasm = message.msg.wasm.is_some();
             let left = ctx.gas.remaining();
             let gas_limit = message
@@ -140,7 +146,8 @@ impl Router<'_> {
                 None => self.dispatch(ctx, contract, port, message.msg),
             };
             let mut events = ctx.events.take();
-            if result.is_ok() {
+            let action = policy.after(result);
+            if action.commits() {
                 ctx.write(branch);
                 ctx.events.emit_all(before);
                 events.retain(|event| event.r#type != "message");
@@ -157,12 +164,12 @@ impl Router<'_> {
                 ctx.events.emit_all(before);
             }
 
-            let result = match (result, message.reply_on) {
-                (Err(failure), _) if is_unwinding(ctx, &failure) => return Err(failure),
-                (Err(failure), ReplyOn::Success | ReplyOn::Never) => return Err(failure),
-                (Ok(_), ReplyOn::Error | ReplyOn::Never) => continue,
-                (Err(failure), _) => SubMsgResult::Err(failure.into_text()),
-                (Ok(answer), _) => {
+            let result = match action {
+                Action::Abort(failure) => return Err(failure),
+                Action::Continue => continue,
+                Action::Reply(Err(failure)) if is_unwinding(ctx, &failure) => return Err(failure),
+                Action::Reply(Err(failure)) => SubMsgResult::Err(failure.into_text()),
+                Action::Reply(Ok(answer)) => {
                     let events = if is_wasm { events } else { vec![] };
                     SubMsgResult::Ok(response(events, answer))
                 }
