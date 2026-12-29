@@ -73,9 +73,8 @@ fn handle_signature(ctx: &mut Context<'_>, address: &[u8], power: i64, missed: b
             ],
         ));
         x_staking::jail(ctx, address)?;
-        info.jailed_until =
-            sdk::time::add_duration(&ctx.header.time, &params.downtime_jail_duration);
-        info.reset_misses();
+        let until = sdk::time::add_duration(&ctx.header.time, &params.downtime_jail_duration);
+        info.after_downtime(MISSED, until);
         let mut chunks = ctx.prefix_iter(STORE_KEY, &bitmap_key(address)?)?;
         while let Some((key, _)) = chunks.next(ctx)? {
             ctx.delete(STORE_KEY, &key)?;
