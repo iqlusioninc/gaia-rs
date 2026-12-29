@@ -75,7 +75,7 @@ const SIMULATE: &str = "/cosmos.tx.v1beta1.Service/Simulate";
 
 /// `time.Time{}`, the year 1. A height from a snapshot has it in Go.
 const NO_TIME: Timestamp = Timestamp {
-    seconds: -62_135_596_800,
+    seconds: cosmos_sdk_types::time::GO_ZERO_UNIX_SECONDS,
     nanos: 0,
 };
 

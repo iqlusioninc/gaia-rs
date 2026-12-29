@@ -487,7 +487,7 @@ impl<'s> Reader<'s> {
                 let parsed = time::parse_rfc3339_nano(text(value)?.as_bytes());
                 // The years 1 to 9999
                 match parsed {
-                    Some((seconds, nanos)) if (FIRST..=LAST).contains(&seconds) => {
+                    Some((seconds, nanos)) if time::validate_timestamp(seconds, nanos).is_ok() => {
                         time_read(seconds, nanos)?
                     }
                     _ => return fail("bad Timestamp"),
@@ -638,7 +638,7 @@ impl<'s> Reader<'s> {
                 Read::bytes(bytes, [b"{", fields.as_slice(), b"}"].concat())
             }
             Shape::Any => Read::bytes(vec![], ""),
-            Shape::Time => time_read(FIRST, 0)?,
+            Shape::Time => time_read(time::GO_ZERO_UNIX_SECONDS, 0)?,
             Shape::Duration => duration_read(0)?,
             Shape::Bytes | Shape::Raw => Read::bytes(vec![], "null"),
             Shape::Hex | Shape::String => Read::bytes(vec![], "\"\""),
@@ -665,9 +665,6 @@ impl<'s> Reader<'s> {
         }
     }
 }
-
-const FIRST: i64 = -62_135_596_800;
-const LAST: i64 = 253_402_300_799;
 
 /// `consumeField`: a field has two names, of which the second one counts.
 fn take<'v>(members: &mut Members<'v>, field: &Field) -> Option<&'v Value> {
@@ -758,6 +755,32 @@ fn encode(number: u32, wire: Wire) -> Vec<u8> {
 #[cfg(test)]
 mod time_tests {
     use super::*;
+
+    // A local date can cross the year boundary when it is expressed in UTC.
+    #[test]
+    fn interchain_timestamp_calendar_uses_utc() -> Result<()> {
+        let field: Field = serde_json::from_str(r#"{"name":"start","shape":"Time"}"#)
+            .map_err(|e| Fail::Error(e.to_string()))?;
+        let parse = |src: &[u8]| {
+            let reader = Reader { source: src };
+            let value = gojson::parse(src).map_err(Fail::Error)?;
+            reader.value(&field.shape, &field, &value, &mut false)
+        };
+        for raw in [
+            r#""0001-01-01T00:00:00+00:01""#,
+            r#""9999-12-31T23:59:59-00:01""#,
+        ] {
+            assert_eq!(
+                parse(raw.as_bytes()).err(),
+                Some(Fail::Error("bad Timestamp".to_owned()))
+            );
+        }
+        let start = parse(br#""0001-01-01T01:00:00+01:00""#)?;
+        assert_eq!(start.json, br#""0001-01-01T00:00:00Z""#);
+        let end = parse(br#""9999-12-31T23:59:59.999999999Z""#)?;
+        assert_eq!(end.json, br#""9999-12-31T23:59:59.999999999Z""#);
+        Ok(())
+    }
 
     #[test]
     fn interchain_time_wire_and_json() -> Result<()> {
