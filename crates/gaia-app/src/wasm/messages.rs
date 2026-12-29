@@ -120,7 +120,7 @@ impl Router<'_> {
         port: &str,
         messages: Vec<SubMsg>,
     ) -> Result<Option<Binary>> {
-        use cosmos_sdk_wasmd::submessage::{Action, ReplyOn as Policy};
+        use cosmos_sdk_wasmd::submessage::{Action, ChildEvents, ReplyOn as Policy};
 
         let mut data = None;
         for message in messages {
@@ -150,14 +150,18 @@ impl Router<'_> {
             if action.commits() {
                 ctx.write(branch);
                 ctx.events.emit_all(before);
-                events.retain(|event| event.r#type != "message");
-                if is_wasm {
-                    // Go sorts them for the reply, but in place.
-                    for event in &mut events {
-                        event.attributes.sort_by(|a, b| a.key.cmp(&b.key));
-                    }
-                }
-                ctx.events.emit_all(events.clone());
+                let child = ChildEvents::new(
+                    events,
+                    is_wasm,
+                    |event| (&event.r#type, &mut event.attributes),
+                    |attr| &attr.key,
+                );
+                events = if policy.on_success() {
+                    child.reply().to_vec()
+                } else {
+                    Vec::new()
+                };
+                ctx.events.emit_all(child.into_committed());
             } else {
                 // This also drops the events since the branch.
                 ctx.discard(branch);
@@ -169,10 +173,7 @@ impl Router<'_> {
                 Action::Continue => continue,
                 Action::Reply(Err(failure)) if is_unwinding(ctx, &failure) => return Err(failure),
                 Action::Reply(Err(failure)) => SubMsgResult::Err(failure.into_text()),
-                Action::Reply(Ok(answer)) => {
-                    let events = if is_wasm { events } else { vec![] };
-                    SubMsgResult::Ok(response(events, answer))
-                }
+                Action::Reply(Ok(answer)) => SubMsgResult::Ok(response(events, answer)),
             };
             let reply = Reply {
                 gas_used: 0,
@@ -576,9 +577,11 @@ fn coin(coin: &response::Coin) -> Result<Coin> {
 
 /// `ConvertWasmCoinsToSdkCoins`.
 fn coins(amounts: &[response::Coin]) -> Result<Coins> {
-    let mut sum = Coins::new();
+    let mut sum = sdk::coins::CoinTotals::default();
     for amount in amounts {
-        sum = sum.add(&Coins(vec![coin(amount)?]))?;
+        let coin = coin(amount)?;
+        sum.add(coin.denom, coin.amount)
+            .map_err(sdk::coins::add_panic)?;
     }
-    Ok(sum)
+    Ok(Coins::from(sum))
 }
