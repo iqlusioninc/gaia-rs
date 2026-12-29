@@ -258,14 +258,18 @@ fn nodes_find_each_other() {
     c.wait_for_peers(&[&b]);
     let hash = c.hash_after(c.stores.heights().1 + 5);
     assert!(!hash.is_empty());
-    // What it sent was new, so it counts.
-    let peers = c.view.peers();
-    let from_b = peers
-        .iter()
-        .find(|(peer, _)| peer.id().to_string() == b.view.info().id);
-    let (_, state) = from_b.unwrap();
-    let (_, stats) = state.as_ref().unwrap().round_state_and_stats();
-    assert!(stats.votes >= 5 && stats.block_parts >= 3, "{stats:?}");
+    // Only new votes and parts count. A local proposal or a part that
+    // arrived first from another peer does not count towards b's total.
+    let id = b.view.info().id;
+    wait(|| {
+        c.view.peers().into_iter().any(|(peer, state)| {
+            peer.id().to_string() == id
+                && state.is_some_and(|state| {
+                    let (_, stats) = state.round_state_and_stats();
+                    stats.votes >= 5 && stats.block_parts >= 3
+                })
+        })
+    });
 }
 
 /// Evidence gets from a node that is no validator into a block, through another one.
