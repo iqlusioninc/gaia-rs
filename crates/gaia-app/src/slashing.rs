@@ -310,6 +310,36 @@ mod tests {
         assert_eq!(missed_chunks(ctx, &address), chunks);
     }
 
+    // A 50% threshold requires two signatures out of five and four out
+    // of seven. Both windows allow exactly three misses. The jail time
+    // also crosses the second boundary by adding one nanosecond.
+    #[test]
+    fn odd_windows_jail_on_the_fourth_miss() {
+        for window in [5, 7] {
+            let stores = &mut stores();
+            let ctx = &mut context(stores);
+            let address = bonded_validator(ctx, window, 50);
+            let mut params = x_slashing::get_params(ctx).unwrap();
+            params.downtime_jail_duration.nanos = 1;
+            x_slashing::set_params(ctx, &params).unwrap();
+            ctx.header.time.nanos = 999_999_999;
+            for vote in 1..=window + 2 {
+                ctx.header.height = 10 + vote;
+                let absent = (window - 2..=window).contains(&vote) || vote == window + 2;
+                handle_signature(ctx, &address, 1, absent).unwrap();
+                assert_eq!(is_jailed(ctx, &address).unwrap(), vote == window + 2);
+            }
+            let info = x_slashing::get_signing_info(ctx, &address)
+                .unwrap()
+                .unwrap();
+            assert_eq!(info.jailed_until.seconds, 701);
+            assert_eq!(info.jailed_until.nanos, 0);
+            assert_eq!(info.missed_blocks_counter, 0);
+            assert_eq!(info.index_offset, 0);
+            assert!(missed_chunks(ctx, &address).is_empty());
+        }
+    }
+
     #[test]
     fn jails_a_validator_that_misses_too_many_blocks() {
         let stores = &mut stores();
