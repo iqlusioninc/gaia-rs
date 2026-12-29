@@ -39,6 +39,7 @@ use celestia_proto::ibc::core::client::v1::{
 pub(crate) use celestia_proto::ibc::core::client::v1::{MsgSubmitMisbehaviour, MsgUpdateClient};
 use celestia_proto::ibc::core::connection::v1::{ConnectionEnd, State as ConnectionState};
 use celestia_proto::ibc::lightclients::tendermint::v1::ClientState as TendermintState;
+use cosmos_sdk_ibc::events::Operation;
 use prost::Message;
 use sdk::context::Checkpoint;
 use sdk::error::go_panic;
@@ -61,7 +62,6 @@ use crate::{interchain, ratelimit, transfer, unsupported};
 
 const STORE: &str = x_ibc::STORE_KEY;
 pub(crate) const TENDERMINT: &str = "07-tendermint";
-const ACKNOWLEDGED: &str = "acknowledge_packet";
 const TIMEOUT: (&str, &str) = (
     "timeout packet verification failed",
     "timeout packet callback failed",
@@ -134,33 +134,7 @@ pub(crate) fn client_type(id: &str) -> Option<&str> {
 
 /// `ParseClientIdentifier`: the client's type.
 fn parse_identifier(id: &str) -> Result<&str> {
-    if id == client::LOCALHOST_CLIENT_ID {
-        return Ok(id);
-    }
-    let invalid = || {
-        let log = format!(
-            "invalid client identifier {id} is not in format: `{{client-type}}-{{N}}`: \
-             invalid identifier"
-        );
-        SdkError::new("host", 2, log)
-    };
-    let is_word = |c: char| c.is_ascii_alphanumeric() || c == '_';
-    let (name, sequence) = id.rsplit_once('-').ok_or_else(invalid)?;
-    let is_valid = name.starts_with(is_word)
-        && name.ends_with(is_word)
-        && name.chars().all(|c| is_word(c) || c == '-')
-        && (1..=20).contains(&sequence.len())
-        && sequence.bytes().all(|c| c.is_ascii_digit());
-    if !is_valid {
-        return Err(invalid());
-    }
-    if sequence.parse::<u64>().is_err() {
-        return Err(x_ibc::errors::unregistered(format!(
-            "failed to parse client identifier sequence: \
-             strconv.ParseUint: parsing \"{sequence}\": value out of range"
-        )));
-    }
-    Ok(name)
+    host::parse_client_identifier(id).map(|(name, _)| name)
 }
 
 /// `exported.Status`. A client in `CosmWasm` can return any text, which ends up
@@ -419,7 +393,7 @@ fn update_tendermint(
     let message = message
         .for_tendermint()
         .ok_or_else(|| client_errors::invalid_client_type(""))?;
-    tm::verify_client_message(ctx, id, &state, message)?;
+    tm::verify_client_message_for(HOST, ctx, id, &state, message)?;
     // Go loads the state again for each step, which costs gas.
     client_state(ctx, id)?;
     let misbehaves = tm::check_for_misbehaviour(ctx, id, message)?;
@@ -523,39 +497,6 @@ pub(crate) fn verifying(value: Option<&[u8]>) -> &'static str {
     }
 }
 
-/// The events of a packet, with its data unless it is acknowledged.
-fn packet_event(name: &str, packet: &Packet, channel: &Channel, ack: Option<&[u8]>) -> [Event; 2] {
-    let connection = channel.connection_hops.first().cloned().unwrap_or_default();
-    let timeout_height = packet.timeout_height.unwrap_or_default();
-    let mut attributes = vec![];
-    if name != ACKNOWLEDGED {
-        attributes.push(("packet_data_hex", hex::encode(&packet.data)));
-    }
-    attributes.extend([
-        ("packet_timeout_height", height::to_string(&timeout_height)),
-        (
-            "packet_timeout_timestamp",
-            packet.timeout_timestamp.to_string(),
-        ),
-        ("packet_sequence", packet.sequence.to_string()),
-        ("packet_src_port", packet.source_port.clone()),
-        ("packet_src_channel", packet.source_channel.clone()),
-        ("packet_dst_port", packet.destination_port.clone()),
-        ("packet_dst_channel", packet.destination_channel.clone()),
-    ]);
-    if let Some(ack) = ack {
-        attributes.push(("packet_ack_hex", hex::encode(ack)));
-    }
-    let order = channel::order_name(channel.ordering).into_owned();
-    attributes.push(("packet_channel_ordering", order));
-    attributes.push(("packet_connection", connection.clone()));
-    attributes.push(("connection_id", connection));
-    [
-        event(name, attributes),
-        event("message", [("module", "ibc_channel")]),
-    ]
-}
-
 fn open_channel(ctx: &mut Context<'_>, port: &str, id: &str) -> Result<Channel> {
     let channel = find_channel(ctx, port, id)?;
     check_open(&channel)?;
@@ -641,8 +582,12 @@ pub(crate) fn send_packet(
     channel::set_next_sequence_send(ctx, &port, &id, sequence.wrapping_add(1))?;
     let commitment = channel::commit_packet(&packet);
     channel::set_packet_commitment(ctx, &port, &id, sequence, &commitment)?;
-    ctx.events
-        .emit_all(packet_event("send_packet", &packet, &channel, None));
+    ctx.events.emit_all(channel::packet_event_for(
+        HOST,
+        Operation::Send,
+        &packet,
+        &channel,
+    ));
     Ok(packet)
 }
 
@@ -738,7 +683,7 @@ fn settle(
     if commitment.is_empty() {
         return Ok(false);
     }
-    if channel::ack_marshalling_mismatch(&msg.acknowledgement) {
+    if channel::ack_marshalling_mismatch_for(HOST, &msg.acknowledgement) {
         return Err(channel_errors::invalid_acknowledgement(
             "acknowledgement marshalling error",
         ));
@@ -777,8 +722,12 @@ fn settle(
         STORE,
         &host::packet_commitment_key(port, id, packet.sequence),
     )?;
-    ctx.events
-        .emit_all(packet_event(ACKNOWLEDGED, packet, &channel, None));
+    ctx.events.emit_all(channel::packet_event_for(
+        HOST,
+        Operation::Acknowledge,
+        packet,
+        &channel,
+    ));
     Ok(true)
 }
 
@@ -815,35 +764,6 @@ pub(crate) fn acknowledge(
     Ok(MsgAcknowledgementResponse {
         result: ResponseResultType::Success.into(),
     })
-}
-
-/// The events of a packet that timed out.
-fn timeout_event(packet: &Packet, channel: &Channel) -> [Event; 2] {
-    let timeout_height = packet.timeout_height.unwrap_or_default();
-    let attributes = [
-        ("packet_timeout_height", height::to_string(&timeout_height)),
-        (
-            "packet_timeout_timestamp",
-            packet.timeout_timestamp.to_string(),
-        ),
-        ("packet_sequence", packet.sequence.to_string()),
-        ("packet_src_port", packet.source_port.clone()),
-        ("packet_src_channel", packet.source_channel.clone()),
-        ("packet_dst_port", packet.destination_port.clone()),
-        ("packet_dst_channel", packet.destination_channel.clone()),
-        (
-            "connection_id",
-            channel.connection_hops.first().cloned().unwrap_or_default(),
-        ),
-        (
-            "packet_channel_ordering",
-            channel::order_name(channel.ordering).into_owned(),
-        ),
-    ];
-    [
-        event("timeout_packet", attributes),
-        event("message", [("module", "ibc_channel")]),
-    ]
 }
 
 /// The events of an ordered channel that closes as a packet timed out.
@@ -940,7 +860,12 @@ fn give_up(ctx: &mut Context<'_>, packet: &Packet, channel: &mut Channel) -> Res
         channel::set_channel(ctx, port, id, channel)?;
         ctx.events.emit_all(closed_event(packet, channel));
     }
-    ctx.events.emit_all(timeout_event(packet, channel));
+    ctx.events.emit_all(channel::packet_event_for(
+        HOST,
+        Operation::Timeout,
+        packet,
+        channel,
+    ));
     Ok(())
 }
 
@@ -1135,8 +1060,12 @@ fn receive(
 
     let is_new = mark_received(ctx, packet, &channel)?;
     if is_new {
-        ctx.events
-            .emit_all(packet_event("recv_packet", packet, &channel, None));
+        ctx.events.emit_all(channel::packet_event_for(
+            HOST,
+            Operation::Receive,
+            packet,
+            &channel,
+        ));
     }
     Ok(is_new.then_some(channel))
 }
@@ -1227,7 +1156,8 @@ pub(crate) fn write_acknowledgement(
     }
     let commitment = channel::commit_acknowledgement(ack);
     channel::set_packet_acknowledgement(ctx, port, id, packet.sequence, &commitment)?;
-    let events = packet_event("write_acknowledgement", packet, &channel, Some(ack));
+    let events =
+        channel::packet_event_for(HOST, Operation::WriteAcknowledgement(ack), packet, &channel);
     ctx.events.emit_all(events);
     Ok(())
 }
@@ -1240,6 +1170,25 @@ mod tests {
     use sdk::{ExecMode, Header};
 
     use super::*;
+
+    // Gaia routes by the parsed type, while the store keeps the exact ID.
+    // A sequence overflow has a different ABCI code from a malformed ID.
+    #[test]
+    fn routes_keep_v10_identifier_semantics() {
+        assert_eq!(client_type("09-localhost"), Some("09-localhost"));
+        assert_eq!(client_type("08-wasm-001"), Some("08-wasm"));
+        assert_eq!(
+            client_type("07-tendermint-18446744073709551615"),
+            Some("07-tendermint")
+        );
+        let malformed = parse_identifier("x.y-1").unwrap_err();
+        assert_eq!(malformed.codespace, "host");
+        assert_eq!(malformed.code, 2);
+        let overflow = parse_identifier("08-wasm-18446744073709551616").unwrap_err();
+        assert_eq!(overflow.codespace, "undefined");
+        assert_eq!(overflow.code, 1);
+        assert!(overflow.log.ends_with("value out of range"));
+    }
 
     fn transfer_packet(size: usize) -> Packet {
         Packet {
