@@ -31,7 +31,7 @@ secure funds.
 - **`follow`** verifies every block after a trusted header: the validator
   signatures, that the block encodes to the part set they signed, and the
   roots of its transactions, last commit, evidence, transaction results and
-  consensus params. The [shared verifier](https://github.com/iqlusioninc/cosmos-sdk-rs/tree/7c808741e7925054f2c7f923d69341e3000ecc1c/crates/comet)
+  consensus params. The [shared verifier](https://github.com/iqlusioninc/cosmos-sdk-rs/tree/4dd305cfdf4c98fd7710817c90cd89457054b040/crates/comet)
   receives Gaia's chain ID, 21-day unbonding period and local trust
   settings. The Hub default trusts a header for 14 days.
 - **`stores`** proves the root of each of Gaia v29's 25 stores and rebuilds the
@@ -54,7 +54,7 @@ secure funds.
   transactions of blocks to propose as Gaia does. Do not validate with it: that
   is not tested.
 - **`gaia_verify::state::get`** reads one key with a proof that it is present
-  or absent. The [shared query reader](https://github.com/iqlusioninc/cosmos-sdk-rs/tree/7c808741e7925054f2c7f923d69341e3000ecc1c/crates/query)
+  or absent. The [shared query reader](https://github.com/iqlusioninc/cosmos-sdk-rs/tree/4dd305cfdf4c98fd7710817c90cd89457054b040/crates/query)
   checks the response height and key, the IAVL operation and the multistore
   commitment. Gaia selects the complete store list and verifies the signed header.
   The verifier rebuilds the app hash from those roots without mounting
