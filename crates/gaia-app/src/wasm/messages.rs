@@ -9,6 +9,7 @@ use celestia_proto::cosmos::gov::v1::{MsgVote, MsgVoteWeighted, VoteOption, Weig
 use celestia_proto::cosmos::staking::v1beta1::{MsgBeginRedelegate, MsgDelegate, MsgUndelegate};
 use celestia_proto::ibc::applications::transfer::v1::MsgTransfer;
 use celestia_proto::ibc::core::channel::v1::MsgChannelCloseInit;
+use cosmos_sdk_wasmd::submessage::LimitedGas;
 use cosmwasm_std::Binary;
 use kvstore::GasMeter;
 use kvstore::unwind::{self, Unwind};
@@ -132,10 +133,8 @@ impl Router<'_> {
                 ReplyOn::Unset => return Err(wasm_error(14, "replyOn value").into()),
             };
             let is_wasm = message.msg.wasm.is_some();
-            let left = ctx.gas.remaining();
-            let gas_limit = message
-                .gas_limit
-                .filter(|limit| left.is_none_or(|left| *limit < left));
+            let gas_limit =
+                LimitedGas::select(ctx.gas.limit(), ctx.gas.consumed(), message.gas_limit);
 
             let before = ctx.events.take();
             let branch = ctx.branch();
@@ -536,10 +535,10 @@ fn response(events: Vec<celestia_core_proto::abci::Event>, answer: Answer) -> Su
 /// `dispatchMsgWithGasLimit`.
 fn with_gas_limit<T>(
     ctx: &mut Context<'_>,
-    limit: u64,
+    limit: LimitedGas,
     dispatch: impl FnOnce(&mut Context<'_>) -> Result<T>,
 ) -> Result<T> {
-    let outer = std::mem::replace(&mut ctx.gas, GasMeter::new(limit));
+    let outer = std::mem::replace(&mut ctx.gas, GasMeter::new(limit.units()));
     let depth = ctx.multistore().depth();
     let (result, unwound) = unwind::scope(|| dispatch(ctx));
     if unwound.is_some() {
@@ -548,19 +547,12 @@ fn with_gas_limit<T>(
         }
     }
     let spent = std::mem::replace(&mut ctx.gas, outer).consumed();
+    let (units, descriptor) = limit.charge(spent, matches!(unwound, Some(Unwind::OutOfGas)));
+    charge(ctx, units, descriptor)?;
     match unwound {
-        None => {
-            charge(ctx, spent, "From limited Sub-Message")?;
-            result
-        }
-        Some(Unwind::OutOfGas) => {
-            charge(ctx, limit, "Sub-Message OutOfGas panic")?;
-            Err(errors::out_of_gas("SubMsg hit gas limit").into())
-        }
-        Some(Unwind::Panic(log)) => {
-            charge(ctx, spent, "From limited Sub-Message")?;
-            Err(sdk::error::go_panic(log).into())
-        }
+        None => result,
+        Some(Unwind::OutOfGas) => Err(errors::out_of_gas("SubMsg hit gas limit").into()),
+        Some(Unwind::Panic(log)) => Err(sdk::error::go_panic(log).into()),
     }
 }
 

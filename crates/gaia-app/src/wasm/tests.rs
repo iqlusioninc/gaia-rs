@@ -1369,3 +1369,59 @@ fn bad_custom_event_keeps_the_module_event_and_discards_the_custom_group() {
         );
     });
 }
+
+// A submessage uses an isolated meter only below Limit()-GasConsumed().
+// The parent trace distinguishes a child settlement from individual bank
+// operations even when both happen to charge the same total.
+#[test]
+fn submessage_gas_isolated_strictly_below_the_remaining_budget() {
+    for (parent, requested, isolated) in [
+        (Some(200_000), 1, true),
+        (Some(200_000), 199_992, true),
+        (Some(200_000), 199_993, false),
+        (None, u64::MAX - 8, true),
+        (None, u64::MAX - 7, false),
+        (None, u64::MAX, false),
+    ] {
+        with_chain(|ctx, contracts| {
+            let raw = serde_json::to_vec(&serde_json::json!({"ok":{
+                "messages":[{"id":1,"msg":{"bank":{"send":{
+                    "to_address":bech32(&RECIPIENT),
+                    "amount":[{"denom":"uatom","amount":"1"}]
+                }}},"gas_limit":requested,"reply_on":"never"}]
+            }}))
+            .unwrap();
+            let response = response::read::<Response>(&raw).unwrap().unwrap().unwrap();
+            ctx.gas = parent.map_or_else(GasMeter::infinite, GasMeter::new);
+            ctx.gas.consume(7, "prior").unwrap();
+            ctx.gas.record_charges();
+            let depth = ctx.multistore().depth();
+            let outcome = Router::new(contracts, Some(0), 9).dispatch_submessages(
+                ctx,
+                &SENDER,
+                "",
+                response.messages.0,
+            );
+            assert_eq!(ctx.multistore().depth(), depth);
+            let trace = ctx.gas.take_charges();
+            if requested == 1 {
+                assert_eq!(outcome.unwrap_err().error.code, 11);
+                assert_eq!(ctx.gas.consumed(), 8);
+                assert_eq!(trace, [(1, "Sub-Message OutOfGas panic")]);
+                assert!(ctx.gas.first_out_of_gas().is_none());
+                assert_eq!(balance(ctx, &SENDER), "100");
+                assert_eq!(balance(ctx, &RECIPIENT), "0");
+                return;
+            }
+            outcome.unwrap();
+            let total = ctx.gas.consumed() - 7;
+            assert!(total > 0);
+            assert_eq!(
+                trace == [(total, "From limited Sub-Message")],
+                isolated,
+                "{parent:?} {requested}"
+            );
+            assert_eq!(balance(ctx, &RECIPIENT), "1");
+        });
+    }
+}
