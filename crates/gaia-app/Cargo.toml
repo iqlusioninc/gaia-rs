@@ -12,7 +12,10 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-cosmos-sdk-wasmd.workspace = true
+cosmos-sdk-wasmd = { workspace = true, features = ["tokenfactory"] }
+go-compat-hex.workspace = true
+go-compat-strconv.workspace = true
+go-compat-url.workspace = true
 cosmos-sdk-json.workspace = true
 cosmos-sdk-gas.workspace = true
 cosmos-sdk-slashing.workspace = true

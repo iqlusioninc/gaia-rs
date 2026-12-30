@@ -71,7 +71,7 @@ fn check_url(url: &[u8]) -> Result<()> {
         }
         _ => rest,
     };
-    unescape(path, Part::Other).map(|_| ())
+    check_escapes(path)
 }
 
 /// The part before the first `end`, or all.
@@ -92,6 +92,14 @@ fn split_scheme(url: &[u8]) -> Option<(&[u8], &[u8])> {
     }
 }
 
+// Path segments and user info preserve literal '+'. Host and zone
+// components impose extra constraints on which bytes may be escaped.
+fn check_escapes(part: &[u8]) -> Result<()> {
+    go_compat_url::path_unescape(part)
+        .map(drop)
+        .map_err(|error| error.to_string())
+}
+
 /// `parseAuthority`.
 fn check_authority(scheme: &[u8], authority: &[u8]) -> Result<()> {
     let Some(at) = authority.iter().rposition(|b| *b == b'@') else {
@@ -105,7 +113,7 @@ fn check_authority(scheme: &[u8], authority: &[u8]) -> Result<()> {
     }
     // The name and the password
     for part in user.splitn(2, |b| *b == b':') {
-        unescape(part, Part::Other)?;
+        check_escapes(part)?;
     }
     Ok(())
 }
@@ -157,11 +165,10 @@ fn check_ip_literal(host: &[u8]) -> Result<()> {
 }
 
 /// `encoding`, as far as the checks differ.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 enum Part {
     Host,
     Zone,
-    Other,
 }
 
 /// Bytes that a host can have without escaping them.
@@ -189,7 +196,6 @@ fn unescape(text: &[u8], part: Part) -> Result<Vec<u8>> {
                 let is_allowed = match part {
                     Part::Host => !b.is_ascii() || b == b'%',
                     Part::Zone => b == b'%' || b == b' ' || is_host_byte(b),
-                    Part::Other => true,
                 };
                 if !is_allowed {
                     return Err(invalid());
@@ -198,7 +204,7 @@ fn unescape(text: &[u8], part: Part) -> Result<Vec<u8>> {
                 after
             }
             [b, after @ ..] => {
-                if part != Part::Other && b.is_ascii() && !is_host_byte(*b) {
+                if b.is_ascii() && !is_host_byte(*b) {
                     let b = quote_bytes(&[*b]);
                     return Err(format!("invalid character {b} in host name"));
                 }

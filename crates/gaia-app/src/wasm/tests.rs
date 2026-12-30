@@ -4,6 +4,7 @@
 
 use celestia_proto::cosmos::bank::v1beta1::Params;
 use celestia_proto::ibc::core::channel::v1::{Channel, Counterparty, Packet, State};
+use cosmos_sdk_wasmd::submessage::LimitedGas;
 use kvstore::unwind::{self, Unwind};
 use sdk::coins::Coin as SdkCoin;
 use sdk::store::{Kind, MultiStore};
@@ -212,6 +213,55 @@ fn bank_query_bytes_follow_wasmd_in_raw_key_order() {
             query(ctx, serde_json::json!({"all_balances":{"address":owner}})),
             br#"{"amount":[{"denom":"uatom","amount":"100"},{"denom":"x\ufffdy","amount":"9"}]}"#
         );
+    });
+}
+
+// Gaia v29's CustomQuerier through wasmd QueryHandler and wasmvm RustQuery.
+// The SDK accepts 1..=255 address bytes, and a full denom keeps the spelling
+// supplied by the contract. The returned failures expose only codespace and code.
+#[test]
+fn full_denom_queries_preserve_gaia_addresses_and_redact_errors() {
+    use cosmwasm_std::{ContractResult, SystemResult};
+
+    with_chain(|ctx, contracts| {
+        let run = |ctx: &mut Context<'_>, creator: &str, subdenom: &str| {
+            let request = serde_json::json!({
+                "custom": {
+                    "full_denom": {"creator_addr": creator, "subdenom": subdenom}
+                }
+            });
+            let raw = serde_json::to_vec(&request).unwrap();
+            query::sub_query(ctx, &raw, 1_000_000_000, |child, query| {
+                Router::new(contracts, Some(0), 9).answer(child, &CONTRACT, query)
+            })
+            .unwrap()
+        };
+        let valid = bech32(&[0; 20]);
+        for creator in [bech32(&[0; 11]), valid.to_ascii_uppercase()] {
+            let value = format!(r#"{{"denom":"factory/{creator}/unit"}}"#);
+            assert_eq!(
+                run(ctx, &creator, "unit"),
+                SystemResult::Ok(ContractResult::Ok(Binary::from(value.as_bytes())))
+            );
+        }
+        let too_long = bech32(&[0; 256]);
+        let subdenom = "x".repeat(45);
+        for (creator, sub, error) in [
+            ("not-bech32", "unit", "codespace: undefined, code: 1"),
+            (too_long.as_str(), "unit", "codespace: sdk, code: 9"),
+            (
+                &valid,
+                subdenom.as_str(),
+                "codespace: tokenfactory, code: 8",
+            ),
+            (&valid, "bad!", "codespace: undefined, code: 1"),
+        ] {
+            assert_eq!(
+                run(ctx, creator, sub),
+                SystemResult::Ok(ContractResult::Err(error.to_owned())),
+                "{creator} {sub}"
+            );
+        }
     });
 }
 
@@ -1424,4 +1474,69 @@ fn submessage_gas_isolated_strictly_below_the_remaining_budget() {
             assert_eq!(balance(ctx, &RECIPIENT), "1");
         });
     }
+}
+
+#[test]
+fn recovered_child_oog_bills_raw_usage_above_its_cap() {
+    with_chain(|ctx, _contracts| {
+        ctx.gas = GasMeter::new(1_000);
+        ctx.gas.consume(100, "prior").unwrap();
+        ctx.gas.record_charges();
+        let limit = LimitedGas::select(ctx.gas.limit(), ctx.gas.consumed(), Some(10)).unwrap();
+
+        let (result, unwound) = unwind::scope(|| {
+            messages::with_gas_limit::<()>(ctx, limit, |ctx| {
+                let (_, child_unwound) = unwind::scope(|| {
+                    assert!(ctx.gas.consume(11, "child work").is_err());
+                });
+                assert_eq!(child_unwound, Some(Unwind::OutOfGas));
+                Err(sdk::error::internal("child recovered its gas panic").into())
+            })
+        });
+
+        assert!(unwound.is_none());
+        assert_eq!(
+            result.unwrap_err().error.log,
+            "child recovered its gas panic"
+        );
+        assert_eq!(ctx.gas.consumed(), 111);
+        assert_eq!(ctx.gas.take_charges(), [(11, "From limited Sub-Message")]);
+        assert!(ctx.gas.first_out_of_gas().is_none());
+    });
+}
+
+#[test]
+fn recovered_child_oog_parent_settlement_retries_with_the_child_cap() {
+    with_chain(|ctx, _contracts| {
+        ctx.gas = GasMeter::new(100);
+        ctx.gas.consume(85, "prior").unwrap();
+        ctx.gas.record_charges();
+        let limit = LimitedGas::select(ctx.gas.limit(), ctx.gas.consumed(), Some(10)).unwrap();
+
+        let (result, unwound) = unwind::scope(|| {
+            messages::with_gas_limit::<()>(ctx, limit, |ctx| {
+                let (_, child_unwound) = unwind::scope(|| {
+                    assert!(ctx.gas.consume(20, "child work").is_err());
+                });
+                assert_eq!(child_unwound, Some(Unwind::OutOfGas));
+                Err(sdk::error::internal("child recovered its gas panic").into())
+            })
+        });
+
+        assert_eq!(unwound, Some(Unwind::OutOfGas));
+        let error = result.unwrap_err().error;
+        assert_eq!((error.codespace, error.code), ("sdk", 11));
+        assert_eq!(ctx.gas.consumed(), 115);
+        assert_eq!(
+            ctx.gas.take_charges(),
+            [
+                (20, "From limited Sub-Message"),
+                (10, "Sub-Message OutOfGas panic"),
+            ]
+        );
+        assert_eq!(
+            ctx.gas.first_out_of_gas(),
+            Some(("Sub-Message OutOfGas panic", 115))
+        );
+    });
 }

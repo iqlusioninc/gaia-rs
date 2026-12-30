@@ -9,10 +9,10 @@ use celestia_proto::cosmos::gov::v1::{MsgVote, MsgVoteWeighted, VoteOption, Weig
 use celestia_proto::cosmos::staking::v1beta1::{MsgBeginRedelegate, MsgDelegate, MsgUndelegate};
 use celestia_proto::ibc::applications::transfer::v1::MsgTransfer;
 use celestia_proto::ibc::core::channel::v1::MsgChannelCloseInit;
-use cosmos_sdk_wasmd::submessage::LimitedGas;
+use cosmos_sdk_wasmd::submessage::{ChildExit, LimitedGas};
 use cosmwasm_std::Binary;
-use kvstore::GasMeter;
 use kvstore::unwind::{self, Unwind};
+use kvstore::{ChargeError, GasMeter};
 use math::{Int, LegacyDec};
 use prost::{Message, Name};
 use sdk::Context;
@@ -533,7 +533,7 @@ fn response(events: Vec<celestia_core_proto::abci::Event>, answer: Answer) -> Su
 }
 
 /// `dispatchMsgWithGasLimit`.
-fn with_gas_limit<T>(
+pub(super) fn with_gas_limit<T>(
     ctx: &mut Context<'_>,
     limit: LimitedGas,
     dispatch: impl FnOnce(&mut Context<'_>) -> Result<T>,
@@ -547,8 +547,23 @@ fn with_gas_limit<T>(
         }
     }
     let spent = std::mem::replace(&mut ctx.gas, outer).consumed();
-    let (units, descriptor) = limit.charge(spent, matches!(unwound, Some(Unwind::OutOfGas)));
-    charge(ctx, units, descriptor)?;
+    let exit = match &unwound {
+        None => ChildExit::Returned,
+        Some(Unwind::OutOfGas) => ChildExit::OutOfGas,
+        Some(Unwind::Panic(_)) => ChildExit::Panicked,
+    };
+    // Settlement may itself unwind and charge the parent again.
+    // Report the label of the operation that actually failed.
+    let mut last_charge = "";
+    limit
+        .settle(spent, exit, |amount, descriptor| {
+            last_charge = descriptor;
+            ctx.gas.consume_deferred(amount, descriptor)
+        })
+        .map_err(|error| match error {
+            ChargeError::OutOfGas { .. } => errors::out_of_gas(last_charge),
+            ChargeError::Overflow => sdk::error::go_panic(format!("{{{last_charge}}}")),
+        })?;
     match unwound {
         None => result,
         Some(Unwind::OutOfGas) => Err(errors::out_of_gas("SubMsg hit gas limit").into()),

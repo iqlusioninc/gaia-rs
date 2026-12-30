@@ -5,7 +5,7 @@ version = 4
 [[package]]
 name = "abci-server"
 version = "0.0.1"
-source = "git+https://github.com/zmanian/celestia-rs?rev=f5cd9243ccb98a068175016dffcebc7cda40a4eb#f5cd9243ccb98a068175016dffcebc7cda40a4eb"
+source = "git+https://github.com/zmanian/celestia-rs?rev=9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f#9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f"
 dependencies = [
  "anyhow",
  "celestia-core-proto",
@@ -527,7 +527,7 @@ dependencies = [
 [[package]]
 name = "blocksync"
 version = "0.0.1"
-source = "git+https://github.com/zmanian/celestia-rs?rev=f5cd9243ccb98a068175016dffcebc7cda40a4eb#f5cd9243ccb98a068175016dffcebc7cda40a4eb"
+source = "git+https://github.com/zmanian/celestia-rs?rev=9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f#9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f"
 dependencies = [
  "celestia-core-proto",
  "ctypes",
@@ -637,7 +637,7 @@ dependencies = [
 [[package]]
 name = "celestia-core-proto"
 version = "0.0.1"
-source = "git+https://github.com/zmanian/celestia-rs?rev=f5cd9243ccb98a068175016dffcebc7cda40a4eb#f5cd9243ccb98a068175016dffcebc7cda40a4eb"
+source = "git+https://github.com/zmanian/celestia-rs?rev=9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f#9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f"
 dependencies = [
  "pbjson",
  "prost-gostr-std",
@@ -648,7 +648,7 @@ dependencies = [
 [[package]]
 name = "celestia-proto"
 version = "0.0.1"
-source = "git+https://github.com/zmanian/celestia-rs?rev=f5cd9243ccb98a068175016dffcebc7cda40a4eb#f5cd9243ccb98a068175016dffcebc7cda40a4eb"
+source = "git+https://github.com/zmanian/celestia-rs?rev=9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f#9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f"
 dependencies = [
  "celestia-core-proto",
  "gostr",
@@ -836,7 +836,7 @@ checksum = "370c83b49aedf022ee27942e8ae1d9de1cf40dc9653ee6550e4455d08f6406f9"
 [[package]]
 name = "consensus"
 version = "0.0.1"
-source = "git+https://github.com/zmanian/celestia-rs?rev=f5cd9243ccb98a068175016dffcebc7cda40a4eb#f5cd9243ccb98a068175016dffcebc7cda40a4eb"
+source = "git+https://github.com/zmanian/celestia-rs?rev=9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f#9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f"
 dependencies = [
  "ctypes",
  "hex",
@@ -897,12 +897,12 @@ dependencies = [
 [[package]]
 name = "cosmos-sdk-capability"
 version = "0.1.0"
-source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=4516f67e0bc000dcb1bb4a80e9037ef695b18ba4#4516f67e0bc000dcb1bb4a80e9037ef695b18ba4"
+source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=e66f70a1e45423c2e2f9ad512870334d0617637b#e66f70a1e45423c2e2f9ad512870334d0617637b"
 
 [[package]]
 name = "cosmos-sdk-coins"
 version = "0.1.0"
-source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=4516f67e0bc000dcb1bb4a80e9037ef695b18ba4#4516f67e0bc000dcb1bb4a80e9037ef695b18ba4"
+source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=e66f70a1e45423c2e2f9ad512870334d0617637b#e66f70a1e45423c2e2f9ad512870334d0617637b"
 dependencies = [
  "cosmos-sdk-math",
  "cosmos-sdk-store",
@@ -914,12 +914,12 @@ dependencies = [
 [[package]]
 name = "cosmos-sdk-comet"
 version = "0.1.0"
-source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=4516f67e0bc000dcb1bb4a80e9037ef695b18ba4#4516f67e0bc000dcb1bb4a80e9037ef695b18ba4"
+source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=e66f70a1e45423c2e2f9ad512870334d0617637b#e66f70a1e45423c2e2f9ad512870334d0617637b"
 dependencies = [
  "anyhow",
- "base64 0.23.1",
  "cosmos-sdk-query",
  "ctypes",
+ "go-compat-base64",
  "hex",
  "light",
  "serde_json",
@@ -929,7 +929,7 @@ dependencies = [
 [[package]]
 name = "cosmos-sdk-gas"
 version = "0.1.0"
-source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=4516f67e0bc000dcb1bb4a80e9037ef695b18ba4#4516f67e0bc000dcb1bb4a80e9037ef695b18ba4"
+source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=e66f70a1e45423c2e2f9ad512870334d0617637b#e66f70a1e45423c2e2f9ad512870334d0617637b"
 dependencies = [
  "cosmos-sdk-version",
 ]
@@ -937,13 +937,16 @@ dependencies = [
 [[package]]
 name = "cosmos-sdk-ibc"
 version = "0.1.0"
-source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=4516f67e0bc000dcb1bb4a80e9037ef695b18ba4#4516f67e0bc000dcb1bb4a80e9037ef695b18ba4"
+source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=e66f70a1e45423c2e2f9ad512870334d0617637b#e66f70a1e45423c2e2f9ad512870334d0617637b"
 dependencies = [
  "base64 0.22.1",
  "cosmos-sdk-json",
  "cosmos-sdk-math",
  "cosmos-sdk-types",
  "cosmos-sdk-version",
+ "go-compat-gc",
+ "go-compat-hex",
+ "go-compat-strconv",
  "hex",
  "prost 0.13.5",
  "sha2 0.10.9",
@@ -952,17 +955,21 @@ dependencies = [
 [[package]]
 name = "cosmos-sdk-json"
 version = "0.1.0"
-source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=4516f67e0bc000dcb1bb4a80e9037ef695b18ba4#4516f67e0bc000dcb1bb4a80e9037ef695b18ba4"
+source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=e66f70a1e45423c2e2f9ad512870334d0617637b#e66f70a1e45423c2e2f9ad512870334d0617637b"
 dependencies = [
+ "cosmos-sdk-math",
  "cosmos-sdk-version",
- "zmij",
+ "go-compat-json",
+ "go-compat-strings",
+ "serde_json",
 ]
 
 [[package]]
 name = "cosmos-sdk-math"
 version = "0.1.0"
-source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=4516f67e0bc000dcb1bb4a80e9037ef695b18ba4#4516f67e0bc000dcb1bb4a80e9037ef695b18ba4"
+source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=e66f70a1e45423c2e2f9ad512870334d0617637b#e66f70a1e45423c2e2f9ad512870334d0617637b"
 dependencies = [
+ "go-compat-big",
  "num-bigint",
  "num-integer",
  "num-traits",
@@ -974,7 +981,7 @@ dependencies = [
 [[package]]
 name = "cosmos-sdk-proofs"
 version = "0.1.0"
-source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=4516f67e0bc000dcb1bb4a80e9037ef695b18ba4#4516f67e0bc000dcb1bb4a80e9037ef695b18ba4"
+source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=e66f70a1e45423c2e2f9ad512870334d0617637b#e66f70a1e45423c2e2f9ad512870334d0617637b"
 dependencies = [
  "ics23",
  "prost 0.13.5",
@@ -984,11 +991,11 @@ dependencies = [
 [[package]]
 name = "cosmos-sdk-query"
 version = "0.1.0"
-source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=4516f67e0bc000dcb1bb4a80e9037ef695b18ba4#4516f67e0bc000dcb1bb4a80e9037ef695b18ba4"
+source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=e66f70a1e45423c2e2f9ad512870334d0617637b#e66f70a1e45423c2e2f9ad512870334d0617637b"
 dependencies = [
  "anyhow",
- "base64 0.22.1",
  "cosmos-sdk-proofs",
+ "go-compat-base64",
  "hex",
  "serde_json",
 ]
@@ -996,7 +1003,7 @@ dependencies = [
 [[package]]
 name = "cosmos-sdk-restore"
 version = "0.1.0"
-source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=4516f67e0bc000dcb1bb4a80e9037ef695b18ba4#4516f67e0bc000dcb1bb4a80e9037ef695b18ba4"
+source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=e66f70a1e45423c2e2f9ad512870334d0617637b#e66f70a1e45423c2e2f9ad512870334d0617637b"
 dependencies = [
  "anyhow",
  "cosmos-sdk-snapshots",
@@ -1013,7 +1020,7 @@ dependencies = [
 [[package]]
 name = "cosmos-sdk-signing"
 version = "0.1.0"
-source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=4516f67e0bc000dcb1bb4a80e9037ef695b18ba4#4516f67e0bc000dcb1bb4a80e9037ef695b18ba4"
+source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=e66f70a1e45423c2e2f9ad512870334d0617637b#e66f70a1e45423c2e2f9ad512870334d0617637b"
 dependencies = [
  "cosmos-sdk-json",
  "cosmos-sdk-version",
@@ -1023,7 +1030,7 @@ dependencies = [
 [[package]]
 name = "cosmos-sdk-slashing"
 version = "0.1.0"
-source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=4516f67e0bc000dcb1bb4a80e9037ef695b18ba4#4516f67e0bc000dcb1bb4a80e9037ef695b18ba4"
+source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=e66f70a1e45423c2e2f9ad512870334d0617637b#e66f70a1e45423c2e2f9ad512870334d0617637b"
 dependencies = [
  "cosmos-sdk-math",
  "cosmos-sdk-store",
@@ -1037,11 +1044,12 @@ dependencies = [
 [[package]]
 name = "cosmos-sdk-snapshots"
 version = "0.1.0"
-source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=4516f67e0bc000dcb1bb4a80e9037ef695b18ba4#4516f67e0bc000dcb1bb4a80e9037ef695b18ba4"
+source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=e66f70a1e45423c2e2f9ad512870334d0617637b#e66f70a1e45423c2e2f9ad512870334d0617637b"
 dependencies = [
  "anyhow",
  "cosmos-sdk-version",
  "flate2",
+ "go-compat-binary",
  "hex",
  "prost 0.13.5",
  "rustix",
@@ -1052,7 +1060,7 @@ dependencies = [
 [[package]]
 name = "cosmos-sdk-store"
 version = "0.1.0"
-source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=4516f67e0bc000dcb1bb4a80e9037ef695b18ba4#4516f67e0bc000dcb1bb4a80e9037ef695b18ba4"
+source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=e66f70a1e45423c2e2f9ad512870334d0617637b#e66f70a1e45423c2e2f9ad512870334d0617637b"
 dependencies = [
  "cosmos-sdk-types",
  "cosmos-sdk-version",
@@ -1062,10 +1070,13 @@ dependencies = [
 [[package]]
 name = "cosmos-sdk-types"
 version = "0.1.0"
-source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=4516f67e0bc000dcb1bb4a80e9037ef695b18ba4#4516f67e0bc000dcb1bb4a80e9037ef695b18ba4"
+source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=e66f70a1e45423c2e2f9ad512870334d0617637b#e66f70a1e45423c2e2f9ad512870334d0617637b"
 dependencies = [
  "bech32 0.9.1",
  "cosmos-sdk-version",
+ "go-compat-strconv",
+ "go-compat-strings",
+ "go-compat-time",
  "sha2 0.10.9",
  "unicode-general-category",
 ]
@@ -1073,16 +1084,19 @@ dependencies = [
 [[package]]
 name = "cosmos-sdk-version"
 version = "0.1.0"
-source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=4516f67e0bc000dcb1bb4a80e9037ef695b18ba4#4516f67e0bc000dcb1bb4a80e9037ef695b18ba4"
+source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=e66f70a1e45423c2e2f9ad512870334d0617637b#e66f70a1e45423c2e2f9ad512870334d0617637b"
 
 [[package]]
 name = "cosmos-sdk-wasmd"
 version = "0.1.0"
-source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=4516f67e0bc000dcb1bb4a80e9037ef695b18ba4#4516f67e0bc000dcb1bb4a80e9037ef695b18ba4"
+source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=e66f70a1e45423c2e2f9ad512870334d0617637b#e66f70a1e45423c2e2f9ad512870334d0617637b"
 dependencies = [
+ "cosmos-sdk-gas",
  "cosmos-sdk-json",
+ "cosmos-sdk-math",
  "cosmos-sdk-types",
  "cosmos-sdk-version",
+ "go-compat-strings",
  "hex",
  "serde",
 ]
@@ -1301,7 +1315,7 @@ checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
 [[package]]
 name = "crypto"
 version = "0.0.1"
-source = "git+https://github.com/zmanian/celestia-rs?rev=f5cd9243ccb98a068175016dffcebc7cda40a4eb#f5cd9243ccb98a068175016dffcebc7cda40a4eb"
+source = "git+https://github.com/zmanian/celestia-rs?rev=9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f#9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f"
 dependencies = [
  "blst",
  "curve25519-dalek 5.1.0",
@@ -1378,7 +1392,7 @@ dependencies = [
 [[package]]
 name = "ctypes"
 version = "0.0.1"
-source = "git+https://github.com/zmanian/celestia-rs?rev=f5cd9243ccb98a068175016dffcebc7cda40a4eb#f5cd9243ccb98a068175016dffcebc7cda40a4eb"
+source = "git+https://github.com/zmanian/celestia-rs?rev=9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f#9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f"
 dependencies = [
  "celestia-core-proto",
  "crypto",
@@ -1737,12 +1751,13 @@ checksum = "edd0f118536f44f5ccd48bcb8b111bdc3de888b58c74639dfb034a357d0f206d"
 [[package]]
 name = "encoding"
 version = "0.0.1"
-source = "git+https://github.com/zmanian/celestia-rs?rev=f5cd9243ccb98a068175016dffcebc7cda40a4eb#f5cd9243ccb98a068175016dffcebc7cda40a4eb"
+source = "git+https://github.com/zmanian/celestia-rs?rev=9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f#9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f"
 dependencies = [
  "base64 0.23.1",
  "bech32 0.9.1",
  "bytes",
  "cosmos-sdk-types",
+ "go-compat-binary",
  "gostr",
  "hex",
  "prost 0.13.5",
@@ -1809,7 +1824,7 @@ dependencies = [
 [[package]]
 name = "evidence"
 version = "0.0.1"
-source = "git+https://github.com/zmanian/celestia-rs?rev=f5cd9243ccb98a068175016dffcebc7cda40a4eb#f5cd9243ccb98a068175016dffcebc7cda40a4eb"
+source = "git+https://github.com/zmanian/celestia-rs?rev=9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f#9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f"
 dependencies = [
  "ctypes",
  "hex",
@@ -1972,6 +1987,9 @@ dependencies = [
  "cosmwasm-vm",
  "flate2",
  "gaia-state",
+ "go-compat-hex",
+ "go-compat-strconv",
+ "go-compat-url",
  "gojson",
  "gostr",
  "grpc-query",
@@ -2248,9 +2266,80 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
 
 [[package]]
+name = "go-compat-base64"
+version = "0.1.0"
+source = "git+https://github.com/iqlusioninc/go-compat-rs?rev=3a1bbce2039d7e533b3f7726a535d2910fe28ad1#3a1bbce2039d7e533b3f7726a535d2910fe28ad1"
+
+[[package]]
+name = "go-compat-big"
+version = "0.1.0"
+source = "git+https://github.com/iqlusioninc/go-compat-rs?rev=3a1bbce2039d7e533b3f7726a535d2910fe28ad1#3a1bbce2039d7e533b3f7726a535d2910fe28ad1"
+dependencies = [
+ "num-bigint",
+]
+
+[[package]]
+name = "go-compat-binary"
+version = "0.1.0"
+source = "git+https://github.com/iqlusioninc/go-compat-rs?rev=3a1bbce2039d7e533b3f7726a535d2910fe28ad1#3a1bbce2039d7e533b3f7726a535d2910fe28ad1"
+
+[[package]]
+name = "go-compat-gc"
+version = "0.1.0"
+source = "git+https://github.com/iqlusioninc/go-compat-rs?rev=3a1bbce2039d7e533b3f7726a535d2910fe28ad1#3a1bbce2039d7e533b3f7726a535d2910fe28ad1"
+
+[[package]]
+name = "go-compat-hex"
+version = "0.1.0"
+source = "git+https://github.com/iqlusioninc/go-compat-rs?rev=3a1bbce2039d7e533b3f7726a535d2910fe28ad1#3a1bbce2039d7e533b3f7726a535d2910fe28ad1"
+
+[[package]]
+name = "go-compat-json"
+version = "0.1.0"
+source = "git+https://github.com/iqlusioninc/go-compat-rs?rev=3a1bbce2039d7e533b3f7726a535d2910fe28ad1#3a1bbce2039d7e533b3f7726a535d2910fe28ad1"
+dependencies = [
+ "base64 0.22.1",
+ "go-compat-base64",
+ "go-compat-strings",
+ "serde_json",
+ "zmij",
+]
+
+[[package]]
+name = "go-compat-net"
+version = "0.1.0"
+source = "git+https://github.com/iqlusioninc/go-compat-rs?rev=3a1bbce2039d7e533b3f7726a535d2910fe28ad1#3a1bbce2039d7e533b3f7726a535d2910fe28ad1"
+
+[[package]]
+name = "go-compat-strconv"
+version = "0.1.0"
+source = "git+https://github.com/iqlusioninc/go-compat-rs?rev=3a1bbce2039d7e533b3f7726a535d2910fe28ad1#3a1bbce2039d7e533b3f7726a535d2910fe28ad1"
+dependencies = [
+ "go-compat-strings",
+]
+
+[[package]]
+name = "go-compat-strings"
+version = "0.1.0"
+source = "git+https://github.com/iqlusioninc/go-compat-rs?rev=3a1bbce2039d7e533b3f7726a535d2910fe28ad1#3a1bbce2039d7e533b3f7726a535d2910fe28ad1"
+
+[[package]]
+name = "go-compat-time"
+version = "0.1.0"
+source = "git+https://github.com/iqlusioninc/go-compat-rs?rev=3a1bbce2039d7e533b3f7726a535d2910fe28ad1#3a1bbce2039d7e533b3f7726a535d2910fe28ad1"
+
+[[package]]
+name = "go-compat-url"
+version = "0.1.0"
+source = "git+https://github.com/iqlusioninc/go-compat-rs?rev=3a1bbce2039d7e533b3f7726a535d2910fe28ad1#3a1bbce2039d7e533b3f7726a535d2910fe28ad1"
+dependencies = [
+ "go-compat-strings",
+]
+
+[[package]]
 name = "gojson"
 version = "0.0.1"
-source = "git+https://github.com/zmanian/celestia-rs?rev=f5cd9243ccb98a068175016dffcebc7cda40a4eb#f5cd9243ccb98a068175016dffcebc7cda40a4eb"
+source = "git+https://github.com/zmanian/celestia-rs?rev=9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f#9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f"
 dependencies = [
  "cosmos-sdk-json",
 ]
@@ -2258,7 +2347,10 @@ dependencies = [
 [[package]]
 name = "gostr"
 version = "0.0.1"
-source = "git+https://github.com/zmanian/celestia-rs?rev=f5cd9243ccb98a068175016dffcebc7cda40a4eb#f5cd9243ccb98a068175016dffcebc7cda40a4eb"
+source = "git+https://github.com/zmanian/celestia-rs?rev=9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f#9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f"
+dependencies = [
+ "go-compat-strings",
+]
 
 [[package]]
 name = "group"
@@ -2285,12 +2377,14 @@ dependencies = [
 [[package]]
 name = "grpc-query"
 version = "0.0.1"
-source = "git+https://github.com/zmanian/celestia-rs?rev=f5cd9243ccb98a068175016dffcebc7cda40a4eb#f5cd9243ccb98a068175016dffcebc7cda40a4eb"
+source = "git+https://github.com/zmanian/celestia-rs?rev=9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f#9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f"
 dependencies = [
  "celestia-proto",
  "cosmos-sdk-coins",
  "encoding",
  "flate2",
+ "go-compat-hex",
+ "go-compat-strconv",
  "gostr",
  "math",
  "prost 0.13.5",
@@ -2315,7 +2409,7 @@ dependencies = [
 [[package]]
 name = "grpc-reflection"
 version = "0.0.1"
-source = "git+https://github.com/zmanian/celestia-rs?rev=f5cd9243ccb98a068175016dffcebc7cda40a4eb#f5cd9243ccb98a068175016dffcebc7cda40a4eb"
+source = "git+https://github.com/zmanian/celestia-rs?rev=9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f#9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f"
 dependencies = [
  "axum",
  "flate2",
@@ -2329,7 +2423,7 @@ dependencies = [
 [[package]]
 name = "grpc-transport"
 version = "0.0.1"
-source = "git+https://github.com/zmanian/celestia-rs?rev=f5cd9243ccb98a068175016dffcebc7cda40a4eb#f5cd9243ccb98a068175016dffcebc7cda40a4eb"
+source = "git+https://github.com/zmanian/celestia-rs?rev=9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f#9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f"
 dependencies = [
  "axum",
  "bytes",
@@ -2359,7 +2453,7 @@ dependencies = [
 [[package]]
 name = "hash"
 version = "0.0.1"
-source = "git+https://github.com/zmanian/celestia-rs?rev=f5cd9243ccb98a068175016dffcebc7cda40a4eb#f5cd9243ccb98a068175016dffcebc7cda40a4eb"
+source = "git+https://github.com/zmanian/celestia-rs?rev=9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f#9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f"
 dependencies = [
  "digest 0.10.7",
  "ripemd",
@@ -2564,7 +2658,7 @@ dependencies = [
 [[package]]
 name = "iavl"
 version = "0.0.1"
-source = "git+https://github.com/zmanian/celestia-rs?rev=f5cd9243ccb98a068175016dffcebc7cda40a4eb#f5cd9243ccb98a068175016dffcebc7cda40a4eb"
+source = "git+https://github.com/zmanian/celestia-rs?rev=9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f#9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f"
 dependencies = [
  "foldhash",
  "hash",
@@ -2574,7 +2668,7 @@ dependencies = [
 [[package]]
 name = "ibc-types"
 version = "0.0.1"
-source = "git+https://github.com/zmanian/celestia-rs?rev=f5cd9243ccb98a068175016dffcebc7cda40a4eb#f5cd9243ccb98a068175016dffcebc7cda40a4eb"
+source = "git+https://github.com/zmanian/celestia-rs?rev=9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f#9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f"
 dependencies = [
  "celestia-proto",
  "cosmos-sdk-ibc",
@@ -2602,7 +2696,7 @@ dependencies = [
 [[package]]
 name = "ics23-proofs"
 version = "0.0.1"
-source = "git+https://github.com/zmanian/celestia-rs?rev=f5cd9243ccb98a068175016dffcebc7cda40a4eb#f5cd9243ccb98a068175016dffcebc7cda40a4eb"
+source = "git+https://github.com/zmanian/celestia-rs?rev=9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f#9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f"
 dependencies = [
  "cosmos-sdk-proofs",
  "iavl",
@@ -2735,7 +2829,7 @@ dependencies = [
 [[package]]
 name = "kvdb"
 version = "0.0.1"
-source = "git+https://github.com/zmanian/celestia-rs?rev=f5cd9243ccb98a068175016dffcebc7cda40a4eb#f5cd9243ccb98a068175016dffcebc7cda40a4eb"
+source = "git+https://github.com/zmanian/celestia-rs?rev=9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f#9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f"
 dependencies = [
  "cosmos-sdk-store",
  "libc",
@@ -2746,7 +2840,7 @@ dependencies = [
 [[package]]
 name = "kvstore"
 version = "0.0.1"
-source = "git+https://github.com/zmanian/celestia-rs?rev=f5cd9243ccb98a068175016dffcebc7cda40a4eb#f5cd9243ccb98a068175016dffcebc7cda40a4eb"
+source = "git+https://github.com/zmanian/celestia-rs?rev=9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f#9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f"
 dependencies = [
  "cosmos-sdk-gas",
  "cosmos-sdk-store",
@@ -2774,7 +2868,7 @@ checksum = "09edd9e8b54e49e587e4f6295a7d29c3ea94d469cb40ab8ca70b288248a81db2"
 [[package]]
 name = "leopard"
 version = "0.0.1"
-source = "git+https://github.com/zmanian/celestia-rs?rev=f5cd9243ccb98a068175016dffcebc7cda40a4eb#f5cd9243ccb98a068175016dffcebc7cda40a4eb"
+source = "git+https://github.com/zmanian/celestia-rs?rev=9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f#9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f"
 
 [[package]]
 name = "libc"
@@ -2901,7 +2995,7 @@ dependencies = [
 [[package]]
 name = "light"
 version = "0.0.1"
-source = "git+https://github.com/zmanian/celestia-rs?rev=f5cd9243ccb98a068175016dffcebc7cda40a4eb#f5cd9243ccb98a068175016dffcebc7cda40a4eb"
+source = "git+https://github.com/zmanian/celestia-rs?rev=9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f#9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f"
 dependencies = [
  "base64 0.23.1",
  "ctypes",
@@ -3055,7 +3149,7 @@ checksum = "0e7465ac9959cc2b1404e8e2367b43684a6d13790fe23056cc8c6c5a6b7bcb94"
 [[package]]
 name = "math"
 version = "0.0.1"
-source = "git+https://github.com/zmanian/celestia-rs?rev=f5cd9243ccb98a068175016dffcebc7cda40a4eb#f5cd9243ccb98a068175016dffcebc7cda40a4eb"
+source = "git+https://github.com/zmanian/celestia-rs?rev=9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f#9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f"
 dependencies = [
  "cosmos-sdk-math",
 ]
@@ -3087,7 +3181,7 @@ dependencies = [
 [[package]]
 name = "mempool"
 version = "0.0.1"
-source = "git+https://github.com/zmanian/celestia-rs?rev=f5cd9243ccb98a068175016dffcebc7cda40a4eb#f5cd9243ccb98a068175016dffcebc7cda40a4eb"
+source = "git+https://github.com/zmanian/celestia-rs?rev=9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f#9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f"
 dependencies = [
  "celestia-core-proto",
  "ctypes",
@@ -3102,7 +3196,7 @@ dependencies = [
 [[package]]
 name = "merkle"
 version = "0.0.1"
-source = "git+https://github.com/zmanian/celestia-rs?rev=f5cd9243ccb98a068175016dffcebc7cda40a4eb#f5cd9243ccb98a068175016dffcebc7cda40a4eb"
+source = "git+https://github.com/zmanian/celestia-rs?rev=9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f#9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f"
 dependencies = [
  "hash",
  "thiserror 2.0.24",
@@ -3205,7 +3299,7 @@ checksum = "1fafa6961cabd9c63bcd77a45d7e3b7f3b552b70417831fb0f56db717e72407e"
 [[package]]
 name = "multistore"
 version = "0.0.1"
-source = "git+https://github.com/zmanian/celestia-rs?rev=f5cd9243ccb98a068175016dffcebc7cda40a4eb#f5cd9243ccb98a068175016dffcebc7cda40a4eb"
+source = "git+https://github.com/zmanian/celestia-rs?rev=9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f#9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f"
 dependencies = [
  "cosmos-sdk-proofs",
  "iavl",
@@ -3253,7 +3347,7 @@ dependencies = [
 [[package]]
 name = "nodestore"
 version = "0.0.1"
-source = "git+https://github.com/zmanian/celestia-rs?rev=f5cd9243ccb98a068175016dffcebc7cda40a4eb#f5cd9243ccb98a068175016dffcebc7cda40a4eb"
+source = "git+https://github.com/zmanian/celestia-rs?rev=9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f#9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f"
 dependencies = [
  "base64 0.23.1",
  "ctypes",
@@ -3429,12 +3523,15 @@ dependencies = [
 [[package]]
 name = "p2p"
 version = "0.0.1"
-source = "git+https://github.com/zmanian/celestia-rs?rev=f5cd9243ccb98a068175016dffcebc7cda40a4eb#f5cd9243ccb98a068175016dffcebc7cda40a4eb"
+source = "git+https://github.com/zmanian/celestia-rs?rev=9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f#9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f"
 dependencies = [
  "base64 0.23.1",
  "celestia-core-proto",
  "chacha20poly1305",
  "crypto",
+ "go-compat-binary",
+ "go-compat-net",
+ "go-compat-strconv",
  "hex",
  "hkdf",
  "prost 0.13.5",
@@ -3702,7 +3799,7 @@ dependencies = [
 [[package]]
 name = "privval"
 version = "0.0.1"
-source = "git+https://github.com/zmanian/celestia-rs?rev=f5cd9243ccb98a068175016dffcebc7cda40a4eb#f5cd9243ccb98a068175016dffcebc7cda40a4eb"
+source = "git+https://github.com/zmanian/celestia-rs?rev=9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f#9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f"
 dependencies = [
  "base64 0.23.1",
  "crypto",
@@ -3785,7 +3882,7 @@ dependencies = [
 [[package]]
 name = "propagation"
 version = "0.0.1"
-source = "git+https://github.com/zmanian/celestia-rs?rev=f5cd9243ccb98a068175016dffcebc7cda40a4eb#f5cd9243ccb98a068175016dffcebc7cda40a4eb"
+source = "git+https://github.com/zmanian/celestia-rs?rev=9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f#9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f"
 dependencies = [
  "ctypes",
  "hex",
@@ -3849,7 +3946,7 @@ dependencies = [
 [[package]]
 name = "prost-gostr"
 version = "0.0.1"
-source = "git+https://github.com/zmanian/celestia-rs?rev=f5cd9243ccb98a068175016dffcebc7cda40a4eb#f5cd9243ccb98a068175016dffcebc7cda40a4eb"
+source = "git+https://github.com/zmanian/celestia-rs?rev=9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f#9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f"
 dependencies = [
  "gostr",
  "prost 0.13.5",
@@ -3858,7 +3955,7 @@ dependencies = [
 [[package]]
 name = "prost-gostr-std"
 version = "0.0.1"
-source = "git+https://github.com/zmanian/celestia-rs?rev=f5cd9243ccb98a068175016dffcebc7cda40a4eb#f5cd9243ccb98a068175016dffcebc7cda40a4eb"
+source = "git+https://github.com/zmanian/celestia-rs?rev=9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f#9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f"
 dependencies = [
  "prost-gostr",
  "protobuf-wkt",
@@ -3889,7 +3986,7 @@ dependencies = [
 [[package]]
 name = "protobuf-wkt"
 version = "0.0.1"
-source = "git+https://github.com/zmanian/celestia-rs?rev=f5cd9243ccb98a068175016dffcebc7cda40a4eb#f5cd9243ccb98a068175016dffcebc7cda40a4eb"
+source = "git+https://github.com/zmanian/celestia-rs?rev=9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f#9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f"
 dependencies = [
  "bytes",
  "pbjson",
@@ -4286,7 +4383,7 @@ dependencies = [
 [[package]]
 name = "rpc"
 version = "0.0.1"
-source = "git+https://github.com/zmanian/celestia-rs?rev=f5cd9243ccb98a068175016dffcebc7cda40a4eb#f5cd9243ccb98a068175016dffcebc7cda40a4eb"
+source = "git+https://github.com/zmanian/celestia-rs?rev=9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f#9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -4294,6 +4391,8 @@ dependencies = [
  "cosmos-sdk-json",
  "ctypes",
  "futures-util",
+ "go-compat-base64",
+ "go-compat-time",
  "gostr",
  "grpc-reflection",
  "grpc-transport",
@@ -4436,7 +4535,7 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 [[package]]
 name = "sdk"
 version = "0.0.1"
-source = "git+https://github.com/zmanian/celestia-rs?rev=f5cd9243ccb98a068175016dffcebc7cda40a4eb#f5cd9243ccb98a068175016dffcebc7cda40a4eb"
+source = "git+https://github.com/zmanian/celestia-rs?rev=9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f#9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f"
 dependencies = [
  "celestia-core-proto",
  "celestia-proto",
@@ -4701,7 +4800,7 @@ dependencies = [
 [[package]]
 name = "shares"
 version = "0.0.1"
-source = "git+https://github.com/zmanian/celestia-rs?rev=f5cd9243ccb98a068175016dffcebc7cda40a4eb#f5cd9243ccb98a068175016dffcebc7cda40a4eb"
+source = "git+https://github.com/zmanian/celestia-rs?rev=9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f#9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f"
 dependencies = [
  "encoding",
  "hash",
@@ -4803,7 +4902,7 @@ checksum = "3a0219bd7d979d58245a4f41f695e1ac9f8befdffadd7f61f1bae9e39abc6620"
 [[package]]
 name = "square"
 version = "0.0.1"
-source = "git+https://github.com/zmanian/celestia-rs?rev=f5cd9243ccb98a068175016dffcebc7cda40a4eb#f5cd9243ccb98a068175016dffcebc7cda40a4eb"
+source = "git+https://github.com/zmanian/celestia-rs?rev=9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f#9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f"
 dependencies = [
  "encoding",
  "hash",
@@ -5287,7 +5386,7 @@ checksum = "86a801b3cea342a06d468c8710662aa29e5e05e4f5c0d62f00bbb7f2ad7941c2"
 [[package]]
 name = "txdecode"
 version = "0.0.1"
-source = "git+https://github.com/zmanian/celestia-rs?rev=f5cd9243ccb98a068175016dffcebc7cda40a4eb#f5cd9243ccb98a068175016dffcebc7cda40a4eb"
+source = "git+https://github.com/zmanian/celestia-rs?rev=9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f#9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f"
 dependencies = [
  "celestia-proto",
  "cosmos-sdk-signing",
@@ -5848,7 +5947,7 @@ dependencies = [
 [[package]]
 name = "x-ante"
 version = "0.0.1"
-source = "git+https://github.com/zmanian/celestia-rs?rev=f5cd9243ccb98a068175016dffcebc7cda40a4eb#f5cd9243ccb98a068175016dffcebc7cda40a4eb"
+source = "git+https://github.com/zmanian/celestia-rs?rev=9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f#9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f"
 dependencies = [
  "base64 0.23.1",
  "celestia-core-proto",
@@ -5885,7 +5984,7 @@ dependencies = [
 [[package]]
 name = "x-auth"
 version = "0.0.1"
-source = "git+https://github.com/zmanian/celestia-rs?rev=f5cd9243ccb98a068175016dffcebc7cda40a4eb#f5cd9243ccb98a068175016dffcebc7cda40a4eb"
+source = "git+https://github.com/zmanian/celestia-rs?rev=9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f#9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f"
 dependencies = [
  "celestia-proto",
  "cosmos-sdk-coins",
@@ -5902,7 +6001,7 @@ dependencies = [
 [[package]]
 name = "x-authz"
 version = "0.0.1"
-source = "git+https://github.com/zmanian/celestia-rs?rev=f5cd9243ccb98a068175016dffcebc7cda40a4eb#f5cd9243ccb98a068175016dffcebc7cda40a4eb"
+source = "git+https://github.com/zmanian/celestia-rs?rev=9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f#9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f"
 dependencies = [
  "celestia-proto",
  "cosmos-sdk-coins",
@@ -5925,7 +6024,7 @@ dependencies = [
 [[package]]
 name = "x-bank"
 version = "0.0.1"
-source = "git+https://github.com/zmanian/celestia-rs?rev=f5cd9243ccb98a068175016dffcebc7cda40a4eb#f5cd9243ccb98a068175016dffcebc7cda40a4eb"
+source = "git+https://github.com/zmanian/celestia-rs?rev=9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f#9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f"
 dependencies = [
  "celestia-proto",
  "cosmos-sdk-coins",
@@ -5942,7 +6041,7 @@ dependencies = [
 [[package]]
 name = "x-blob"
 version = "0.0.1"
-source = "git+https://github.com/zmanian/celestia-rs?rev=f5cd9243ccb98a068175016dffcebc7cda40a4eb#f5cd9243ccb98a068175016dffcebc7cda40a4eb"
+source = "git+https://github.com/zmanian/celestia-rs?rev=9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f#9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f"
 dependencies = [
  "celestia-proto",
  "merkle",
@@ -5957,7 +6056,7 @@ dependencies = [
 [[package]]
 name = "x-capability"
 version = "0.0.1"
-source = "git+https://github.com/zmanian/celestia-rs?rev=f5cd9243ccb98a068175016dffcebc7cda40a4eb#f5cd9243ccb98a068175016dffcebc7cda40a4eb"
+source = "git+https://github.com/zmanian/celestia-rs?rev=9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f#9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f"
 dependencies = [
  "celestia-proto",
  "cosmos-sdk-capability",
@@ -5970,7 +6069,7 @@ dependencies = [
 [[package]]
 name = "x-consensus"
 version = "0.0.1"
-source = "git+https://github.com/zmanian/celestia-rs?rev=f5cd9243ccb98a068175016dffcebc7cda40a4eb#f5cd9243ccb98a068175016dffcebc7cda40a4eb"
+source = "git+https://github.com/zmanian/celestia-rs?rev=9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f#9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f"
 dependencies = [
  "celestia-proto",
  "prost 0.13.5",
@@ -5982,7 +6081,7 @@ dependencies = [
 [[package]]
 name = "x-distribution"
 version = "0.0.1"
-source = "git+https://github.com/zmanian/celestia-rs?rev=f5cd9243ccb98a068175016dffcebc7cda40a4eb#f5cd9243ccb98a068175016dffcebc7cda40a4eb"
+source = "git+https://github.com/zmanian/celestia-rs?rev=9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f#9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f"
 dependencies = [
  "celestia-proto",
  "cosmos-sdk-coins",
@@ -6002,7 +6101,7 @@ dependencies = [
 [[package]]
 name = "x-evidence"
 version = "0.0.1"
-source = "git+https://github.com/zmanian/celestia-rs?rev=f5cd9243ccb98a068175016dffcebc7cda40a4eb#f5cd9243ccb98a068175016dffcebc7cda40a4eb"
+source = "git+https://github.com/zmanian/celestia-rs?rev=9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f#9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f"
 dependencies = [
  "celestia-proto",
  "cosmos-sdk-slashing",
@@ -6019,7 +6118,7 @@ dependencies = [
 [[package]]
 name = "x-feegrant"
 version = "0.0.1"
-source = "git+https://github.com/zmanian/celestia-rs?rev=f5cd9243ccb98a068175016dffcebc7cda40a4eb#f5cd9243ccb98a068175016dffcebc7cda40a4eb"
+source = "git+https://github.com/zmanian/celestia-rs?rev=9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f#9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f"
 dependencies = [
  "celestia-proto",
  "cosmos-sdk-coins",
@@ -6037,7 +6136,7 @@ dependencies = [
 [[package]]
 name = "x-fibre"
 version = "0.0.1"
-source = "git+https://github.com/zmanian/celestia-rs?rev=f5cd9243ccb98a068175016dffcebc7cda40a4eb#f5cd9243ccb98a068175016dffcebc7cda40a4eb"
+source = "git+https://github.com/zmanian/celestia-rs?rev=9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f#9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f"
 dependencies = [
  "celestia-proto",
  "crypto",
@@ -6057,7 +6156,7 @@ dependencies = [
 [[package]]
 name = "x-gov"
 version = "0.0.1"
-source = "git+https://github.com/zmanian/celestia-rs?rev=f5cd9243ccb98a068175016dffcebc7cda40a4eb#f5cd9243ccb98a068175016dffcebc7cda40a4eb"
+source = "git+https://github.com/zmanian/celestia-rs?rev=9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f#9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f"
 dependencies = [
  "celestia-proto",
  "cosmos-sdk-coins",
@@ -6083,7 +6182,7 @@ dependencies = [
 [[package]]
 name = "x-ibc"
 version = "0.0.1"
-source = "git+https://github.com/zmanian/celestia-rs?rev=f5cd9243ccb98a068175016dffcebc7cda40a4eb#f5cd9243ccb98a068175016dffcebc7cda40a4eb"
+source = "git+https://github.com/zmanian/celestia-rs?rev=9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f#9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f"
 dependencies = [
  "base64 0.22.1",
  "celestia-proto",
@@ -6091,6 +6190,7 @@ dependencies = [
  "cosmos-sdk-json",
  "crypto",
  "encoding",
+ "go-compat-binary",
  "gojson",
  "gostr",
  "hex",
@@ -6111,7 +6211,7 @@ dependencies = [
 [[package]]
 name = "x-icahost"
 version = "0.0.1"
-source = "git+https://github.com/zmanian/celestia-rs?rev=f5cd9243ccb98a068175016dffcebc7cda40a4eb#f5cd9243ccb98a068175016dffcebc7cda40a4eb"
+source = "git+https://github.com/zmanian/celestia-rs?rev=9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f#9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f"
 dependencies = [
  "celestia-proto",
  "encoding",
@@ -6130,7 +6230,7 @@ dependencies = [
 [[package]]
 name = "x-minfee"
 version = "0.0.1"
-source = "git+https://github.com/zmanian/celestia-rs?rev=f5cd9243ccb98a068175016dffcebc7cda40a4eb#f5cd9243ccb98a068175016dffcebc7cda40a4eb"
+source = "git+https://github.com/zmanian/celestia-rs?rev=9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f#9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f"
 dependencies = [
  "celestia-proto",
  "math",
@@ -6143,7 +6243,7 @@ dependencies = [
 [[package]]
 name = "x-packetforward"
 version = "0.0.1"
-source = "git+https://github.com/zmanian/celestia-rs?rev=f5cd9243ccb98a068175016dffcebc7cda40a4eb#f5cd9243ccb98a068175016dffcebc7cda40a4eb"
+source = "git+https://github.com/zmanian/celestia-rs?rev=9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f#9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f"
 dependencies = [
  "celestia-proto",
  "cosmos-sdk-ibc",
@@ -6162,7 +6262,7 @@ dependencies = [
 [[package]]
 name = "x-params"
 version = "0.0.1"
-source = "git+https://github.com/zmanian/celestia-rs?rev=f5cd9243ccb98a068175016dffcebc7cda40a4eb#f5cd9243ccb98a068175016dffcebc7cda40a4eb"
+source = "git+https://github.com/zmanian/celestia-rs?rev=9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f#9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f"
 dependencies = [
  "cosmos-sdk-json",
  "gostr",
@@ -6174,7 +6274,7 @@ dependencies = [
 [[package]]
 name = "x-slashing"
 version = "0.0.1"
-source = "git+https://github.com/zmanian/celestia-rs?rev=f5cd9243ccb98a068175016dffcebc7cda40a4eb#f5cd9243ccb98a068175016dffcebc7cda40a4eb"
+source = "git+https://github.com/zmanian/celestia-rs?rev=9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f#9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f"
 dependencies = [
  "celestia-proto",
  "cosmos-sdk-coins",
@@ -6193,7 +6293,7 @@ dependencies = [
 [[package]]
 name = "x-staking"
 version = "0.0.1"
-source = "git+https://github.com/zmanian/celestia-rs?rev=f5cd9243ccb98a068175016dffcebc7cda40a4eb#f5cd9243ccb98a068175016dffcebc7cda40a4eb"
+source = "git+https://github.com/zmanian/celestia-rs?rev=9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f#9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f"
 dependencies = [
  "celestia-proto",
  "cosmos-sdk-coins",
@@ -6215,7 +6315,7 @@ dependencies = [
 [[package]]
 name = "x-transfer"
 version = "0.0.1"
-source = "git+https://github.com/zmanian/celestia-rs?rev=f5cd9243ccb98a068175016dffcebc7cda40a4eb#f5cd9243ccb98a068175016dffcebc7cda40a4eb"
+source = "git+https://github.com/zmanian/celestia-rs?rev=9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f#9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f"
 dependencies = [
  "celestia-proto",
  "cosmos-sdk-coins",
@@ -6238,7 +6338,7 @@ dependencies = [
 [[package]]
 name = "x-upgrade"
 version = "0.0.1"
-source = "git+https://github.com/zmanian/celestia-rs?rev=f5cd9243ccb98a068175016dffcebc7cda40a4eb#f5cd9243ccb98a068175016dffcebc7cda40a4eb"
+source = "git+https://github.com/zmanian/celestia-rs?rev=9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f#9353d6b4b7cf5fb45b47b0fa78fc7aafcc23b38f"
 dependencies = [
  "celestia-proto",
  "gostr",

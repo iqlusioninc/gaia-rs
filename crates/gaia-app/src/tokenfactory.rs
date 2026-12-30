@@ -17,83 +17,28 @@ use sdk::coins::{Coin, Coins};
 use sdk::error::sdk as errors;
 use sdk::event::event;
 use sdk::{Context, Result, SdkError};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use x_transfer::relay::acc_address;
 
-use crate::go_json::{self, Amount, List, Struct, Type, object, structs};
+use cosmos_sdk_wasmd::tokenfactory::{self as wasm_tokenfactory, Message as CustomMessage};
 
 use layout::STORE;
 const PARAMS_KEY: u8 = 0;
 
-structs! {
-    /// The `TokenFactoryMsg` of the module's bindings.
-    ContractMessage = "types.TokenFactoryMsg" {
-        create_denom: Option<CreateDenom>,
-        change_admin: Option<ChangeAdmin>,
-        mint_tokens: Option<MintTokens>,
-        burn_tokens: Option<BurnTokens>,
-        set_metadata: Option<SetMetadata>,
-        force_transfer: Option<ForceTransfer>,
-    }
-    CreateDenom = "types.CreateDenom" {
-        subdenom: String,
-        metadata: Option<JsonMetadata>,
-    }
-    ChangeAdmin = "types.ChangeAdmin" {
-        denom: String,
-        new_admin_address: String,
-    }
-    MintTokens = "types.MintTokens" {
-        denom: String,
-        amount: Amount,
-        mint_to_address: String,
-    }
-    BurnTokens = "types.BurnTokens" {
-        denom: String,
-        amount: Amount,
-        burn_from_address: String,
-    }
-    SetMetadata = "types.SetMetadata" {
-        denom: String,
-        metadata: JsonMetadata,
-    }
-    ForceTransfer = "types.ForceTransfer" {
-        denom: String,
-        amount: Amount,
-        from_address: String,
-        to_address: String,
-    }
-    JsonMetadata = "types.Metadata" {
-        description: String,
-        denom_units: List<JsonUnit>,
-        base: String,
-        display: String,
-        name: String,
-        symbol: String,
-    }
-    JsonUnit = "types.DenomUnit" {
-        denom: String,
-        exponent: u32,
-        aliases: List<String>,
-    }
-}
-
-impl From<JsonMetadata> for Metadata {
-    fn from(metadata: JsonMetadata) -> Self {
-        let units = metadata.denom_units.0.into_iter().map(|unit| DenomUnit {
-            denom: unit.denom,
-            exponent: unit.exponent,
-            aliases: unit.aliases.0,
-        });
-        Self {
-            description: metadata.description,
-            denom_units: units.collect(),
-            base: metadata.base,
-            display: metadata.display,
-            name: metadata.name,
-            symbol: metadata.symbol,
-            ..Self::default()
-        }
+fn metadata_proto(metadata: wasm_tokenfactory::Metadata) -> Metadata {
+    let units = metadata.denom_units.into_iter().map(|unit| DenomUnit {
+        denom: unit.denom,
+        exponent: unit.exponent,
+        aliases: unit.aliases,
+    });
+    Metadata {
+        description: metadata.description,
+        denom_units: units.collect(),
+        base: metadata.base,
+        display: metadata.display,
+        name: metadata.name,
+        symbol: metadata.symbol,
+        ..Metadata::default()
     }
 }
 
@@ -243,64 +188,43 @@ pub(crate) fn dispatch(
     contract: &[u8],
     message: &[u8],
 ) -> Result<Option<Vec<u8>>> {
-    let message: ContractMessage = go_json::read_as(message)
+    let message = wasm_tokenfactory::decode(gaia_state::TOKEN_FACTORY_VERSION, message)
         .map_err(|e| plain(format!("token factory msg: {}", e.into_text())))?;
-    // Of several, Go executes the first.
-    if let Some(message) = message.create_denom {
-        let response = create_contract_s_denom(ctx, contract, message)
+    match message {
+        Some(CustomMessage::CreateDenom(message)) => {
+            let response = create_contract_s_denom(ctx, contract, message)
+                .map_err(|e| e.wrap("perform create denom"))?;
+            Ok(Some(response.encode_to_vec()))
+        }
+        Some(CustomMessage::MintTokens(message)) => {
+            mint_tokens(ctx, contract, message).map_err(|e| e.wrap("perform mint"))?;
+            Ok(Some(vec![]))
+        }
+        Some(CustomMessage::ChangeAdmin(message)) => {
+            change_admin(ctx, contract, &message).map_err(|e| e.wrap("failed to change admin"))?;
+            Ok(Some(vec![]))
+        }
+        Some(CustomMessage::BurnTokens(message)) => {
+            burn_tokens(ctx, contract, message).map_err(|e| e.wrap("perform burn"))?;
+            Ok(Some(vec![]))
+        }
+        Some(CustomMessage::SetMetadata(message)) => {
+            set_metadata(
+                ctx,
+                contract,
+                &message.denom,
+                metadata_proto(message.metadata),
+            )
             .map_err(|e| e.wrap("perform create denom"))?;
-        return Ok(Some(response.encode_to_vec()));
+            Ok(Some(vec![]))
+        }
+        Some(CustomMessage::ForceTransfer(message)) => {
+            force_transfer(contract, message).map_err(|e| e.wrap("perform force transfer"))?;
+            Ok(Some(vec![]))
+        }
+        None => Ok(None),
     }
-    if let Some(message) = message.mint_tokens {
-        mint_tokens(ctx, contract, &message).map_err(|e| e.wrap("perform mint"))?;
-    } else if let Some(message) = message.change_admin {
-        change_admin(ctx, contract, &message).map_err(|e| e.wrap("failed to change admin"))?;
-    } else if let Some(message) = message.burn_tokens {
-        burn_tokens(ctx, contract, message).map_err(|e| e.wrap("perform burn"))?;
-    } else if let Some(message) = message.set_metadata {
-        set_metadata(ctx, contract, &message.denom, message.metadata)
-            .map_err(|e| e.wrap("perform create denom"))?;
-    } else if let Some(message) = message.force_transfer {
-        force_transfer(contract, message).map_err(|e| e.wrap("perform force transfer"))?;
-    } else {
-        return Ok(None);
-    }
-    Ok(Some(vec![]))
 }
-
-/// The `TokenFactoryQuery` of the module's bindings. Of several, Go answers the
-/// first.
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct ContractQuery {
-    full_denom: Option<FullDenom>,
-    admin: Option<OfDenom>,
-    metadata: Option<OfDenom>,
-    denoms_by_creator: Option<DenomsByCreator>,
-    params: Option<Empty>,
-}
-
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct FullDenom {
-    creator_addr: Option<String>,
-    subdenom: Option<String>,
-}
-
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct OfDenom {
-    denom: Option<String>,
-}
-
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct DenomsByCreator {
-    creator: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct Empty {}
 
 /// What a contract gets for a query, in Go's order.
 #[derive(Serialize)]
@@ -358,68 +282,42 @@ fn filled<T>(all: Vec<T>) -> Option<Vec<T>> {
     Some(all).filter(|all| !all.is_empty())
 }
 
-/// Go's names of the types of `ContractQuery`.
-static CONTRACT_QUERY: Type = Type::Struct(&Struct {
-    name: "types.TokenFactoryQuery",
-    fields: &[
-        (
-            "full_denom",
-            object!(
-                "types.FullDenom",
-                "creator_addr": Type::String,
-                "subdenom": Type::String,
-            ),
-        ),
-        ("admin", object!("types.DenomAdmin", "denom": Type::String)),
-        (
-            "metadata",
-            object!("types.GetMetadata", "denom": Type::String),
-        ),
-        (
-            "denoms_by_creator",
-            object!("types.DenomsByCreator", "creator": Type::String),
-        ),
-        ("params", object!("types.GetParams")),
-    ],
-});
-
 /// Answers a contract's `custom` query. `None` if it asks nothing.
 pub(crate) fn answer(ctx: &mut Context<'_>, query: &[u8]) -> Result<Option<Vec<u8>>> {
-    // The contract sees no more of an error than that there is one.
-    let failed = |e: String| plain(format!("osmosis query: {e}"));
-    let query = go_json::read(query, &CONTRACT_QUERY).map_err(|e| failed(e.into_text()))?;
-    let query: ContractQuery = serde_json::from_value(query).map_err(|e| failed(e.to_string()))?;
-    let answer = if let Some(query) = query.full_denom {
-        let creator = query.creator_addr.unwrap_or_default();
-        acc_address(&creator)?;
-        Answer::FullDenom {
-            denom: token_denom(&creator, &query.subdenom.unwrap_or_default())?,
+    let query = wasm_tokenfactory::decode_query(gaia_state::TOKEN_FACTORY_VERSION, query)
+        .map_err(|e| plain(format!("osmosis query: {}", e.into_text())))?;
+    let answer = match query {
+        Some(wasm_tokenfactory::Query::FullDenom {
+            creator_addr,
+            subdenom,
+        }) => {
+            acc_address(&creator_addr)?;
+            Answer::FullDenom {
+                denom: token_denom(&creator_addr, &subdenom)?,
+            }
         }
-    } else if let Some(query) = query.admin {
-        Answer::Admin {
-            admin: get_admin(ctx, &query.denom.unwrap_or_default())?,
+        Some(wasm_tokenfactory::Query::Admin(denom)) => Answer::Admin {
+            admin: get_admin(ctx, &denom)?,
+        },
+        Some(wasm_tokenfactory::Query::Metadata(denom)) => Answer::Metadata {
+            metadata: get_metadata(ctx, &denom)?.map(Into::into),
+        },
+        Some(wasm_tokenfactory::Query::DenomsByCreator(creator)) => Answer::Denoms {
+            denoms: queries::denoms_by(ctx, &creator)?,
+        },
+        Some(wasm_tokenfactory::Query::Params) => {
+            let fee = get_params(ctx)?.denom_creation_fee.into_iter();
+            let fee = fee.map(|coin| CoinAnswer {
+                denom: coin.denom,
+                amount: coin.amount,
+            });
+            Answer::Params {
+                params: ParamsAnswer {
+                    denom_creation_fee: filled(fee.collect()),
+                },
+            }
         }
-    } else if let Some(query) = query.metadata {
-        let metadata = get_metadata(ctx, &query.denom.unwrap_or_default())?;
-        Answer::Metadata {
-            metadata: metadata.map(Into::into),
-        }
-    } else if let Some(query) = query.denoms_by_creator {
-        let denoms = queries::denoms_by(ctx, &query.creator.unwrap_or_default())?;
-        Answer::Denoms { denoms }
-    } else if query.params.is_some() {
-        let fee = get_params(ctx)?.denom_creation_fee.into_iter();
-        let fee = fee.map(|coin| CoinAnswer {
-            denom: coin.denom,
-            amount: coin.amount,
-        });
-        Answer::Params {
-            params: ParamsAnswer {
-                denom_creation_fee: filled(fee.collect()),
-            },
-        }
-    } else {
-        return Ok(None);
+        None => return Ok(None),
     };
     crate::wasm::go_json(&answer)
         .map(Some)
@@ -459,7 +357,7 @@ fn get_params(ctx: &mut Context<'_>) -> Result<Params> {
 fn create_contract_s_denom(
     ctx: &mut Context<'_>,
     contract: &[u8],
-    message: CreateDenom,
+    message: wasm_tokenfactory::CreateDenom,
 ) -> Result<MsgCreateDenomResponse> {
     let created = MsgCreateDenom {
         sender: x_auth::bech32(contract)?,
@@ -468,14 +366,23 @@ fn create_contract_s_denom(
     validate_create_denom(&created).map_err(|e| e.wrap("failed validating MsgCreateDenom"))?;
     let response = handle_create_denom(ctx, &created).map_err(|e| e.wrap("creating denom"))?;
     if let Some(metadata) = message.metadata {
-        set_metadata(ctx, contract, &response.new_token_denom, metadata)
-            .map_err(|e| e.wrap("setting metadata"))?;
+        set_metadata(
+            ctx,
+            contract,
+            &response.new_token_denom,
+            metadata_proto(metadata),
+        )
+        .map_err(|e| e.wrap("setting metadata"))?;
     }
     Ok(response)
 }
 
 /// `ChangeAdmin` of the bindings.
-fn change_admin(ctx: &mut Context<'_>, contract: &[u8], message: &ChangeAdmin) -> Result<()> {
+fn change_admin(
+    ctx: &mut Context<'_>,
+    contract: &[u8],
+    message: &wasm_tokenfactory::ChangeAdmin,
+) -> Result<()> {
     let admin =
         acc_address(&message.new_admin_address).map_err(|e| e.wrap("address from bech32"))?;
     let message = MsgChangeAdmin {
@@ -494,13 +401,13 @@ fn set_metadata(
     ctx: &mut Context<'_>,
     contract: &[u8],
     denom: &str,
-    metadata: JsonMetadata,
+    metadata: Metadata,
 ) -> Result<()> {
     let contract = x_auth::bech32(contract)?;
     if get_admin(ctx, denom)? != contract {
         return Err(plain("only admin can set metadata"));
     }
-    let mut metadata = Metadata::from(metadata);
+    let mut metadata = metadata;
     if metadata.base.is_empty() {
         denom.clone_into(&mut metadata.base);
     }
@@ -512,13 +419,13 @@ fn set_metadata(
 }
 
 /// `PerformForceTransfer`.
-fn force_transfer(contract: &[u8], message: ForceTransfer) -> Result<()> {
+fn force_transfer(contract: &[u8], message: wasm_tokenfactory::ForceTransfer) -> Result<()> {
     for address in [&message.from_address, &message.to_address] {
         acc_address(address).map_err(|e| e.wrap("address from bech32"))?;
     }
     validate_force_transfer(&MsgForceTransfer {
         sender: x_auth::bech32(contract)?,
-        amount: Some(json_coin(&message.denom, &message.amount)?.to_proto()),
+        amount: Some(json_coin(message.denom, message.amount).to_proto()),
         transfer_from_address: message.from_address,
         transfer_to_address: message.to_address,
     })?;
@@ -564,10 +471,14 @@ pub(crate) fn burn_coins(ctx: &mut Context<'_>, contract: &[u8], coins: &Coins) 
 }
 
 /// `PerformMint`: mints to the contract, which sends the tokens on.
-fn mint_tokens(ctx: &mut Context<'_>, contract: &[u8], message: &MintTokens) -> Result<()> {
+fn mint_tokens(
+    ctx: &mut Context<'_>,
+    contract: &[u8],
+    message: wasm_tokenfactory::MintTokens,
+) -> Result<()> {
     let recipient =
         acc_address(&message.mint_to_address).map_err(|e| e.wrap("address from bech32"))?;
-    let coins = positive(json_coin(&message.denom, &message.amount)?)?;
+    let coins = positive(json_coin(message.denom, message.amount))?;
     mint(ctx, &x_auth::bech32(contract)?, &coins, "")
         .map_err(|e| e.wrap("minting coins from message"))?;
     if x_bank::is_blocked(&recipient) {
@@ -580,21 +491,23 @@ fn mint_tokens(ctx: &mut Context<'_>, contract: &[u8], message: &MintTokens) -> 
 }
 
 /// `PerformBurn`.
-fn burn_tokens(ctx: &mut Context<'_>, contract: &[u8], message: BurnTokens) -> Result<()> {
+fn burn_tokens(
+    ctx: &mut Context<'_>,
+    contract: &[u8],
+    message: wasm_tokenfactory::BurnTokens,
+) -> Result<()> {
     let message = MsgBurn {
         sender: x_auth::bech32(contract)?,
-        amount: Some(json_coin(&message.denom, &message.amount)?.to_proto()),
+        amount: Some(json_coin(message.denom, message.amount).to_proto()),
         burn_from_address: message.burn_from_address,
     };
     let coins = validate_burn(&message)?;
     burn(ctx, &message, &coins).map_err(|e| e.wrap("burning coins from message"))
 }
 
-fn json_coin(denom: &str, amount: &Amount) -> Result<Coin> {
+fn json_coin(denom: String, amount: Option<Int>) -> Coin {
     // One that is nil is as wrong as a negative one.
-    let amount = amount.0.as_deref().unwrap_or("-1");
-    let amount = Int::parse(amount).map_err(|e| plain(format!("the amount {amount} ({e})")))?;
-    Ok(Coin::with_amount(denom.to_owned(), amount))
+    Coin::with_amount(denom, amount.unwrap_or_else(|| Int::from_i64(-1)))
 }
 
 /// The coin as `Coins`, if that amount of tokens may be minted or burned.
