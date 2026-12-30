@@ -23,7 +23,8 @@ pub use cosmos_sdk_restore::{
 #[cfg(feature = "sync")]
 use cosmos_sdk_snapshots::CODE_EXTENSIONS;
 use cosmos_sdk_version::{
-    EvidenceVersion, IbcVersion, ModuleVersions, PacketForwardVersion, SdkVersion, WasmdVersion,
+    EvidenceVersion, IbcVersion, ModuleVersions, PacketForwardVersion, SdkVersion,
+    TokenFactoryVersion, WasmdVersion,
 };
 use multistore::{PruningOptions, Store, StoreOptions};
 
@@ -40,6 +41,9 @@ pub const MODULES: ModuleVersions = ModuleVersions {
     evidence: EvidenceVersion::UpstreamV0_2_0,
     wasmd: Some(WasmdVersion::V0_60_11),
 };
+
+/// Independent token factory dependency selected by Gaia v29.
+pub const TOKEN_FACTORY_VERSION: TokenFactoryVersion = TokenFactoryVersion::CosmosV0_53_5;
 
 /// SDK release shared by Hub state import and transaction execution.
 pub const SDK_VERSION: SdkVersion = MODULES.sdk;

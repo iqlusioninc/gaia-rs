@@ -9,6 +9,7 @@ use celestia_proto::cosmos::bank::v1beta1::{DenomUnit, Metadata};
 use celestia_proto::cosmos::base::v1beta1::Coin as ProtoCoin;
 use cosmos_sdk_store::{bank, tokenfactory as layout};
 use cosmos_sdk_types::DenomRules;
+use cosmos_sdk_types::tokenfactory::supply::{self, Action, BurnCheck};
 use cosmos_sdk_types::tokenfactory::{self, CREATOR_BYTES_MAX, SUBDENOM_BYTES_MAX};
 use math::Int;
 use prost::{Message, Name};
@@ -941,27 +942,17 @@ fn quoted(name: &str, value: &str) -> String {
 
 /// The message server's `Burn` of one coin.
 fn burn(ctx: &mut Context<'_>, msg: &MsgBurn, coins: &Coins) -> Result<()> {
-    let denom = coins.iter().next().map_or("", |coin| &coin.denom);
-    check_admin(ctx, denom, &msg.sender)?;
-    if !msg.burn_from_address.is_empty() {
-        // Gaia does not let admins name an address, not even their own.
-        return Err(not_enabled());
-    }
-    check_denom(denom)?;
-    let address = acc_address(&msg.sender)?;
-    if x_bank::is_blocked(&address) {
-        return Err(sdk::error::internal(format!(
-            "failed to burn from blocked address: {}",
-            msg.sender
-        )));
-    }
-    let module = module_account(ctx, STORE, x_auth::BURNER)?;
-    x_bank::send_coins(ctx, &address, &module, coins)?;
-    burn_from_module(ctx, STORE, coins)?;
+    let owner = supply::execute(
+        gaia_state::TOKEN_FACTORY_VERSION,
+        Action::Burn,
+        &msg.sender,
+        &msg.burn_from_address,
+        &mut Factory { ctx, coins },
+    )?;
     ctx.events.emit(event(
         "tf_burn",
         [
-            ("burn_from_address", msg.sender.clone()),
+            ("burn_from_address", owner.to_owned()),
             ("amount", coins.to_string()),
         ],
     ));
@@ -986,27 +977,13 @@ fn check_admin(ctx: &mut Context<'_>, denom: &str, sender: &str) -> Result<()> {
 
 /// The message server's `Mint` of one coin. An empty `recipient` is the sender.
 fn mint(ctx: &mut Context<'_>, sender: &str, coins: &Coins, recipient: &str) -> Result<()> {
-    let denom = coins.iter().next().map_or("", |coin| &coin.denom);
-    if ctx.get(x_bank::STORE_KEY, &metadata_key(denom))?.is_none() {
-        return Err(error(10, "denom does not exist").wrap(format!("denom: {denom}")));
-    }
-    check_admin(ctx, denom, sender)?;
-    check_denom(denom)?;
-
-    let recipient = if recipient.is_empty() {
-        sender
-    } else {
-        recipient
-    };
-    let module = mint_to_module(ctx, coins)?;
-    let address = acc_address(recipient)?;
-    if x_bank::is_blocked(&address) {
-        return Err(sdk::error::internal(format!(
-            "failed to mint to blocked address: {}",
-            x_auth::bech32(&address)?
-        )));
-    }
-    x_bank::send_coins(ctx, &module, &address, coins)?;
+    let recipient = supply::execute(
+        gaia_state::TOKEN_FACTORY_VERSION,
+        Action::Mint,
+        sender,
+        recipient,
+        &mut Factory { ctx, coins },
+    )?;
     ctx.events.emit(event(
         "tf_mint",
         [
@@ -1015,6 +992,78 @@ fn mint(ctx: &mut Context<'_>, sender: &str, coins: &Coins, recipient: &str) -> 
         ],
     ));
     Ok(())
+}
+
+// Gaia supplies the bank, authority store and capability configuration.
+// The shared message server owns the order of those calls.
+struct Factory<'a, 'b> {
+    ctx: &'a mut Context<'b>,
+    coins: &'a Coins,
+}
+
+impl<'a> Factory<'a, '_> {
+    fn denom(&self) -> &'a str {
+        self.coins.iter().next().map_or("", |coin| &coin.denom)
+    }
+}
+
+impl supply::Keeper for Factory<'_, '_> {
+    type Address = Vec<u8>;
+    type Error = SdkError;
+
+    fn check_metadata(&mut self) -> Result<()> {
+        let key = metadata_key(self.denom());
+        if self.ctx.get(x_bank::STORE_KEY, &key)?.is_none() {
+            return Err(error(10, "denom does not exist").wrap(format!("denom: {}", self.denom())));
+        }
+        Ok(())
+    }
+
+    fn check_admin(&mut self, sender: &str) -> Result<()> {
+        let denom = self.denom();
+        check_admin(self.ctx, denom, sender)
+    }
+
+    fn check_burn_source(&mut self, _: BurnCheck<'_>) -> Result<()> {
+        // Gaia disables every explicit source, even the sender.
+        Err(not_enabled())
+    }
+
+    fn check_denom(&mut self) -> Result<()> {
+        check_denom(self.denom())
+    }
+
+    fn account(&mut self, action: Action, owner: &str) -> Result<Self::Address> {
+        let address = acc_address(owner)?;
+        if x_bank::is_blocked(&address) {
+            let log = match action {
+                Action::Mint => format!(
+                    "failed to mint to blocked address: {}",
+                    x_auth::bech32(&address)?
+                ),
+                Action::Burn => format!("failed to burn from blocked address: {owner}"),
+            };
+            return Err(sdk::error::internal(log));
+        }
+        Ok(address)
+    }
+
+    fn mint(&mut self) -> Result<Self::Address> {
+        mint_to_module(self.ctx, self.coins)
+    }
+
+    fn credit(&mut self, module: &Self::Address, recipient: &Self::Address) -> Result<()> {
+        x_bank::send_coins(self.ctx, module, recipient, self.coins)
+    }
+
+    fn debit(&mut self, source: &Self::Address) -> Result<()> {
+        let module = module_account(self.ctx, STORE, x_auth::BURNER)?;
+        x_bank::send_coins(self.ctx, source, &module, self.coins)
+    }
+
+    fn burn(&mut self) -> Result<()> {
+        burn_from_module(self.ctx, STORE, self.coins)
+    }
 }
 
 /// `DeconstructDenom`: `factory/{creator}/{subdenom}`.
@@ -1182,6 +1231,46 @@ mod tests {
             assert_eq!(code(&CONTRACT, "uatom", "5"), (STORE, 10));
             assert_eq!(code(&CONTRACT, denom, "0"), ("sdk", 10));
             assert!(crate::UNSUPPORTED.take().is_none());
+        });
+    }
+
+    #[test]
+    fn factory_mint_checks_the_recipient_after_the_module_credit() {
+        with_denom(|ctx, denom| {
+            let module = x_auth::module_address(STORE);
+            let blocked = x_auth::module_address("distribution");
+            let message = MsgMint {
+                sender: x_auth::bech32(&CONTRACT).unwrap(),
+                amount: Some(Coin::new(denom, 7).to_proto()),
+                mint_to_address: x_auth::bech32(&blocked).unwrap(),
+            };
+            ctx.events.take();
+            assert!(handle_mint(ctx, &message).is_err());
+            // This is the message cache before rollback by the caller.
+            assert_eq!(balance(ctx, &module, denom), Int::from_u64(7));
+            assert_eq!(balance(ctx, &blocked, denom), Int::zero());
+            assert_eq!(
+                x_bank::get_supply(ctx, denom).unwrap().amount,
+                Int::from_u64(7)
+            );
+            let events = ctx.events.take();
+            assert!(events.iter().any(|e| e.r#type == "coinbase"));
+            assert!(!events.iter().any(|e| e.r#type == "tf_mint"));
+        });
+    }
+
+    #[test]
+    fn factory_burn_checks_the_admin_before_the_capability() {
+        with_denom(|ctx, denom| {
+            let mut message = MsgBurn {
+                sender: x_auth::bech32(&RECIPIENT).unwrap(),
+                amount: Some(Coin::new(denom, 1).to_proto()),
+                burn_from_address: x_auth::bech32(&CONTRACT).unwrap(),
+            };
+            assert_eq!(handle_burn(ctx, &message).unwrap_err().code, 3);
+            message.sender.clone_from(&message.burn_from_address);
+            assert_eq!(handle_burn(ctx, &message).unwrap_err().code, 11);
+            assert_eq!(x_bank::get_supply(ctx, denom).unwrap().amount, Int::zero());
         });
     }
 
