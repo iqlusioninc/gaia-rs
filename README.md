@@ -4,8 +4,10 @@ A Rust implementation of the Cosmos Hub, built on the crates of
 [celestia-rs](https://github.com/celestiaorg/celestia-rs) and
 [cosmos-sdk-rs](https://github.com/iqlusioninc/cosmos-sdk-rs). Gaia v29
 selects the upstream SDK v0.53.9 for store keys, vote accounting, signatures
-and query rules. It also selects IBC-Go v10.7.0, wasmd v0.60.11 and
-x/evidence v0.2.0. The app supplies Hub-specific hooks and module wiring.
+and query rules. It also selects IBC-Go v10.7.0, wasmd v0.60.11,
+x/evidence v0.2.0 and Cosmos tokenfactory v0.53.5. The shared keepers
+register IBC vouchers, validate bank metadata and apply token authority
+changes. The app supplies Hub-specific hooks and module wiring.
 The state importer selects the same SDK version. The shared
 `cosmos-sdk-restore` adapter imports format-3 dumps into IAVL. It
 uses `cosmos-sdk-snapshots` to stage each restore privately and checks
@@ -31,7 +33,7 @@ secure funds.
 - **`follow`** verifies every block after a trusted header: the validator
   signatures, that the block encodes to the part set they signed, and the
   roots of its transactions, last commit, evidence, transaction results and
-  consensus params. The [shared verifier](https://github.com/iqlusioninc/cosmos-sdk-rs/tree/45d6deeb24aa59128cd9f8cb7fe7656f29ba200c/crates/comet)
+  consensus params. The [shared verifier](https://github.com/iqlusioninc/cosmos-sdk-rs/tree/2dc006e311faee65b340adb9c472797d0e4b3fc8/crates/comet)
   receives Gaia's chain ID, 21-day unbonding period and local trust
   settings. The Hub default trusts a header for 14 days.
 - **`stores`** proves the root of each of Gaia v29's 25 stores and rebuilds the
@@ -54,7 +56,7 @@ secure funds.
   transactions of blocks to propose as Gaia does. Do not validate with it: that
   is not tested.
 - **`gaia_verify::state::get`** reads one key with a proof that it is present
-  or absent. The [shared query reader](https://github.com/iqlusioninc/cosmos-sdk-rs/tree/45d6deeb24aa59128cd9f8cb7fe7656f29ba200c/crates/query)
+  or absent. The [shared query reader](https://github.com/iqlusioninc/cosmos-sdk-rs/tree/2dc006e311faee65b340adb9c472797d0e4b3fc8/crates/query)
   checks the response height and key, the IAVL operation and the multistore
   commitment. Gaia selects the complete store list and verifies the signed header.
   The verifier rebuilds the app hash from those roots without mounting

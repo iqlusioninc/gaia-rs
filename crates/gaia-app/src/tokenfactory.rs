@@ -3,15 +3,14 @@
 
 pub(crate) mod queries;
 
-use std::collections::HashSet;
-
 use celestia_proto::cosmos::bank::v1beta1::{DenomUnit, Metadata};
 use celestia_proto::cosmos::base::v1beta1::Coin as ProtoCoin;
 use cosmos_sdk_store::{bank, tokenfactory as layout};
-use cosmos_sdk_types::DenomRules;
+use cosmos_sdk_types::tokenfactory::authority;
 use cosmos_sdk_types::tokenfactory::register::{self, FeeAction};
 use cosmos_sdk_types::tokenfactory::supply::{self, Action, BurnCheck};
 use cosmos_sdk_types::tokenfactory::{self, CREATOR_BYTES_MAX, SUBDENOM_BYTES_MAX};
+use cosmos_sdk_types::{DenomRules, metadata};
 use math::Int;
 use prost::{Message, Name};
 use sdk::coins::{Coin, Coins};
@@ -863,8 +862,14 @@ pub(crate) fn handle_change_admin(
     ctx: &mut Context<'_>,
     msg: &MsgChangeAdmin,
 ) -> Result<MsgChangeAdminResponse> {
-    check_admin(ctx, &msg.denom, &msg.sender)?;
-    set_admin(ctx, &msg.denom, &msg.new_admin)?;
+    authority::change_admin(
+        gaia_state::TOKEN_FACTORY_VERSION,
+        &msg.sender,
+        &msg.denom,
+        &msg.new_admin,
+        &mut Registration(ctx),
+    )
+    .map_err(authority_error)?;
     ctx.events.emit(event(
         "change_admin",
         [
@@ -888,9 +893,15 @@ pub(crate) fn handle_set_denom_metadata(
     msg: &MsgSetDenomMetadata,
 ) -> Result<MsgSetDenomMetadataResponse> {
     let metadata = msg.metadata.clone().unwrap_or_default();
-    validate_metadata(&metadata)?;
-    check_admin(ctx, &metadata.base, &msg.sender)?;
-    x_bank::set_denom_metadata(ctx, &metadata)?;
+    // Gaia enables the metadata capability in its token factory keeper.
+    authority::set_metadata(
+        gaia_state::TOKEN_FACTORY_VERSION,
+        true,
+        &msg.sender,
+        &metadata,
+        &mut Registration(ctx),
+    )
+    .map_err(authority_error)?;
     ctx.events.emit(event(
         "set_denom_metadata",
         [
@@ -902,50 +913,21 @@ pub(crate) fn handle_set_denom_metadata(
 }
 
 /// `Metadata.Validate` of x/bank.
-fn validate_metadata(metadata: &Metadata) -> Result<()> {
-    let blank = |field: &str| plain(format!("{field} field cannot be blank"));
-    if metadata.name.trim().is_empty() {
-        return Err(blank("name"));
-    }
-    if metadata.symbol.trim().is_empty() {
-        return Err(blank("symbol"));
-    }
-    validate_denom(&metadata.base).map_err(|e| e.wrap("invalid metadata base denom"))?;
-    validate_denom(&metadata.display).map_err(|e| e.wrap("invalid metadata display denom"))?;
-    let mut seen = HashSet::new();
-    let mut last_exponent = None;
-    for unit in &metadata.denom_units {
-        match last_exponent {
-            None if unit.denom != metadata.base || unit.exponent != 0 => {
-                let base = &metadata.base;
-                let log = format!("the first denomination unit must be {base}, with exponent 0");
-                return Err(plain(log));
-            }
-            Some(last) if last >= unit.exponent => {
-                return Err(plain("denom units should be sorted asc by exponent"));
-            }
-            _ => last_exponent = Some(unit.exponent),
-        }
-        if !seen.insert(&unit.denom) {
-            let log = format!("duplicate denomination unit {}", unit.denom);
-            return Err(plain(log));
-        }
-        validate_denom(&unit.denom).map_err(|e| e.wrap("invalid denom unit"))?;
-        let mut aliases = HashSet::new();
-        for alias in &unit.aliases {
-            if alias.trim().is_empty() || !aliases.insert(alias) {
-                let log = format!("blank or duplicate alias for denom unit {}", unit.denom);
-                return Err(plain(log));
-            }
-        }
-    }
-    if !seen.contains(&metadata.display) {
-        let display = &metadata.display;
-        let log =
-            format!("metadata must contain a denomination unit with display denom '{display}'");
-        return Err(plain(log));
-    }
-    Ok(())
+fn validate_metadata(record: &Metadata) -> Result<()> {
+    let fields = metadata::Metadata {
+        name: &record.name,
+        symbol: &record.symbol,
+        base: &record.base,
+        display: &record.display,
+    };
+    let units = record.denom_units.iter().map(|unit| metadata::Unit {
+        denom: &unit.denom,
+        exponent: unit.exponent,
+        aliases: &unit.aliases,
+    });
+    fields
+        .validate(DenomRules::for_sdk(crate::SDK_VERSION), units)
+        .map_err(|e| plain(e.to_string()))
 }
 
 /// The metadata in protobuf's compact text format.
@@ -1029,10 +1011,39 @@ fn get_admin(ctx: &mut Context<'_>, denom: &str) -> Result<String> {
 }
 
 fn check_admin(ctx: &mut Context<'_>, denom: &str, sender: &str) -> Result<()> {
-    if get_admin(ctx, denom)? == sender {
-        Ok(())
-    } else {
-        Err(error(3, "unauthorized account"))
+    authority::authorize(sender, denom, &mut Registration(ctx)).map_err(authority_error)
+}
+
+fn authority_error(err: authority::Error<SdkError>) -> SdkError {
+    match err {
+        authority::Error::Unauthorized => error(3, "unauthorized account"),
+        authority::Error::Capability => not_enabled(),
+        authority::Error::Keeper(err) => err,
+    }
+}
+
+impl authority::Keeper for Registration<'_, '_> {
+    type Error = SdkError;
+
+    fn read_admin(&mut self, denom: &str) -> Result<String> {
+        get_admin(self.0, denom)
+    }
+
+    fn write_admin(&mut self, denom: &str, admin: &str) -> Result<()> {
+        set_admin(self.0, denom, admin)
+    }
+}
+
+impl authority::MetadataKeeper for Registration<'_, '_> {
+    type Metadata = Metadata;
+
+    fn validate<'a>(&mut self, record: &'a Metadata) -> Result<&'a str> {
+        validate_metadata(record)?;
+        Ok(&record.base)
+    }
+
+    fn install(&mut self, record: &Metadata) -> Result<()> {
+        x_bank::set_denom_metadata(self.0, record)
     }
 }
 
@@ -1528,6 +1539,37 @@ mod tests {
             other.new_admin = String::new();
             assert_eq!(validate_change_admin(&other).unwrap_err().code, 7);
         });
+    }
+
+    #[test]
+    fn metadata_keeps_the_bank_validation_error_order() {
+        let unit = DenomUnit {
+            denom: "uatom".into(),
+            exponent: 1,
+            aliases: vec!["a".into(), "a".into()],
+        };
+        let mut m = Metadata {
+            base: "uatom".into(),
+            display: "uatom".into(),
+            name: "Atom".into(),
+            symbol: "ATOM".into(),
+            denom_units: vec![unit],
+            ..Metadata::default()
+        };
+        assert_eq!(
+            validate_metadata(&m).unwrap_err().log,
+            "the exponent for base denomination unit uatom must be 0"
+        );
+        m.denom_units[0].exponent = 0;
+        assert_eq!(
+            validate_metadata(&m).unwrap_err().log,
+            "duplicate denomination unit alias a"
+        );
+        m.denom_units[0].aliases = vec!["\u{2003}".into()];
+        assert_eq!(
+            validate_metadata(&m).unwrap_err().log,
+            "alias for denom unit uatom cannot be blank"
+        );
     }
 
     #[test]

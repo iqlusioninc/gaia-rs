@@ -9,8 +9,6 @@ pub(crate) mod queries;
 pub(crate) mod send;
 pub(crate) mod v2;
 
-use celestia_proto::cosmos::bank::v1beta1::Metadata;
-use celestia_proto::ibc::applications::transfer::v1::DenomTrace;
 use celestia_proto::ibc::core::channel::v1::Packet;
 pub(crate) use cosmos_sdk_ibc::transfer::is_valid_client_id as is_client_id;
 use cosmos_sdk_ibc::transfer::{DenomError, ReceiveAction, Trace};
@@ -33,8 +31,6 @@ use crate::unsupported;
 use crate::wasm::settle_out_of_gas;
 
 pub(crate) use x_transfer::{PORT_ID as PORT, VERSION};
-/// `DenomMetadataPrefix` of x/bank.
-const BANK_METADATA_KEY: u8 = 1;
 
 /// A token's name on its own chain, and the channels it came through.
 #[derive(Clone, Debug, PartialEq)]
@@ -99,6 +95,7 @@ impl Denom {
         hops.chain([self.base.clone()]).collect()
     }
 
+    #[cfg(test)]
     fn stored(&self) -> Vec<u8> {
         let stored = StoredDenom {
             base: gostr::to_go_bytes(&self.base).into_owned(),
@@ -182,20 +179,20 @@ impl Denom {
         )
     }
 
-    fn metadata(&self) -> Metadata {
-        let hops = self.trace.iter();
-        let hops: Vec<String> = hops
+    fn register(&self, ctx: &mut Context<'_>) -> Result<()> {
+        let path = self
+            .trace
+            .iter()
             .map(|hop| format!("{}/{}", hop.port_id, hop.channel_id))
-            .collect();
-        let shared = x_transfer::denom_metadata(&DenomTrace {
-            path: hops.join("/"),
-            base_denom: self.base.clone(),
-        });
-        // The shared name has another hash if the base is not UTF-8.
-        Metadata {
-            base: self.local_name(),
-            ..shared
-        }
+            .collect::<Vec<_>>()
+            .join("/");
+        // Validated hop IDs are text. Keep the original bytes of the base
+        // for the IBC hash, v10 trace and bank display denomination.
+        let base = gostr::to_go_bytes(&self.base);
+        let voucher =
+            cosmos_sdk_ibc::transfer::voucher::Voucher::new(crate::ibc::HOST, &path, &base)
+                .ok_or_else(|| go_panic("invalid received voucher path"))?;
+        x_transfer::register_voucher(ctx, &voucher)
     }
 }
 
@@ -319,14 +316,7 @@ fn receive_tokens(
         return release(ctx, port, id, &coin, &receiver);
     }
 
-    let key = crate::ibc::HOST.denom_key(&denom.hash());
-    if !ctx.has(x_transfer::STORE_KEY, &key)? {
-        ctx.set(x_transfer::STORE_KEY, key, denom.stored())?;
-    }
-    let key = [&[BANK_METADATA_KEY], coin.denom.as_bytes()].concat();
-    if !ctx.has(x_bank::STORE_KEY, &key)? {
-        x_bank::set_denom_metadata(ctx, &denom.metadata())?;
-    }
+    denom.register(ctx)?;
     ctx.events.emit(event(
         "denomination",
         [
