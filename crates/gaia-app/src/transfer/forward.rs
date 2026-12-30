@@ -4,7 +4,7 @@
 //! The acknowledgement of the first packet waits for that of the second.
 
 use celestia_proto::packetforward::v1::InFlightPacket;
-use cosmos_sdk_ibc::forward::{Middleware, PacketForwardVersion};
+use cosmos_sdk_ibc::forward::{Middleware, PacketForwardVersion, remaining_after_retry};
 use x_ibc::channel::AckResponse;
 use x_packetforward::memo::{ForwardMetadata, Recv, on_recv_with, retry_next};
 use x_packetforward::middleware::{
@@ -49,10 +49,10 @@ pub(crate) fn receive_packet(
 
 /// `newErrorAcknowledgement`.
 fn refuse(error: &str) -> Acknowledgement {
-    Acknowledgement::error_string_for(
-        crate::ibc::HOST,
-        &format!("packet-forward-middleware error: {error}"),
-    )
+    Acknowledgement {
+        success: false,
+        bytes: FORWARD.error_acknowledgement(&gostr::to_go_bytes(error)),
+    }
 }
 
 fn amount(data: &PacketData) -> Result<Int> {
@@ -150,14 +150,18 @@ pub(crate) fn time_out_packet(
     if ctx.has(STORE_KEY, &key)? {
         ctx.delete(STORE_KEY, &key)?;
     }
-    if original.retries_remaining <= 0 {
-        let error = format!(
-            "packet-forward-middleware error: giving up on packet on channel ({}) port ({}) \
-             after max retries",
-            original.refund_channel_id, original.refund_port_id
-        );
-        return pass_on(ctx, packet, data, original, &AckResponse::Error(error));
-    }
+    let remaining = match remaining_after_retry(
+        original.retries_remaining,
+        &original.refund_channel_id,
+        &original.refund_port_id,
+    ) {
+        Ok(remaining) => remaining,
+        Err(cause) => {
+            let bytes = FORWARD.rules().error_message(&gostr::to_go_bytes(&cause));
+            let ack = AckResponse::Error(gostr::from_go_vec(bytes));
+            return pass_on(ctx, packet, data, original, &ack);
+        }
+    };
     send::refund_timed_out(ctx, router, packet, data, relayer)?;
 
     let next = retry_next(&data.memo, FORWARD.rules())
@@ -176,7 +180,7 @@ pub(crate) fn time_out_packet(
             "unsupported feature: nonrefundable",
         ));
     }
-    original.retries_remaining -= 1;
+    original.retries_remaining = remaining;
     send_on(ctx, router, &original, &metadata, &token, &data.sender)
 }
 
@@ -482,6 +486,29 @@ mod tests {
                 .unwrap()
                 .unwrap();
             assert_ne!(exact.bytes, transfer.bytes);
+        });
+    }
+
+    #[test]
+    fn rejected_route_matches_the_v10_keeper_commitment() {
+        forwarded("uatom", 1, |ctx, packet, data| {
+            let contracts = crate::wasm::Contracts::new(std::path::PathBuf::new());
+            let router = Router::new(&contracts, None, 0);
+            let mut input = packet.clone();
+            input.data = PacketData {
+                memo: r#"{"forward":{"receiver":"alice","port":"","channel":"","next":null}}"#
+                    .into(),
+                ..data.clone()
+            }
+            .marshal_unsorted();
+            let ack = receive_packet(ctx, router, &input).unwrap().unwrap();
+            assert!(!ack.success);
+            // OnRecvPacket and CommitAcknowledgement from the v10.6.0
+            // packet-forward keeper linked against ibc-go v10.7.0.
+            assert_eq!(
+                hex::encode(commitment(&ack.bytes)),
+                "6503ef9a787e8c9617eab82be493139d6b790b65a4b32c3c75ba0138d0cf3c6d"
+            );
         });
     }
 
