@@ -38,6 +38,7 @@ mod tx;
 #[cfg(test)]
 mod tx_tests;
 mod upgrade;
+#[cfg(test)]
 mod vesting;
 mod wasm;
 
