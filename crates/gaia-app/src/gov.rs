@@ -260,6 +260,35 @@ mod tests {
     }
 
     #[test]
+    fn tally_removes_votes_only_after_a_successful_walk() {
+        use cosmos_sdk_store::{governance, length_prefixed};
+
+        let stores = &mut stores();
+        let ctx = &mut context(stores);
+        delegate(ctx);
+        let vote = v1::Vote {
+            proposal_id: 18,
+            voter: x_auth::bech32(&VOTER).unwrap(),
+            options: vec![v1::WeightedVoteOption {
+                option: 1,
+                weight: "1".to_owned(),
+            }],
+            metadata: String::new(),
+        };
+        x_gov::set_vote(ctx, &vote).unwrap();
+        let key = governance::vote(18, &length_prefixed(&VOTER).unwrap());
+        let later = governance::vote(18, &length_prefixed(&[2; 20]).unwrap());
+        ctx.set(x_gov::STORE_KEY, later.clone(), vec![0xff])
+            .unwrap();
+        // A decoding error on a later key leaves even earlier ballots alone.
+        assert!(x_gov::tally::count_votes(ctx, 18).is_err());
+        assert!(ctx.has(x_gov::STORE_KEY, &key).unwrap());
+        ctx.delete(x_gov::STORE_KEY, &later).unwrap();
+        x_gov::tally::count_votes(ctx, 18).unwrap();
+        assert!(!ctx.has(x_gov::STORE_KEY, &key).unwrap());
+    }
+
+    #[test]
     fn limits_how_deep_messages_are_nested() {
         let stores = &mut stores();
         let ctx = &mut context(stores);
