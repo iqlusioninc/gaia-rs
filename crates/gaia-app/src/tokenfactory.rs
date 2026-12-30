@@ -527,15 +527,15 @@ fn force_transfer(contract: &[u8], message: ForceTransfer) -> Result<()> {
 
 /// `MsgForceTransfer.ValidateBasic`.
 pub(crate) fn validate_force_transfer(msg: &MsgForceTransfer) -> Result<()> {
-    check_sender(&msg.sender)?;
-    let addresses = [
-        ("from", &msg.transfer_from_address),
-        ("to", &msg.transfer_to_address),
-    ];
-    for (which, address) in addresses {
-        acc_address(address)
-            .map_err(|e| errors::invalid_address(format!("Invalid {which} address ({})", e.log)))?;
+    cosmos_sdk_types::tokenfactory::force::Message {
+        sender: &msg.sender,
+        from: &msg.transfer_from_address,
+        to: &msg.transfer_to_address,
     }
+    .validate_addresses(gaia_state::TOKEN_FACTORY_VERSION, |field| {
+        acc_address(field).map(drop)
+    })
+    .map_err(|e| errors::invalid_address(format!("{} ({})", e.context, e.source.log)))?;
     let amount = Coin::from_proto(&msg.amount.clone().unwrap_or_default())?;
     if amount.is_valid() {
         Ok(())
@@ -912,8 +912,12 @@ pub(crate) fn handle_set_denom_metadata(
     Ok(MsgSetDenomMetadataResponse {})
 }
 
-/// `Metadata.Validate` of x/bank.
-fn validate_metadata(record: &Metadata) -> Result<()> {
+fn bank_record(
+    record: &Metadata,
+) -> (
+    metadata::Record<'_>,
+    impl Iterator<Item = metadata::Unit<'_>>,
+) {
     let fields = metadata::Metadata {
         name: &record.name,
         symbol: &record.symbol,
@@ -925,62 +929,28 @@ fn validate_metadata(record: &Metadata) -> Result<()> {
         exponent: unit.exponent,
         aliases: &unit.aliases,
     });
+    let fields = metadata::Record {
+        metadata: fields,
+        description: &record.description,
+        uri: &record.uri,
+        uri_hash: &record.uri_hash,
+    };
+    (fields, units)
+}
+
+/// `Metadata.Validate` of x/bank.
+fn validate_metadata(record: &Metadata) -> Result<()> {
+    let (fields, units) = bank_record(record);
     fields
+        .metadata
         .validate(DenomRules::for_sdk(crate::SDK_VERSION), units)
         .map_err(|e| plain(e.to_string()))
 }
 
-/// The metadata in protobuf's compact text format.
+/// The metadata event attribute in gogoproto compact text.
 fn metadata_text(metadata: &Metadata) -> String {
-    let units: String = metadata
-        .denom_units
-        .iter()
-        .map(|unit| {
-            let exponent = match unit.exponent {
-                0 => String::new(),
-                exponent => format!("exponent:{exponent} "),
-            };
-            let aliases: String = unit.aliases.iter().map(|a| quoted("aliases", a)).collect();
-            let denom = text_field("denom", &unit.denom);
-            format!("denom_units:<{denom}{exponent}{aliases}> ")
-        })
-        .collect();
-    [
-        text_field("description", &metadata.description),
-        units,
-        text_field("base", &metadata.base),
-        text_field("display", &metadata.display),
-        text_field("name", &metadata.name),
-        text_field("symbol", &metadata.symbol),
-        text_field("uri", &metadata.uri),
-        text_field("uri_hash", &metadata.uri_hash),
-    ]
-    .concat()
-}
-
-fn text_field(name: &str, value: &str) -> String {
-    if value.is_empty() {
-        String::new()
-    } else {
-        quoted(name, value)
-    }
-}
-
-fn quoted(name: &str, value: &str) -> String {
-    let mut text = format!("{name}:\"");
-    for byte in value.bytes() {
-        match byte {
-            b'\n' => text.push_str("\\n"),
-            b'\r' => text.push_str("\\r"),
-            b'\t' => text.push_str("\\t"),
-            b'"' => text.push_str("\\\""),
-            b'\\' => text.push_str("\\\\"),
-            0x20..=0x7e => text.push(byte.into()),
-            _ => text.push_str(&format!("\\{byte:03o}")),
-        }
-    }
-    text.push_str("\" ");
-    text
+    let (record, units) = bank_record(metadata);
+    record.compact_text(units)
 }
 
 /// The message server's `Burn` of one coin.
@@ -1343,6 +1313,37 @@ mod tests {
             message.sender.clone_from(&message.burn_from_address);
             assert_eq!(handle_burn(ctx, &message).unwrap_err().code, 11);
             assert_eq!(x_bank::get_supply(ctx, denom).unwrap().amount, Int::zero());
+        });
+    }
+
+    // Basic validation still runs before the Hub's disabled capability.
+    #[test]
+    fn force_transfer_validates_both_endpoints_before_the_capability() {
+        with_denom(|ctx, denom| {
+            let user = x_auth::bech32(&RECIPIENT).unwrap();
+            let mut msg = MsgForceTransfer {
+                sender: "invalid".into(),
+                amount: Some(Coin::new(denom, 5).to_proto()),
+                transfer_from_address: "invalid".into(),
+                transfer_to_address: "invalid".into(),
+            };
+            let error = validate_force_transfer(&msg).unwrap_err();
+            assert!(
+                error.log.starts_with("Invalid sender address ("),
+                "{error:?}"
+            );
+            msg.sender.clone_from(&user);
+            let error = validate_force_transfer(&msg).unwrap_err();
+            assert!(error.log.starts_with("Invalid from address ("), "{error:?}");
+            msg.transfer_from_address = user;
+            let error = validate_force_transfer(&msg).unwrap_err();
+            assert!(error.log.starts_with("Invalid to address ("), "{error:?}");
+            msg.transfer_to_address = x_auth::bech32(&CONTRACT).unwrap();
+            validate_force_transfer(&msg).unwrap();
+            // The sender is not the current admin. The capability check wins.
+            let error = handle_force_transfer(ctx, &msg).unwrap_err();
+            assert_eq!(error.code, 11);
+            assert_eq!(error.log, not_enabled().log);
         });
     }
 

@@ -10,6 +10,7 @@ pub(crate) mod send;
 pub(crate) mod v2;
 
 use celestia_proto::ibc::core::channel::v1::Packet;
+use cosmos_sdk_ibc::transfer::credit::{Credit, Flow};
 pub(crate) use cosmos_sdk_ibc::transfer::is_valid_client_id as is_client_id;
 use cosmos_sdk_ibc::transfer::{DenomError, ReceiveAction, Trace};
 use kvstore::unwind::{self, Unwind};
@@ -147,16 +148,14 @@ impl Denom {
         })
     }
 
-    /// The denom of a received packet on this chain, and whether it returns
-    /// to this chain.
-    fn received(packet: &Packet, path: &str) -> (Self, bool) {
+    /// The denom and bank action for a received packet on this chain.
+    fn received(packet: &Packet, path: &str) -> (Self, ReceiveAction) {
         let local = crate::ibc::HOST.receive_denom(
             (&packet.source_port, &packet.source_channel),
             (&packet.destination_port, &packet.destination_channel),
             path,
         );
-        let returns = local.action == ReceiveAction::Unescrow;
-        (Self::from_trace(local.trace()), returns)
+        (Self::from_trace(local.trace()), local.action)
     }
 
     /// Go's JSON, in which a denom without channels has no empty list.
@@ -302,41 +301,38 @@ fn receive_tokens(
         let receiver = &data.receiver;
         errors::invalid_address(format!("failed to decode receiver address: {receiver}"))
     })?;
-    if is_blocked(&receiver) {
+    let (denom, action) = Denom::received(packet, &data.denom);
+    let credit = Credit {
+        host: crate::ibc::HOST,
+        flow: Flow::Receipt,
+        action,
+    };
+    if relay::credit_blocked(credit, &receiver) {
         return Err(errors::unauthorized(format!(
             "{} is not allowed to receive funds",
             data.receiver
         )));
     }
 
-    let (denom, returns) = Denom::received(packet, &data.denom);
     let coin = relay::new_coin(&denom.local_name(), amount)?;
-    if returns {
-        let (port, id) = (&packet.destination_port, &packet.destination_channel);
-        return release(ctx, port, id, &coin, &receiver);
+    if action == ReceiveAction::Mint {
+        denom.register(ctx)?;
+        ctx.events.emit(event(
+            "denomination",
+            [
+                ("denom_hash", hex::encode_upper(denom.hash())),
+                ("denom", denom.json()),
+            ],
+        ));
     }
-
-    denom.register(ctx)?;
-    ctx.events.emit(event(
-        "denomination",
-        [
-            ("denom_hash", hex::encode_upper(denom.hash())),
-            ("denom", denom.json()),
-        ],
-    ));
-    mint(ctx, &coin, &receiver)
-}
-
-/// `UnescrowCoin`.
-fn release(
-    ctx: &mut Context<'_>,
-    port: &str,
-    channel: &str,
-    coin: &Coin,
-    receiver: &[u8],
-) -> Result<()> {
-    let escrow = x_transfer::escrow_address(port, channel);
-    relay::unescrow_token(ctx, &escrow, receiver, coin)
+    relay::credit_tokens(
+        ctx,
+        credit,
+        (&packet.destination_port, &packet.destination_channel),
+        &receiver,
+        &data.receiver,
+        &coin,
+    )
 }
 
 /// `IsBlockedAddr`: unlike other modules' accounts, this one's may send and
@@ -376,8 +372,8 @@ mod tests {
     #[test]
     fn names_received_tokens() {
         // From mainnet block 34394008.
-        let (denom, returns) = Denom::received(&packet(), "ulava");
-        assert!(!returns);
+        let (denom, action) = Denom::received(&packet(), "ulava");
+        assert_eq!(action, ReceiveAction::Mint);
         assert_eq!(
             denom.local_name(),
             "ibc/DA8A15E8BC3962CC433F2B4CA0B3233723DE4A1A68B17DB85C63ECC5B0F83F65"
@@ -418,8 +414,8 @@ mod tests {
             outgoing.local_name(),
             "ibc/27394FB092D2ECCD56123C74F36E4C1F926001CEADA9CA97EA622B25F41E5EB2"
         );
-        let (denom, returns) = Denom::received(&packet, &data.denom);
-        assert!(returns);
+        let (denom, action) = Denom::received(&packet, &data.denom);
+        assert_eq!(action, ReceiveAction::Unescrow);
         assert_eq!(denom.local_name(), "uatom");
     }
 
@@ -469,8 +465,8 @@ mod tests {
 
     #[test]
     fn removes_the_channel_of_returning_tokens() {
-        let (denom, returns) = Denom::received(&packet(), "transfer/channel-6/uatom");
-        assert!(returns);
+        let (denom, action) = Denom::received(&packet(), "transfer/channel-6/uatom");
+        assert_eq!(action, ReceiveAction::Unescrow);
         assert_eq!(denom.local_name(), "uatom");
     }
 
