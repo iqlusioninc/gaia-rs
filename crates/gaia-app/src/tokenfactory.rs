@@ -9,6 +9,7 @@ use celestia_proto::cosmos::bank::v1beta1::{DenomUnit, Metadata};
 use celestia_proto::cosmos::base::v1beta1::Coin as ProtoCoin;
 use cosmos_sdk_store::{bank, tokenfactory as layout};
 use cosmos_sdk_types::DenomRules;
+use cosmos_sdk_types::tokenfactory::register::{self, FeeAction};
 use cosmos_sdk_types::tokenfactory::supply::{self, Action, BurnCheck};
 use cosmos_sdk_types::tokenfactory::{self, CREATOR_BYTES_MAX, SUBDENOM_BYTES_MAX};
 use math::Int;
@@ -664,7 +665,11 @@ fn validate_denom(denom: &str) -> Result<()> {
 /// `GetTokenDenom`.
 fn token_denom(creator: &str, subdenom: &str) -> Result<String> {
     let rules = DenomRules::for_sdk(crate::SDK_VERSION);
-    tokenfactory::create(rules, creator, subdenom).map_err(|e| match e {
+    tokenfactory::create(rules, creator, subdenom).map_err(|e| denom_error(e, creator, subdenom))
+}
+
+fn denom_error(e: tokenfactory::Error, creator: &str, subdenom: &str) -> SdkError {
+    match e {
         tokenfactory::Error::SubdenomTooLong => {
             let log = format!("subdenom too long, max length is {SUBDENOM_BYTES_MAX} bytes");
             error(8, &log)
@@ -676,7 +681,7 @@ fn token_denom(creator: &str, subdenom: &str) -> Result<String> {
         tokenfactory::Error::InvalidDenom(_) | tokenfactory::Error::InvalidCreator => {
             plain(format!("invalid denom: factory/{creator}/{subdenom}"))
         }
-    })
+    }
 }
 
 /// `MsgCreateDenom.ValidateBasic`. Returns the denom to create.
@@ -693,28 +698,26 @@ pub(crate) fn handle_create_denom(
     ctx: &mut Context<'_>,
     msg: &MsgCreateDenom,
 ) -> Result<MsgCreateDenomResponse> {
-    let denom = validate_create_denom(msg)?;
-    if ctx.get(x_bank::STORE_KEY, &metadata_key(&denom))?.is_some() {
-        let log = "attempting to create a denom that already exists (has bank metadata)";
-        return Err(error(2, log));
-    }
-    charge(ctx, &msg.sender)?;
-
-    let metadata = Metadata {
-        denom_units: vec![DenomUnit {
-            denom: denom.clone(),
-            ..DenomUnit::default()
-        }],
-        base: denom.clone(),
-        display: denom.clone(),
-        name: denom.clone(),
-        symbol: denom.clone(),
-        ..Metadata::default()
-    };
-    x_bank::set_denom_metadata(ctx, &metadata)?;
-    set_admin(ctx, &denom, &msg.sender)?;
-    let key = layout::creator_key(&msg.sender, &denom);
-    ctx.set(STORE, key, denom.clone().into_bytes())?;
+    check_sender(&msg.sender)?;
+    let denom = register::execute(
+        gaia_state::TOKEN_FACTORY_VERSION,
+        DenomRules::for_sdk(crate::SDK_VERSION),
+        &msg.sender,
+        &msg.subdenom,
+        &mut Registration(ctx),
+    )
+    .map_err(|err| match err {
+        register::Error::Exists => error(
+            2,
+            "attempting to create a denom that already exists (has bank metadata)",
+        ),
+        register::Error::Invalid(e) => {
+            let reason = denom_error(e, &msg.sender, &msg.subdenom);
+            error(4, "invalid denom").wrap(reason.log)
+        }
+        register::Error::Native => plain("subdenom already has native supply"),
+        register::Error::Keeper(err) => err,
+    })?;
     ctx.events.emit(event(
         "create_denom",
         [
@@ -759,22 +762,80 @@ pub(crate) fn update_params(
     Ok(MsgUpdateParamsResponse {})
 }
 
-/// `chargeForCreateDenom`: in Gaia, the fee goes to the community pool.
-fn charge(ctx: &mut Context<'_>, creator: &str) -> Result<()> {
-    let params = get_params(ctx)?;
-    if !params.denom_creation_fee.is_empty() {
-        let creator = acc_address(creator)?;
-        let fee = Coins::from_proto(&params.denom_creation_fee)?;
-        x_distribution::keeper::fund_community_pool(ctx, &fee, &creator)?;
+struct Registration<'a, 'b>(&'a mut Context<'b>);
+
+impl register::Keeper for Registration<'_, '_> {
+    type Error = SdkError;
+    type Fee = Coins;
+
+    fn has_supply(&mut self, subdenom: &str) -> Result<bool> {
+        let key = bank::denom_key(bank::SUPPLY, subdenom.as_bytes());
+        self.0.has(x_bank::STORE_KEY, &key)
     }
-    let gas = params.denom_creation_gas_consume;
-    if gas != 0 {
+
+    fn has_metadata(&mut self, denom: &str) -> Result<bool> {
+        Ok(get_metadata(self.0, denom)?.is_some())
+    }
+
+    fn cost(&mut self) -> Result<register::Cost<Coins>> {
+        let params = get_params(self.0)?;
+        let fee = (!params.denom_creation_fee.is_empty())
+            .then(|| Coins::from_proto(&params.denom_creation_fee))
+            .transpose()?;
+        Ok(register::Cost {
+            fee,
+            gas: params.denom_creation_gas_consume,
+            // Gaia enables EnableCommunityPoolFeeFunding.
+            community_pool: true,
+        })
+    }
+
+    fn pay(&mut self, action: FeeAction, creator: &str, fee: &Coins) -> Result<()> {
+        match action {
+            FeeAction::Fund => {
+                x_distribution::keeper::fund_community_pool(self.0, fee, &acc_address(creator)?)
+            }
+            FeeAction::Debit => {
+                x_bank::send_from_account_to_module(self.0, &acc_address(creator)?, STORE, fee)
+            }
+            FeeAction::Burn => x_bank::burn_coins(self.0, STORE, fee),
+        }
+    }
+
+    fn consume_gas(&mut self, amount: u64) -> Result<()> {
         let reason = "consume denom creation gas";
-        ctx.gas
-            .consume(gas, reason)
-            .map_err(|_| errors::out_of_gas(reason))?;
+        self.0
+            .gas
+            .consume(amount, reason)
+            .map_err(|_| errors::out_of_gas(reason))
     }
-    Ok(())
+
+    fn install_metadata(&mut self, denom: &str) -> Result<()> {
+        let metadata = Metadata {
+            denom_units: vec![DenomUnit {
+                denom: denom.to_owned(),
+                ..DenomUnit::default()
+            }],
+            base: denom.to_owned(),
+            display: denom.to_owned(),
+            name: denom.to_owned(),
+            symbol: denom.to_owned(),
+            ..Metadata::default()
+        };
+        x_bank::set_denom_metadata(self.0, &metadata)
+    }
+
+    fn set_admin(&mut self, denom: &str, admin: &str) -> Result<()> {
+        set_admin(self.0, denom, admin)
+    }
+
+    fn index(&mut self, creator: &str, denom: &str) -> Result<()> {
+        self.0.set(
+            STORE,
+            layout::creator_key(creator, denom),
+            denom.as_bytes().to_vec(),
+        )
+    }
 }
 
 /// `setAuthorityMetadata`.
@@ -1012,8 +1073,8 @@ impl supply::Keeper for Factory<'_, '_> {
     type Error = SdkError;
 
     fn check_metadata(&mut self) -> Result<()> {
-        let key = metadata_key(self.denom());
-        if self.ctx.get(x_bank::STORE_KEY, &key)?.is_none() {
+        let denom = self.denom();
+        if get_metadata(self.ctx, denom)?.is_none() {
             return Err(error(10, "denom does not exist").wrap(format!("denom: {}", self.denom())));
         }
         Ok(())
@@ -1294,6 +1355,42 @@ mod tests {
             assert!(handle_mint(ctx, &message).is_err());
             message.mint_to_address = "cosmos1".into();
             assert_eq!(validate_mint(&message).unwrap_err().code, 7);
+        });
+    }
+
+    #[test]
+    fn factory_uses_the_bank_metadata_lookup_for_creation_and_mint() {
+        with_denom(|ctx, denom| {
+            let creator = x_auth::bech32(&CONTRACT).unwrap();
+            let create = MsgCreateDenom {
+                sender: creator.clone(),
+                subdenom: "share".into(),
+            };
+            // A valid, empty protobuf record still counts as present.
+            assert_eq!(handle_create_denom(ctx, &create).unwrap_err().code, 2);
+
+            // GetDenomMetaData reports a failed decode as absent.
+            ctx.set(x_bank::STORE_KEY, metadata_key(denom), vec![0x80])
+                .unwrap();
+            assert!(get_metadata(ctx, denom).unwrap().is_none());
+            let mint = MsgMint {
+                sender: creator.clone(),
+                amount: Some(Coin::new(denom, 5).to_proto()),
+                mint_to_address: x_auth::bech32(&RECIPIENT).unwrap(),
+            };
+            assert_eq!(handle_mint(ctx, &mint).unwrap_err().code, 10);
+            let registered = handle_create_denom(ctx, &create).unwrap();
+            assert_eq!(registered.new_token_denom, denom);
+            let metadata = get_metadata(ctx, denom).unwrap().unwrap();
+            assert_eq!(metadata.denom_units.len(), 1);
+            assert_eq!(metadata.denom_units[0].exponent, 0);
+            assert_eq!(metadata.base, denom);
+            assert_eq!(metadata.display, denom);
+            assert_eq!(metadata.name, denom);
+            assert_eq!(metadata.symbol, denom);
+            check_admin(ctx, denom, &creator).unwrap();
+            handle_mint(ctx, &mint).unwrap();
+            assert_eq!(balance(ctx, &RECIPIENT, denom), Int::from_u64(5));
         });
     }
 

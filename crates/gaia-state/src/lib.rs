@@ -40,10 +40,13 @@ pub const MODULES: ModuleVersions = ModuleVersions {
     packet_forward: Some(PacketForwardVersion::UpstreamV10_6_0),
     evidence: EvidenceVersion::UpstreamV0_2_0,
     wasmd: Some(WasmdVersion::V0_60_11),
+    token_factory: Some(TokenFactoryVersion::CosmosV0_53_5),
 };
 
 /// Independent token factory dependency selected by Gaia v29.
-pub const TOKEN_FACTORY_VERSION: TokenFactoryVersion = TokenFactoryVersion::CosmosV0_53_5;
+pub const TOKEN_FACTORY_VERSION: TokenFactoryVersion = MODULES
+    .token_factory
+    .expect("Gaia v29 requires a token factory");
 
 /// SDK release shared by Hub state import and transaction execution.
 pub const SDK_VERSION: SdkVersion = MODULES.sdk;
