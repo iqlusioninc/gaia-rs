@@ -204,6 +204,61 @@ mod tests {
         assert_eq!(ctx.events.take()[0].r#type, "proposal_vote");
     }
 
+    // Gaia checks stake before ballot errors. Accepted replacements preserve
+    // v1 weight spelling, while the legacy wire format supplies scaled integers.
+    #[test]
+    fn weighted_votes_keep_gaia_admission_and_replace_the_same_record() {
+        use cosmos_sdk_store::{governance, length_prefixed};
+        use prost::Message;
+
+        let stores = &mut stores();
+        let ctx = &mut context(stores);
+        let validator = delegate(ctx);
+        let option = |option, weight: &str| v1::WeightedVoteOption {
+            option,
+            weight: weight.to_owned(),
+        };
+        let mut message = v1::MsgVoteWeighted {
+            proposal_id: 17,
+            voter: x_auth::bech32(&VOTER).unwrap(),
+            options: vec![option(1, "0.25"), option(1, "0.750")],
+            metadata: "v1 ballot".to_owned(),
+        };
+        let err = vote_weighted(ctx, &message).unwrap_err();
+        assert_eq!((err.codespace, err.code), ("gaia", 9));
+        stake(ctx, &validator, MIN_STAKE);
+        let err = vote_weighted(ctx, &message).unwrap_err();
+        assert_eq!((err.codespace, err.code), ("gov", 7));
+        assert_eq!(err.log, "duplicated vote option: invalid vote option");
+        message.options[1].option = 3;
+        let err = vote_weighted(ctx, &message).unwrap_err();
+        assert_eq!((err.codespace, err.code), ("gov", 3));
+        let index = governance::voting_period(ctx.sdk_version(), 17).unwrap();
+        ctx.set(x_gov::STORE_KEY, index.to_vec(), vec![1]).unwrap();
+        let key = governance::vote(17, &length_prefixed(&VOTER).unwrap());
+        assert!(!ctx.has(x_gov::STORE_KEY, &key).unwrap());
+        vote_weighted(ctx, &message).unwrap();
+        let read = |ctx: &mut Context<'_>| {
+            let raw = ctx.get(x_gov::STORE_KEY, &key).unwrap().unwrap();
+            v1::Vote::decode(raw.as_slice()).unwrap()
+        };
+        let first = read(ctx);
+        assert_eq!(first.options, message.options);
+        assert_eq!(first.metadata, message.metadata);
+        let legacy = v1beta1::MsgVoteWeighted {
+            proposal_id: 17,
+            voter: message.voter,
+            options: vec![v1beta1::WeightedVoteOption {
+                option: 2,
+                weight: "1000000000000000000".to_owned(),
+            }],
+        };
+        legacy_vote_weighted(ctx, &legacy).unwrap();
+        let replacement = read(ctx);
+        assert!(replacement.metadata.is_empty());
+        assert_eq!(replacement.options, [option(2, "1.000000000000000000")]);
+    }
+
     #[test]
     fn limits_how_deep_messages_are_nested() {
         let stores = &mut stores();
