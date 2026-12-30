@@ -73,21 +73,20 @@ fn from_json(value: &[u8]) -> core::result::Result<Option<Fields>, String> {
     })
 }
 
-/// Takes a varint off the front.
+/// Use the streaming decoder so ten continuation bytes count as
+/// overflow immediately, as in Go's protowire.ConsumeVarint.
 fn varint(bytes: &mut &[u8]) -> core::result::Result<u64, &'static str> {
-    let mut value = 0;
-    for index in 0..10 {
-        let (&byte, rest) = bytes.split_first().ok_or("unexpected EOF")?;
-        *bytes = rest;
-        if index == 9 && byte > 1 {
-            break;
-        }
-        value |= u64::from(byte & 0x7f) << (7 * index);
-        if byte < 0x80 {
-            return Ok(value);
-        }
-    }
-    Err("proto: variable length integer overflow")
+    use go_compat_binary::ReadError;
+
+    go_compat_binary::read_uvarint(|| {
+        Ok::<_, core::convert::Infallible>(bytes.split_off_first().copied())
+    })
+    .map(|(value, _)| value)
+    .map_err(|failure| match failure.error {
+        ReadError::Eof | ReadError::UnexpectedEof => "unexpected EOF",
+        ReadError::Overflow => "proto: variable length integer overflow",
+        ReadError::Reader(never) => match never {},
+    })
 }
 
 /// Protobuf without other fields: `RejectUnknownFieldsStrict` and `Unmarshal`.
@@ -296,6 +295,44 @@ mod tests {
         let expected =
             br#"{"denom":"uatom","amount":"1","sender":"alice","receiver":"a\ufffd\u003c"}"#;
         assert_eq!(encode(&data, JSON).unwrap(), expected);
+    }
+
+    #[test]
+    fn protobuf_lengths_follow_the_tenth_byte_boundary() {
+        // ibc-go v10.7.0 accepts a non-minimal denom length, memo length
+        // or denom tag, then validates the same transfer packet.
+        for bytes in [
+            b"\x0a\x85\x00uatom\x12\x011\x1a\x01s\x22\x01r\x2a\x01m",
+            b"\x0a\x05uatom\x12\x011\x1a\x01s\x22\x01r\x2a\x81\x00m",
+            b"\x8a\x00\x05uatom\x12\x011\x1a\x01s\x22\x01r\x2a\x01m",
+        ] {
+            let (data, amount) = decode(bytes, VERSION, PROTOBUF).unwrap();
+            assert_eq!(data.denom, "uatom");
+            assert_eq!(amount.to_string(), "1");
+            assert_eq!(data.sender, "s");
+            assert_eq!(data.receiver, "r");
+            assert_eq!(data.memo, "m");
+        }
+
+        // A tag failure and a length failure have different SDK context.
+        assert_eq!(from_protobuf(&[0x80; 10]).unwrap_err(), "invalid length");
+        let context = r#"could not consume field value for tagNum: 1, wireType: "bytes"; "#;
+        for (width, last, error) in [
+            (0, 0, "unexpected EOF"),
+            (9, 0x80, "unexpected EOF"),
+            (10, 0x80, "proto: variable length integer overflow"),
+            (10, 0x02, "proto: variable length integer overflow"),
+        ] {
+            let mut input = vec![0x0a];
+            if width > 0 {
+                input.resize(width, 0x80);
+                input.push(last);
+            }
+            assert_eq!(
+                from_protobuf(&input).unwrap_err(),
+                format!("{context}{error}")
+            );
+        }
     }
 
     #[test]

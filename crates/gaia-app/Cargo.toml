@@ -13,6 +13,7 @@ workspace = true
 
 [dependencies]
 cosmos-sdk-wasmd = { workspace = true, features = ["tokenfactory"] }
+go-compat-binary.workspace = true
 go-compat-hex.workspace = true
 go-compat-strconv.workspace = true
 go-compat-url.workspace = true
