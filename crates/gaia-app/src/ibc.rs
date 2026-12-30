@@ -1,7 +1,7 @@
 //! ibc-go v10 core: client updates and packets.
 //!
-//! The shared `x/ibc` ports v8, which reads other keys and so uses another
-//! amount of gas. Its light client, storage and proofs are the same.
+//! Gaia controls the v10 store reads and gas. Pass its host explicitly
+//! when calling shared light client and commitment code.
 
 /// Gaia's host rules apply to messages and queries, including nested client IDs.
 pub(crate) const HOST: cosmos_sdk_ibc::IbcGo =

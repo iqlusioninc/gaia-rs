@@ -149,8 +149,8 @@ with it.
 
 | Modules | Starting point |
 |---|---|
-| auth, bank, staking, distribution, slashing, mint, gov, evidence, authz, feegrant, params, upgrade, consensus | celestia-rs, which ports Celestia's v0.50-based SDK fork. Needs the v0.53 changes, and Celestia's rules and hardcoded names removed |
-| ibc, transfer, icahost, packet forwarding | celestia-rs, which ports ibc-go v8. Needs v10 |
+| auth, bank, staking, distribution, slashing, mint, gov, evidence, authz, feegrant, params, upgrade, consensus | Shared keepers with SDK v0.53.9 rules from cosmos-sdk-rs and Gaia's own module wiring |
+| ibc, transfer, icahost, packet forwarding | Gaia's IBC-Go v10.7.0 host with shared light client and commitment checks, plus packet forwarding v10.6.0 |
 | icacontroller, ratelimit, 08-wasm | New, started |
 | feemarket, liquid, tokenfactory, Gaia's own ante, gov and bank changes | New |
 | wasm | New, around the CosmWasm VM, which is already Rust. wasmd's gas accounting and keeper must match Go exactly |
@@ -209,25 +209,24 @@ celestia-rs ports Celestia's CometBFT fork. Known differences to handle:
 A validator comes last, with small stake, after long mixed Go and Rust test
 networks.
 
-## Dependency on celestia-rs
+## Shared SDK and keeper dependencies
 
-Shared crates are pinned to one revision in `Cargo.toml`. Changes that make
-them chain-neutral should go upstream rather than into a fork.
+`gaia-state::MODULES` selects the effective Go releases for state import
+and execution. The [shared SDK](https://github.com/iqlusioninc/cosmos-sdk-rs)
+implements their common rules, including governance, store keys, signing,
+vesting, and classic IBC. For example, light client and upgrade checks
+pass the IBC host selected by this profile to each proof call.
 
-The pinned revision is on a fork branch until
-these are upstream:
+The workspace pins the keeper crates to the
+[Gaia integration branch](https://github.com/zmanian/celestia-rs/pull/56).
+Upstream supports configurable address prefixes in
+[celestia-rs#1135](https://github.com/celestiaorg/celestia-rs/pull/1135)
+and message registration and legacy bank records in
+[celestia-rs#1161](https://github.com/celestiaorg/celestia-rs/pull/1161).
 
-- [celestia-rs#1135](https://github.com/celestiaorg/celestia-rs/pull/1135) makes
-  the address prefixes a setting.
-- [celestia-rs#1146](https://github.com/celestiaorg/celestia-rs/pull/1146) lets
-  programs register messages of another chain.
-- [celestia-rs#1156](https://github.com/celestiaorg/celestia-rs/pull/1156) reads
-  bank balances stored before cosmos-sdk v0.46.
-- `celestia_proto::extension::replace_registry`, not proposed upstream yet, gives
-  the shared crates another chain's types and their interfaces instead of
-  Celestia's. Neither are the changes that let
-  registered messages be extension options of transactions and authorizations, and that encode
-  messages inside others again, as cosmos-sdk v0.53 does. Nor is
-  `x_auth::set_module_accounts`, which makes the module accounts a setting, nor
-  `x_authz::dispatch_action`, nor `grpc_query::set_sdk_v053` with the changes
-  that let `grpc-query` answer for other chains and fail like Go.
+The integration branch still provides Gaia's registry replacement,
+module accounts, authorization dispatch and SDK-specific query behavior.
+`configure_shared_crates` installs the registry and account settings and
+selects the fixed SDK release through `sdk::version::set_sdk_source`.
+These settings apply to the whole process. The Hub supplies its own
+staking hooks, message router and IBC store reads.

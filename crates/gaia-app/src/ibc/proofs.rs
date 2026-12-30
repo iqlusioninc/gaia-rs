@@ -43,8 +43,17 @@ fn checks_proofs_as_go_does() {
             key_path: case.path,
         };
         let result = sdk::error::recover(|| match &case.value {
-            Some(value) => commitment::verify_membership(&proof, &specs, &root, &path, value),
-            None => commitment::verify_non_membership(&proof, &specs, &root, &path, &bytes),
+            Some(value) => {
+                commitment::verify_membership_for(super::HOST, &proof, &specs, &root, &path, value)
+            }
+            None => commitment::verify_non_membership_for(
+                super::HOST,
+                &proof,
+                &specs,
+                &root,
+                &path,
+                &bytes,
+            ),
         });
         let ours = match result {
             Ok(()) => (String::new(), String::new()),

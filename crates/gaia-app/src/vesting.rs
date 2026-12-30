@@ -1,14 +1,12 @@
 //! cosmos-sdk v0.53.9 `x/auth/vesting`: creates accounts whose tokens are
-//! released over time. Celestia only has one of the three messages.
+//! released over time. Continuous and delayed grants use the shared bank keeper.
 
 use celestia_proto::cosmos::auth::v1beta1::BaseAccount;
 use celestia_proto::cosmos::base::v1beta1::Coin as RawCoin;
 use celestia_proto::cosmos::vesting::v1beta1::{
-    BaseVestingAccount, ContinuousVestingAccount, DelayedVestingAccount,
-    MsgCreatePeriodicVestingAccount, MsgCreatePeriodicVestingAccountResponse,
+    BaseVestingAccount, MsgCreatePeriodicVestingAccount, MsgCreatePeriodicVestingAccountResponse,
     MsgCreatePermanentLockedAccount, MsgCreatePermanentLockedAccountResponse,
-    MsgCreateVestingAccount, MsgCreateVestingAccountResponse, PeriodicVestingAccount,
-    PermanentLockedAccount,
+    PeriodicVestingAccount, PermanentLockedAccount,
 };
 use sdk::address::acc_codec_to_bytes;
 use sdk::coins::{Coins, raw_coins_is_valid, raw_coins_string};
@@ -65,36 +63,6 @@ fn base_account(
         end_time,
         ..BaseVestingAccount::default()
     })
-}
-
-/// `CreateVestingAccount`.
-pub(crate) fn create(
-    ctx: &mut Context<'_>,
-    msg: &MsgCreateVestingAccount,
-) -> Result<MsgCreateVestingAccountResponse> {
-    let from = address(&msg.from_address, "from")?;
-    let to = address(&msg.to_address, "to")?;
-    let amount = valid_amount(&msg.amount)?;
-    if msg.end_time <= 0 {
-        return Err(errors::invalid_request("invalid end time"));
-    }
-    is_send_enabled_coins(ctx, &amount)?;
-    check_receiver(&to, &msg.to_address)?;
-    check_is_new(ctx, &to, &msg.to_address)?;
-    let base = Some(base_account(ctx, &to, &amount, msg.end_time)?);
-    let account = if msg.delayed {
-        Account::DelayedVesting(DelayedVestingAccount {
-            base_vesting_account: base,
-        })
-    } else {
-        Account::ContinuousVesting(ContinuousVestingAccount {
-            base_vesting_account: base,
-            start_time: ctx.header.time.seconds,
-        })
-    };
-    x_auth::set_account(ctx, &account)?;
-    x_bank::send_coins(ctx, &from, &to, &amount)?;
-    Ok(MsgCreateVestingAccountResponse {})
 }
 
 /// `CreatePermanentLockedAccount`.

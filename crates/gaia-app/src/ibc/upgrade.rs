@@ -105,8 +105,15 @@ fn verify_and_update(ctx: &mut Context<'_>, msg: &MsgUpgradeClient) -> Result<()
     ] {
         let path = upgrade_path(&old.upgrade_path, &last, name);
         let value = value.encode_to_vec();
-        commitment::verify_membership(&proof, &old.proof_specs, &root, &path, &value)
-            .map_err(|e| proof_failed(&e, what, &path))?;
+        commitment::verify_membership_for(
+            super::HOST,
+            &proof,
+            &old.proof_specs,
+            &root,
+            &path,
+            &value,
+        )
+        .map_err(|e| proof_failed(&e, what, &path))?;
     }
 
     // What the other chain chose is from the new client, the rest from the old.

@@ -476,8 +476,6 @@ fn configure_shared_crates() -> Result<()> {
         .map_err(|_| errors::logic("other module accounts are in use"))?;
     x_gov::keeper::set_max_metadata_len(MAX_METADATA_LEN)
         .map_err(|_| errors::logic("another limit for metadata is in use"))?;
-    x_ibc::commitment::set_checks_as_v10(true)
-        .map_err(|_| errors::logic("proofs are checked as in ibc-go v8"))?;
     x_ante::signing::set_descriptors(&DESCRIPTORS).map_err(errors::logic)
 }
 

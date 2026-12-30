@@ -84,7 +84,7 @@ routes! {
     feegrant::v1beta1::MsgGrantAllowance => x_feegrant::handle_grant_allowance,
     feegrant::v1beta1::MsgRevokeAllowance => x_feegrant::handle_revoke_allowance,
     feegrant::v1beta1::MsgPruneAllowances => x_feegrant::handle_prune_allowances,
-    vesting::v1beta1::MsgCreateVestingAccount => crate::vesting::create,
+    vesting::v1beta1::MsgCreateVestingAccount => x_bank::vesting_msgs::handle_create_vesting_account,
     vesting::v1beta1::MsgCreatePermanentLockedAccount => crate::vesting::create_locked,
     vesting::v1beta1::MsgCreatePeriodicVestingAccount => crate::vesting::create_periodic,
     bank::v1beta1::MsgUpdateParams => x_bank::msgs::handle_update_params,

@@ -1,7 +1,9 @@
 //! Accounts of modules.
 
+use cosmos_sdk_types::address::ModuleAccounts;
+
 /// `maccPerms` and `BlockedModuleAccountAddrs`.
-pub(crate) const MODULE_ACCOUNTS: x_auth::ModuleAccounts = x_auth::ModuleAccounts {
+pub(crate) const MODULE_ACCOUNTS: ModuleAccounts = ModuleAccounts {
     permissions: &[
         (x_auth::FEE_COLLECTOR, &[]),
         ("distribution", &[]),
