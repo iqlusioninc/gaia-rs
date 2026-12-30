@@ -4,7 +4,7 @@
 //! The acknowledgement of the first packet waits for that of the second.
 
 use celestia_proto::packetforward::v1::InFlightPacket;
-use cosmos_sdk_ibc::forward::{Middleware, PacketForwardVersion, remaining_after_retry};
+use cosmos_sdk_ibc::forward::{Middleware, RefundAction, remaining_after_retry};
 use x_ibc::channel::AckResponse;
 use x_packetforward::memo::{ForwardMetadata, Recv, on_recv_with, retry_next};
 use x_packetforward::middleware::{
@@ -17,8 +17,7 @@ use crate::{ibc, ratelimit};
 
 /// Identifier errors in acknowledgements include the linked IBC host.
 const FORWARD: Middleware =
-    Middleware::for_releases(PacketForwardVersion::UpstreamV10_6_0, crate::MODULES.ibc)
-        .expect("Gaia v29 packet-forward and IBC host releases");
+    Middleware::for_modules(crate::MODULES).expect("Gaia v29 packet-forward and IBC host releases");
 
 /// The middleware's `OnRecvPacket`. `None` if the packet was sent on.
 pub(crate) fn receive_packet(
@@ -258,24 +257,25 @@ fn return_tokens(
             data.amount
         ))
     })?;
-    let denom = Denom::parse(&data.denom)?;
+    let (port, channel) = (&packet.source_port, &packet.source_channel);
+    let refund = FORWARD.refund((port, channel), (from_port, from_channel), &data.denom);
+    let denom = Denom::from_trace(refund.trace);
     let coin = relay::new_coin(&denom.local_name(), amount)?;
     let coins = Coins(vec![coin.clone()]);
-    let (port, channel) = (&packet.source_port, &packet.source_channel);
     let escrow = x_transfer::escrow_address(port, channel);
     let from_escrow = x_transfer::escrow_address(from_port, from_channel);
-    if denom.came_through(port, channel) {
-        // They were burned when they were sent, after they left escrow.
-        mint(ctx, &coin, &from_escrow)?;
-        relay::add_escrow(ctx, &coin)
-    } else if denom.came_through(from_port, from_channel) {
-        // They were minted when they were received.
-        x_bank::send_from_account_to_module(ctx, &escrow, "transfer", &coins)?;
-        x_bank::burn_coins(ctx, "transfer", &coins)
-            .map_err(|e| sdk::error::go_panic(format!("cannot burn coins: {}", e.log)))?;
-        relay::sub_escrow(ctx, &coin)
-    } else {
-        x_bank::send_coins(ctx, &escrow, &from_escrow, &coins)
+    match refund.action {
+        RefundAction::MintToEscrow => {
+            mint(ctx, &coin, &from_escrow)?;
+            relay::add_escrow(ctx, &coin)
+        }
+        RefundAction::BurnEscrow => {
+            x_bank::send_from_account_to_module(ctx, &escrow, "transfer", &coins)?;
+            x_bank::burn_coins(ctx, "transfer", &coins)
+                .map_err(|e| sdk::error::go_panic(format!("cannot burn coins: {}", e.log)))?;
+            relay::sub_escrow(ctx, &coin)
+        }
+        RefundAction::MoveEscrow => x_bank::send_coins(ctx, &escrow, &from_escrow, &coins),
     }
 }
 
@@ -616,6 +616,11 @@ mod tests {
         let (tokens, _) = acknowledge("transfer/channel-339/uluna", &failed);
         assert_eq!(tokens, ["0", "0", "0", "0"]);
         let (tokens, _) = acknowledge("transfer/channel-141/uosmo", &failed);
+        assert_eq!(tokens, ["40", "0", "40", "40"]);
+        // Only the nearest hop determines the bank operation.
+        let (tokens, _) = acknowledge("transfer/channel-339/transfer/channel-141/uosmo", &failed);
+        assert_eq!(tokens, ["0", "0", "0", "0"]);
+        let (tokens, _) = acknowledge("transfer/channel-141/transfer/channel-339/uluna", &failed);
         assert_eq!(tokens, ["40", "0", "40", "40"]);
     }
 

@@ -121,6 +121,7 @@ impl Denom {
     }
 
     /// `HasPrefix`: whether the channel is the last that the token came through.
+    #[cfg(test)]
     fn came_through(&self, port: &str, channel: &str) -> bool {
         let last = self.trace.first();
         last.is_some_and(|hop| hop.port_id == port && hop.channel_id == channel)
