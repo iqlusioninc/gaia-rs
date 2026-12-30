@@ -35,14 +35,7 @@ fn validate_recovery(msg: &MsgRecoverClient) -> Result<()> {
     sdk::address::acc_from_bech32_go_v(&msg.signer).map_err(|e| {
         x_ibc::errors::ibc::invalid_address(format!("string could not be parsed as address: {e}"))
     })?;
-    client_identifier(&msg.subject_client_id)?;
-    client_identifier(&msg.substitute_client_id)?;
-    if msg.subject_client_id == msg.substitute_client_id {
-        return Err(x_ibc::errors::client::invalid_substitute(
-            "subject and substitute clients must be different",
-        ));
-    }
-    Ok(())
+    x_ibc::client::validate_recovery_ids(HOST, &msg.subject_client_id, &msg.substitute_client_id)
 }
 
 /// Map the v8 trust level error to Gaia's Tendermint error.
