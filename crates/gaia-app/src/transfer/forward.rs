@@ -4,13 +4,14 @@
 //! The acknowledgement of the first packet waits for that of the second.
 
 use celestia_proto::packetforward::v1::InFlightPacket;
-use cosmos_sdk_ibc::forward::{Middleware, RefundAction, remaining_after_retry};
+use cosmos_sdk_ibc::forward::{AcknowledgementDisposition, Middleware, remaining_after_retry};
 use x_ibc::channel::AckResponse;
 use x_packetforward::memo::{ForwardMetadata, Recv, on_recv_with, retry_next};
 use x_packetforward::middleware::{
-    PacketForwardMiddleware, forward_msg_transfer, get_receiver, original_packet,
+    PacketForwardMiddleware, apply_refund, forward_msg_transfer_with, get_receiver,
+    original_packet, refund_packet,
 };
-use x_packetforward::{STORE_KEY, refund_packet_key, set_in_flight_packet};
+use x_packetforward::{STORE_KEY, refund_packet_key};
 
 use super::*;
 use crate::{ibc, ratelimit};
@@ -88,31 +89,38 @@ fn receive_and_send(
     let denom = Denom::received(packet, &data.denom).0.local_name();
     let token = relay::new_coin(&denom, amount(data)?)?;
     let (timeout, retries) = PacketForwardMiddleware::new(()).timeout_and_retries(metadata);
-    let original = original_packet(packet, &data.sender, timeout.unsigned_abs(), retries, false);
-    send_on(ctx, router, &original, metadata, &token, &account)
+    send_on(ctx, router, metadata, &token, &account, timeout, || {
+        original_packet(packet, &data.sender, timeout.unsigned_abs(), retries, false)
+            .encode_to_vec()
+    })
 }
 
-/// The part of `ForwardTransferPacket` that is the same for a retry. `original`
-/// is saved for when the packet that is sent here is acknowledged.
+/// Send a new transfer or retry. Build its pending record only if the keeper succeeds.
 fn send_on(
     ctx: &mut Context<'_>,
     router: Router<'_>,
-    original: &InFlightPacket,
     metadata: &ForwardMetadata,
     token: &Coin,
     sender: &str,
+    timeout: i64,
+    record: impl FnOnce() -> Vec<u8>,
 ) -> Result<()> {
-    let timeout = original.timeout.cast_signed();
-    let msg = forward_msg_transfer(ctx, metadata, token, sender, timeout)?;
-    let sent = send::transfer_forwarded(ctx, router, &msg.into()).map_err(|error| {
-        if error.is_panic() {
-            return error;
-        }
-        // Go uses the text as a format string.
-        sdk::error::sdk::insufficient_funds(format::without_arguments(&error.log))
-    })?;
-    let key = refund_packet_key(&metadata.channel, &metadata.port, sent.sequence);
-    set_in_flight_packet(ctx, &key, original)
+    let msg = forward_msg_transfer_with(FORWARD, ctx, metadata, token, sender, timeout)?;
+    metadata.send_then_record(
+        ctx,
+        |ctx| {
+            send::transfer_forwarded(ctx, router, &msg.into())
+                .map(|sent| sent.sequence)
+                .map_err(|error| {
+                    if error.is_panic() {
+                        return error;
+                    }
+                    // Go uses the text as a format string.
+                    sdk::error::sdk::insufficient_funds(format::without_arguments(&error.log))
+                })
+        },
+        |ctx, key| ctx.set(STORE_KEY, key, record()),
+    )
 }
 
 /// The middleware's `OnAcknowledgementPacket`: passes on the acknowledgement
@@ -174,13 +182,19 @@ pub(crate) fn time_out_packet(
     };
     let denom = Denom::parse(&data.denom)?.local_name();
     let token = relay::new_coin(&denom, amount(data)?)?;
-    if original.nonrefundable {
-        return Err(x_ibc::errors::unregistered(
-            "unsupported feature: nonrefundable",
-        ));
-    }
+    FORWARD
+        .check_nonrefundable(original.nonrefundable)
+        .map_err(x_ibc::errors::unregistered)?;
     original.retries_remaining = remaining;
-    send_on(ctx, router, &original, &metadata, &token, &data.sender)
+    send_on(
+        ctx,
+        router,
+        &metadata,
+        &token,
+        &data.sender,
+        original.timeout.cast_signed(),
+        || original.encode_to_vec(),
+    )
 }
 
 fn in_flight_key(packet: &Packet) -> Vec<u8> {
@@ -213,29 +227,22 @@ fn pass_on(
             "could not retrieve module from port-id",
         ));
     }
-    if original.nonrefundable {
-        return Err(x_ibc::errors::unregistered(
-            "unsupported feature: nonrefundable",
-        ));
-    }
-    let was_received = matches!(ack, AckResponse::Result(_));
-    if !was_received {
-        return_tokens(ctx, packet, data, (port, channel))?;
+    let received = matches!(ack, AckResponse::Result(_));
+    match FORWARD
+        .acknowledgement_disposition(received, original.nonrefundable)
+        .map_err(x_ibc::errors::unregistered)?
+    {
+        AcknowledgementDisposition::Pass => {}
+        AcknowledgementDisposition::Refund => return_tokens(ctx, packet, data, (port, channel))?,
+        AcknowledgementDisposition::RecoverNonrefundable => {
+            return Err(unsupported("nonrefundable recovery on packet-forward v10"));
+        }
     }
 
     let height = x_ibc::height::parse(&original.packet_timeout_height)
         .map_err(|e| sdk::error::go_panic(e.log))?;
-    let original = Packet {
-        sequence: original.refund_sequence,
-        source_port: original.packet_src_port_id,
-        source_channel: original.packet_src_channel_id,
-        destination_port: original.refund_port_id,
-        destination_channel: original.refund_channel_id,
-        data: original.packet_data,
-        timeout_height: Some(height),
-        timeout_timestamp: original.packet_timeout_timestamp,
-    };
-    ratelimit::settle_received_packet(ctx, &original, was_received)?;
+    let original = refund_packet(original, height);
+    ratelimit::settle_received_packet(ctx, &original, received)?;
     let ack = x_ibc::channel::marshal_acknowledgement_go(ack, false);
     ibc::write_acknowledgement(ctx, &original, &ack)
 }
@@ -261,22 +268,13 @@ fn return_tokens(
     let refund = FORWARD.refund((port, channel), (from_port, from_channel), &data.denom);
     let denom = Denom::from_trace(refund.trace);
     let coin = relay::new_coin(&denom.local_name(), amount)?;
-    let coins = Coins(vec![coin.clone()]);
-    let escrow = x_transfer::escrow_address(port, channel);
-    let from_escrow = x_transfer::escrow_address(from_port, from_channel);
-    match refund.action {
-        RefundAction::MintToEscrow => {
-            mint(ctx, &coin, &from_escrow)?;
-            relay::add_escrow(ctx, &coin)
-        }
-        RefundAction::BurnEscrow => {
-            x_bank::send_from_account_to_module(ctx, &escrow, "transfer", &coins)?;
-            x_bank::burn_coins(ctx, "transfer", &coins)
-                .map_err(|e| sdk::error::go_panic(format!("cannot burn coins: {}", e.log)))?;
-            relay::sub_escrow(ctx, &coin)
-        }
-        RefundAction::MoveEscrow => x_bank::send_coins(ctx, &escrow, &from_escrow, &coins),
-    }
+    apply_refund(
+        ctx,
+        refund.action,
+        &coin,
+        (port, channel),
+        (from_port, from_channel),
+    )
 }
 
 #[cfg(test)]
@@ -351,7 +349,8 @@ mod tests {
             timeout: 600_000_000_000,
             ..InFlightPacket::default()
         };
-        set_in_flight_packet(ctx, &refund_packet_key(TO, PORT, 9), &original).unwrap();
+        x_packetforward::set_in_flight_packet(ctx, &refund_packet_key(TO, PORT, 9), &original)
+            .unwrap();
         let packet = Packet {
             sequence: 9,
             source_port: PORT.into(),

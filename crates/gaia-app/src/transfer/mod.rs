@@ -341,13 +341,6 @@ fn is_blocked(address: &[u8]) -> bool {
     x_auth::module_address(x_transfer::MODULE_NAME) != address && x_bank::is_blocked(address)
 }
 
-fn mint(ctx: &mut Context<'_>, coin: &Coin, receiver: &[u8]) -> Result<()> {
-    let coins = Coins(vec![coin.clone()]);
-    x_bank::mint_coins(ctx, "transfer", &coins).map_err(|e| e.wrap("failed to mint IBC tokens"))?;
-    x_bank::send_coins(ctx, &x_auth::module_address("transfer"), receiver, &coins)
-        .map_err(|e| e.wrap("failed to send coins to receiver"))
-}
-
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "tests fail by panicking")]
 mod tests {
