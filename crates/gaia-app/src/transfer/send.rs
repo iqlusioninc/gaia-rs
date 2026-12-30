@@ -626,6 +626,20 @@ mod tests {
     }
 
     #[test]
+    fn acknowledgement_codec_reports_offsets_before_v10_validation() {
+        let invalid = decode_acknowledgement(br#"{"result":"A Q=="}"#).unwrap_err();
+        assert!(
+            invalid.log.contains("illegal base64 data at input byte 1"),
+            "{}",
+            invalid.log
+        );
+        let empty = decode_acknowledgement(br#"{"result":null}"#).unwrap_err();
+        assert!(empty.log.contains("acknowledgement result cannot be empty"));
+        let result = decode_acknowledgement(br#"{"result":"AR=="}"#).unwrap();
+        assert_eq!(result, AckResponse::Result(vec![1]));
+    }
+
+    #[test]
     fn writes_packet_data_as_go_does() {
         let mut data = PacketData {
             denom: "uatom".into(),

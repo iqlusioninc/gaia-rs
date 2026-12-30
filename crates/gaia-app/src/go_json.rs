@@ -481,12 +481,9 @@ impl Read {
             (this, Kind::String(text), Type::String) => *this = Self::Plain(text.as_str().into()),
             (this, Kind::Bool(is_set), Type::Bool) => *this = Self::Plain((*is_set).into()),
             (this, Kind::String(text), Type::Bytes) => {
-                match gojson::decode_base64_std(text.as_bytes()) {
-                    Some(bytes) => *this = Self::bytes(bytes),
-                    None => place.save(format!(
-                        "illegal base64 data at input byte {}",
-                        corrupt_position(text.as_bytes())
-                    )),
+                match cosmos_sdk_json::decode::decode_base64_std(text.as_bytes()) {
+                    Ok(bytes) => *this = Self::bytes(bytes),
+                    Err(at) => place.save(format!("illegal base64 data at input byte {at}")),
                 }
             }
             (this, Kind::Number(number), Type::Uint32 | Type::Uint64) => {
@@ -571,32 +568,16 @@ impl Read {
     }
 }
 
-/// Where Go's `base64.StdEncoding` finds that the text is corrupt.
-fn corrupt_position(text: &[u8]) -> usize {
-    let is_newline = |byte: &u8| matches!(byte, b'\r' | b'\n');
-    let after_newlines = |from: usize| {
-        let rest = text.get(from..).unwrap_or_default();
-        from + rest.iter().take_while(|byte| is_newline(byte)).count()
-    };
-    // How many of a group's four characters there were
-    let mut count = 0;
-    for (i, byte) in text.iter().enumerate() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'+' | b'/' => count = (count + 1) % 4,
-            byte if is_newline(byte) => {}
-            b'=' if count == 2 => {
-                let second = after_newlines(i + 1);
-                return match text.get(second) {
-                    None => text.len(),
-                    Some(b'=') => after_newlines(second + 1),
-                    Some(_) => second - 1,
-                };
-            }
-            b'=' if count == 3 => return after_newlines(i + 1),
-            _ => return i,
-        }
-    }
-    text.len() - count
+/// CR and LF are skipped but still count toward Go's reported byte offset.
+#[test]
+fn bytes_preserve_padding_rules_and_the_original_offset() -> Result<()> {
+    let decoded = read(br#""A\rR=\n=""#, &Type::Bytes)?;
+    assert_eq!(decoded, serde_json::json!("AQ=="));
+    let err = read(br#""A\rQ=\nZ""#, &Type::Bytes)
+        .err()
+        .map(Fail::into_text);
+    assert_eq!(err.as_deref(), Some("illegal base64 data at input byte 4"));
+    Ok(())
 }
 
 /// A later exact spelling beats an earlier case-insensitive match.
