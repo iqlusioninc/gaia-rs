@@ -1,196 +1,229 @@
 # gaia-rs
 
-A Rust implementation of the Cosmos Hub, built on the crates of
-[celestia-rs](https://github.com/celestiaorg/celestia-rs) and
-[cosmos-sdk-rs](https://github.com/iqlusioninc/cosmos-sdk-rs). Gaia v29
-selects the upstream SDK v0.53.9 for store keys, vote accounting, signatures
-and query rules. It also selects IBC-Go v10.7.0, wasmd v0.60.11,
-x/evidence v0.2.0 and Cosmos tokenfactory v0.53.5. The shared keepers
-register IBC vouchers, validate bank metadata and apply token authority
-changes. The app supplies Hub-specific hooks and module wiring.
-Gaia uses [go-compat-rs](https://github.com/iqlusioninc/go-compat-rs)
-to read protobuf lengths in IBC packets, parse callback gas limits,
-validate hexadecimal calldata and check path escapes in Wasm source URLs.
+An experimental Rust implementation of [Gaia v29](https://github.com/cosmos/gaia/tree/v29.2.1)
+for the Cosmos Hub (`cosmoshub-4`). It can verify blocks from an untrusted
+RPC server, restore a Hub snapshot, execute transactions and run a node
+with the [CometBFT implementation](https://github.com/iqlusioninc/cosmos-sdk-rs#running-a-cometbft-node)
+shared with [osmosis-rs](https://github.com/iqlusioninc/osmosis-rs).
 
-The state importer selects the same SDK version. The shared
-`cosmos-sdk-restore` adapter imports format-3 dumps into IAVL. It
-uses `cosmos-sdk-snapshots` to stage each restore privately and checks
-the mounted stores, Wasm files and persisted roots before publishing
-the restored directory on Linux, macOS and Android. The same adapter
-pins a committed height during snapshot creation and verifies the Wasm
-files before publishing a dump. Its state-sync receiver checks chunk
-indices and checksums in a private directory for each offer. Gaia selects
-heights, controls database installation and handles retention and peer
-discovery. An empty node that stopped between publishing a dump and
-installing its database can accept the identical offer again. It checks
-the incoming chunks and restores the published files against the trusted
-app hash. A different offer at that height cannot displace the dump.
-
-**Experimental.** The node verifies blocks from untrusted RPC servers,
-restores Hub snapshots and executes common transactions, including CosmWasm
-calls. It can discover peers and participate in isolated Hub test networks.
-Do not use it to secure funds.
+**Use disposable keys on isolated test networks only.** Mainnet replay
+covers a specific range of v29 history. Validator testing uses a local
+fork of Hub state. Keep production validator keys and funds off these nodes.
 
 ## What works
 
-- **`follow`** verifies every block after a trusted header: the validator
-  signatures, that the block encodes to the part set they signed, and the
-  roots of its transactions, last commit, evidence, transaction results and
-  consensus params. The [shared verifier](https://github.com/iqlusioninc/cosmos-sdk-rs/tree/32a6cf2df9df931e3c89e5b81888a8eeef292332/crates/comet)
-  receives Gaia's chain ID, 21-day unbonding period and local trust
-  settings. The Hub default trusts a header for 14 days.
-- **`stores`** proves the root of each of Gaia v29's 25 stores and rebuilds the
-  app hash from them.
-- **`restore`** imports a cosmos-sdk state-sync snapshot, including the
-  CosmWasm code, into a local database. It keeps the state only if its app hash
-  is the one in a verified header.
-- **`replay`** executes the blocks after a restored state and saves each one
-  only if the next header has its app hash and transaction results. It stops at
-  the first block that needs something not implemented.
-- **`sync`** executes new blocks after a restored state as a node does, without
-  CometBFT: it checks each one against its own state of the chain, stores it, and
-  continues after a crash. The blocks come from an RPC server, or from CometBFT
-  v0.38 nodes over their P2P network. It also gives its blocks to other nodes, and
-  can answer clients as the RPC server of CometBFT does.
-- **`serve`** executes the blocks of a CometBFT v0.38 node, which gets them from
-  the P2P network, after a restored state. It checks the transactions that
-  the node takes, and answers queries of the state. An
-  empty node can get its state from others (state sync). It selects the
-  transactions of blocks to propose as Gaia does. Do not validate with it: that
-  is not tested.
-- **`gaia_verify::state::get`** reads one key with a proof that it is present
-  or absent. The [shared query reader](https://github.com/iqlusioninc/cosmos-sdk-rs/tree/32a6cf2df9df931e3c89e5b81888a8eeef292332/crates/query)
-  checks the response height and key, the IAVL operation and the multistore
-  commitment. Gaia selects the complete store list and verifies the signed header.
-  The verifier rebuilds the app hash from those roots without mounting
-  IAVL trees or opening an application database.
+| Mode | What it does |
+| --- | --- |
+| `follow`, `stores` | Verify consecutive blocks or prove all 25 store roots and rebuild the app hash without a local database. |
+| `restore`, `replay` | Import a format-3 snapshot and execute finalized blocks. Save each block only after its signed successor confirms the app hash and transaction results. |
+| `sync` | Run the Rust node from restored state. Fetch blocks over RPC or CometBFT P2P, persist them and recover after a restart. |
+| `start` | Join a test network whose genesis matches an existing state. Optionally sign with a test validator key. |
+| `serve` | Run the Gaia application behind an external CometBFT v0.38 node over ABCI. This mode has been tested as a follower. |
 
-`follow` checks transaction results against what the validators signed;
-`replay` recomputes them. See the [roadmap](docs/roadmap.md) for what is missing.
+### What we have verified
+
+- **Hub replay.** Rust reproduced the app hashes for **137,390 blocks**
+  from 34,394,001 through 34,531,390. The range includes staking, governance,
+  IBC, CosmWasm and token factory transactions. [The roadmap](docs/roadmap.md)
+  records which paths ran on mainnet data, which have fixture coverage and
+  which remain unsupported. Replay stops at an unsupported block or mismatch.
+- **Node recovery.** The Rust node executed 321 Hub blocks through 12 forced
+  restarts. In a separate ABCI run, CometBFT v0.38.27 accepted the application
+  hashes for 300 Hub blocks.
+- **Mixed validators.** Two Rust nodes and two Go `gaiad` v29.2.1 nodes
+  agreed on **369 blocks and 537 transactions** in one extended local run.
+  Each transaction appeared once, including five with expected failure codes.
+  All four validators proposed blocks. The network stopped committing with
+  two validators offline, resumed when a third returned, and all four signed
+  again after recovery. [Run the test](#mixed-validator-test).
 
 ## Use
 
-Take the trusted hash from a source other than the RPC server you follow.
+From the repository root, use Rustup with the [pinned toolchain](rust-toolchain.toml).
+The recorded verifier tests need no live RPC server, snapshot or signing key.
 
 ```sh
-cargo build --release
-target/release/gaia-rs follow --rpc https://cosmos-rpc.publicnode.com \
-  --trust-height <height> --trust-hash <header hash> --blocks 100
-target/release/gaia-rs stores --rpc https://cosmos-rpc.publicnode.com \
-  --trust-height <recent height> --trust-hash <header hash>
+cargo test --locked -p gaia-verify --test recorded
 ```
 
-Pass a Go node's snapshot archive directly to the restore command.
+Building the full CLI requires a C++ compiler and libclang for RocksDB.
+HTTPS requests use the system `curl`.
+
+```sh
+cargo build --release --locked -p gaia-rs
+./target/release/gaia-rs --help
+```
+
+### Verify blocks and state
+
+Set `HEIGHT` to a recent Hub height H and `HASH` to its 32-byte header
+hash in hex, obtained independently of the RPC server. The default trust
+period is 14 days, shorter than the Hub's 21-day unbonding period. The
+default clock drift allowance is 10 seconds (`--max-clock-drift-secs`).
+
+```sh
+gaia_at_checkpoint() {
+  ./target/release/gaia-rs "$@" \
+    --rpc "${HUB_RPC:-https://cosmos-rpc.publicnode.com}" \
+    --trust-height "${HEIGHT:?set HEIGHT}" --trust-hash "${HASH:?set HASH}"
+}
+
+gaia_at_checkpoint follow --blocks 2
+gaia_at_checkpoint stores
+```
+
+`follow` verifies validator signatures, block parts and the commitments to
+transactions, the last commit, evidence, results and consensus parameters.
+Omit `--blocks` to keep following the tip. `stores` needs historical proofs
+at H and the signed header at H + 1, which commits to the state at H.
+For rate-limited archives, add `--rpc-interval-ms 1500` to any
+`gaia_at_checkpoint` invocation to space requests by at least 1.5 seconds.
+
+### Restore and replay
+
+Choose a `gaiad` snapshot at H. Use the same `HEIGHT` and `HASH` as above
+and a new directory for the restored state.
 
 ```sh
 gaiad snapshots list
-gaiad snapshots dump <height> 3 --output snapshot.tar.gz
-target/release/gaia-rs restore --rpc <url> --trust-height <height> \
-  --trust-hash <header hash> --snapshot snapshot.tar.gz --state state
+gaiad snapshots dump "$HEIGHT" 3 --output snapshot.tar.gz
+gaia_at_checkpoint restore --snapshot snapshot.tar.gz --state hub-state
 ```
 
-An unpacked directory also works. For archive input, allow disk space
-beside the new state for the numbered chunks. Restore removes the temporary
-chunks after checking the snapshot.
+An unpacked dump also works. For an archive, allow temporary space beside
+the output for its numbered chunks. Restore stages the import privately on
+Linux, macOS and Android. It checks chunk hashes, verifies the Wasm files
+against their on-chain checksums and compares the app hash of all 25
+stores with the verified header before publishing the database.
 
-Replay the following blocks to advance the database.
+Choose either replay or sync for a fresh restore. Both advance the database.
+Keep a copy if you want to try both.
 
 ```sh
-target/release/gaia-rs replay --rpc <url> --trust-height <height> \
-  --trust-hash <header hash> --state state --blocks 100
+gaia_at_checkpoint replay --state hub-state --blocks 100
 ```
 
-`sync` takes the same arguments. It also stores the blocks, in `node` in the directory
-of the state, and executes a block before the next header confirms its app hash. To get
-the blocks from other nodes, name some with `--peer`, to stay connected with them, or
-with `--seed`, to ask them for others. Once it has them all, it follows the validators
-as they agree on new ones, and passes on transactions and evidence against validators.
-With `--listen`, other nodes can connect and get blocks from it:
+To replay H + 1 through H + 100, the RPC server must retain blocks through
+H + 101. Replay recomputes the results that `follow` verifies. It reports
+event differences separately because headers do not commit to events.
+Before another run, set `HEIGHT` to the last committed height and `HASH`
+to its header hash.
+
+### Run the Rust node
+
+On first startup, `sync` needs a checkpoint at the height of the restored
+state. It records blocks and consensus state in `hub-state/node`. On restart
+it uses the saved validator set. It executes and saves a block before
+the next header confirms its app hash.
 
 ```sh
-target/release/gaia-rs sync --rpc <url> --trust-height <height> \
-  --trust-hash <header hash> --state state \
-  --seed <node id>@<host>:26656 --listen tcp://0.0.0.0:26656
+gaia_at_checkpoint sync --state hub-state --blocks 100
 ```
 
-It remembers the nodes that it found in `node/addrbook.json`. With `--peer` alone, it
-does not look for others.
+For P2P sync, set `PEER` to a CometBFT peer address in `id@host:26656`
+form. The node uses the RPC source to bootstrap and fetches blocks from
+peers. The optional local RPC server requires P2P mode.
 
-With `--rpc-listen 127.0.0.1:26657`, clients can ask it for blocks, transactions and
-the state, submit transactions, and subscribe to events, as with a CometBFT node:
+```sh
+gaia_at_checkpoint sync --state hub-state --peer "${PEER:?set PEER}" --rpc-listen 127.0.0.1:26657
+```
+
+Repeat `--peer` for persistent peers. Add `--discover` or use `--seed` to
+find more. The node remembers them in `node/addrbook.json`. Use `--listen`
+to accept inbound P2P connections and serve blocks. Peers exchange votes,
+transactions and evidence.
+
+From another terminal, clients can query state and blocks, submit
+transactions and subscribe to events. Transaction search covers blocks
+executed with RPC indexing enabled. Keep RPC private. It has no TLS,
+CORS, gRPC or genesis document.
 
 ```sh
 gaiad query bank total-supply --node tcp://127.0.0.1:26657
-curl 'http://127.0.0.1:26657/tx_search?query="tx.height>34394000"'
+curl -G http://127.0.0.1:26657/tx_search --data-urlencode 'query="tx.height>34394000"'
 ```
 
-It finds the transactions of the blocks that it executed with this option. There is no
-TLS, CORS or gRPC, and no genesis document. Only let clients connect that you trust not
-to overload it.
+### Run behind Go CometBFT
 
-With `--validator-key` and `--validator-state` it signs as a validator. That is only
-for test networks so far.
+`serve` exposes a separate ABCI socket. Keep it on loopback because
+anyone who can reach it can change the application state.
 
-`gaia-rs start --genesis genesis.json --state state` runs a node of another network that
-goes on from the Hub's state, with the same options. The genesis file has the app hash
-of the state. `crates/gaia-rs/testdata/network.sh` makes such a network of two `gaiad` and
-two gaia-rs validators. It restarts one validator of each kind, compares every
-block and its results, and checks that all four validators proposed blocks
-and each submitted transaction appears exactly once.
-
-Or let a CometBFT node execute new blocks with it. In the home directory of a
-Go node that has no blocks, set `rpc_servers`, `trust_height` and `trust_hash`
-under `[statesync]` in `config.toml`, but leave it disabled, and set
-`type = "nop"` under `[mempool]`. The height is that of the state:
+For an existing restore, use a CometBFT home without blocks. In
+`config.toml` set `rpc_servers`, `trust_height` and `trust_hash` under
+`[statesync]`, leave state sync disabled and set `type = "nop"` under
+`[mempool]`. Set `HEIGHT` to the restored height and `NODE_HOME` to that
+CometBFT home. Bootstrap once, then start the application.
 
 ```sh
-gaiad comet bootstrap-state --height <height> --home <home>
-target/release/gaia-rs serve --state state
-cometbft node --home <home> --proxy_app tcp://127.0.0.1:26658
+gaiad comet bootstrap-state --height "${HEIGHT:?set HEIGHT}" --home "${NODE_HOME:?set NODE_HOME}"
+./target/release/gaia-rs serve --state hub-state
 ```
 
-A node can also get its state from other nodes. Leave out the restore and
-`bootstrap-state`, enable `[statesync]` instead, and start `serve` with
-`--state` naming an empty directory. The node then has that snapshot for others.
-With `--snapshot-interval 1000`, it also makes one of its own state every 1000
-blocks and keeps the latest two (`--snapshot-keep-recent`).
+In another terminal with the same `NODE_HOME`, start the follower.
 
-Keep a copy of the state. CometBFT only finds that an app hash is wrong with the
-next block, when the state is already saved.
+```sh
+cometbft node --home "${NODE_HOME:?set NODE_HOME}" --proxy_app tcp://127.0.0.1:26658
+```
 
-The RPC server must still have the snapshot's height, and the height must be
-less than 14 days old. Building needs `libclang` (for RocksDB).
-
-HTTPS requests use the system `curl`. The local clock must be right to within
-10 seconds (`--max-clock-drift-secs`).
-
-For rate-limited archives, `--rpc-interval-ms 1500` spaces successive
-requests by at least 1.5 seconds, including the transition from checkpoint
-verification to block sync. This option applies to `follow`,
-`stores`, `restore`, `replay` and `sync`. The default is zero.
+For peer state sync, skip restore and bootstrap, enable `[statesync]`
+and point `serve --state` at an empty directory. Go CometBFT handles
+peer state sync. The Rust application checks the incoming snapshot and
+can supply it to other nodes. Add `--snapshot-interval 1000` to create
+a snapshot every 1,000 blocks and keep the latest two by default
+(`--snapshot-keep-recent`). An interrupted installation can reuse a
+published dump after rechecking the same offer against the trusted app
+hash. A different offer at that height cannot replace the dump.
 
 ## Test
 
 ```sh
-cargo test
+cargo test --locked --workspace
 ```
 
-The tests replay recorded mainnet answers and restore small generated
-snapshots, both intact and tampered with. `scripts/record-fixture.py` makes a
-new recording.
+The suite uses [recorded Hub responses](crates/gaia-verify/tests/recorded.rs)
+and generated snapshots, including tampered inputs.
+[record-fixture.py](scripts/record-fixture.py) captures a new recording.
 
-Gaia uses the shared `cosmos-sdk-rs` Comet crates for consensus, execution,
-networking and RPC. See the SDK's
-[instructions for running a CometBFT node](https://github.com/iqlusioninc/cosmos-sdk-rs#running-a-cometbft-node)
-for the mixed Go and Rust validator test. Gaia's own
-`crates/gaia-rs/testdata/network.sh` test runs the Hub application on
-a disposable fork. It restarts both kinds of validator, checks that two
-validators cannot advance the chain and that a third restores progress,
-then submits a transfer through the last validator to rejoin. It requires
-all four to sign blocks after recovery. It compares every block and
-result and checks that each submitted transaction appears exactly once.
-Add `--soak` to pace 512 bank transfers over several minutes.
-Use the test keys from `forkhub` only on this isolated network.
+### Mixed validator test
+
+`start` runs the Rust node on a disposable fork. The genesis file must give
+the existing state's app hash and the next height as `initial_height`.
+Signing requires both `--validator-key` and `--validator-state`. Never
+share a signing key between running nodes.
+
+The [network harness](crates/gaia-rs/testdata/network.sh) needs `gaiad`
+v29.2.1, [forkhub](crates/gaia-rs/testdata/forkhub.go) on `PATH`, Bash,
+Python 3 and the prepared directory described in the script. **Use copies.**
+`forkhub` modifies the Go home, and the [change example](crates/gaia-state/examples/change.rs)
+applies the corresponding writes to the Rust state. Set `FORK_DIR` to that
+directory and `FIRST_HEIGHT` to `initial_height` in `nodes/genesis.json`.
+
+```sh
+crates/gaia-rs/testdata/network.sh gaiad ./target/release/gaia-rs \
+  "${FORK_DIR:?set FORK_DIR}" "${FIRST_HEIGHT:?set FIRST_HEIGHT}" --soak
+```
+
+The harness restarts one node of each implementation, tests loss and
+recovery of quorum, then submits a transfer through the last node to
+rejoin. It [compares every block and result](crates/gaia-rs/testdata/compare.py).
+Omit `--soak` for 40 bank transfers in place of 512 paced transfers.
+
+## Shared components
+
+The [Gaia adapter](crates/gaia-rs/src/gaia.rs) connects the Hub application
+to [cosmos-sdk-rs](https://github.com/iqlusioninc/cosmos-sdk-rs), which
+supplies CometBFT consensus, execution, networking and RPC. Gaia owns
+the module wiring, hooks and transaction handling. The workspace pins
+a [celestia-rs integration revision](docs/roadmap.md#shared-sdk-and-keeper-dependencies)
+for the keepers and uses [go-compat-rs](https://github.com/iqlusioninc/go-compat-rs)
+for Go parsing rules in IBC packets, callback gas limits and Wasm URLs.
+
+[`gaia_state::MODULES`](crates/gaia-state/src/lib.rs) selects Cosmos SDK
+v0.53.9, IBC-Go v10.7.0, packet forwarding v10.6.0, x/evidence v0.2.0,
+wasmd v0.60.11 and token factory v0.53.5. The shared snapshot importer and
+application use the same profile. For a single proven read,
+[`gaia_verify::state::get`](crates/gaia-verify/src/state.rs) checks presence
+or absence against the supplied app hash without opening a database.
 
 ## License
 
