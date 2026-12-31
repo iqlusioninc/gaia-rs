@@ -1,5 +1,6 @@
 //! The queries that contracts make.
 
+use cosmos_sdk_wasmd::bank::{AllBalances, single_coin};
 use cosmwasm_std::{
     BankQuery, Binary, ContractResult, QueryRequest, SystemError, SystemResult, WasmQuery,
 };
@@ -16,20 +17,15 @@ use serde::{Deserialize, Serialize};
 use super::json::check_json;
 use super::request::{Query, Request, parse};
 use super::{
-    Contracts, Failure, FailureKind, GAS_MULTIPLIER, JsonCoin, Result, STORE, bank, charge,
-    distribution, find_contract, get_code, go_json, grpc, instance, is_pinned, no_contract, ports,
-    settle_out_of_gas, setup_cost, staking, storage_prefix, wasm_error,
+    Contracts, Failure, FailureKind, Result, STORE, bank, charge, distribution, find_contract,
+    get_code, go_json, grpc, instance, is_pinned, no_contract, ports, runtime, settle_out_of_gas,
+    setup_cost, staking, storage_prefix, wasm_error,
 };
 use crate::go_json::{Struct, Type};
 use crate::router::Router;
 use crate::{tokenfactory, unsupported};
 
 const MAX_QUERY_DEPTH: u32 = 10;
-
-#[derive(Serialize)]
-struct Amount<T> {
-    amount: T,
-}
 
 #[derive(Serialize)]
 struct ContractInfoResponse {
@@ -68,22 +64,30 @@ pub(super) fn sub_query(
         return Ok(SystemResult::Err(error));
     }
 
-    let limit = GasMeter::new(gas_limit / GAS_MULTIPLIER);
-    let outer = std::mem::replace(&mut ctx.gas, limit);
-    let events = ctx.events.take();
-    let depth = ctx.multistore().depth();
-    ctx.branch();
-    let (result, unwound) = unwind::scope(|| answer(ctx, request));
-    while ctx.multistore().depth() > depth {
-        ctx.multistore().discard_branch();
-    }
-    ctx.events.take();
-    ctx.events.emit_all(events);
-    if unwound == Some(Unwind::OutOfGas) {
-        settle_out_of_gas(&mut ctx.gas);
-    }
-    let used = std::mem::replace(&mut ctx.gas, outer).consumed();
-    charge(ctx, used, "contract sub-query").map_err(|_| BackendError::out_of_gas())?;
+    let (result, unwound) = runtime::subquery(
+        ctx,
+        gas_limit,
+        |ctx, sdk_limit| {
+            let limit = GasMeter::new(sdk_limit);
+            let outer = std::mem::replace(&mut ctx.gas, limit);
+            let events = ctx.events.take();
+            let depth = ctx.multistore().depth();
+            ctx.branch();
+            let (result, unwound) = unwind::scope(|| answer(ctx, request));
+            while ctx.multistore().depth() > depth {
+                ctx.multistore().discard_branch();
+            }
+            ctx.events.take();
+            ctx.events.emit_all(events);
+            if unwound == Some(Unwind::OutOfGas) {
+                settle_out_of_gas(&mut ctx.gas);
+            }
+            let used = std::mem::replace(&mut ctx.gas, outer).consumed();
+            ((result, unwound), used)
+        },
+        charge,
+    )
+    .map_err(|_| BackendError::out_of_gas())?;
 
     match unwound {
         Some(Unwind::OutOfGas) => Err(BackendError::out_of_gas()),
@@ -116,24 +120,30 @@ impl Router<'_> {
                 let address = parse_address(&address)?;
                 let coin = x_bank::get_balance(ctx, &address, &denom)?;
                 check_denom(&denom)?;
-                go_json(&Amount {
-                    amount: JsonCoin::from(&coin),
-                })
+                Ok(single_coin(
+                    &gostr::to_go_bytes(&coin.denom),
+                    &coin.amount.to_string(),
+                ))
             }
             #[expect(deprecated, reason = "older contracts use it")]
             QueryRequest::Bank(BankQuery::AllBalances { address }) => {
                 let address = parse_address(&address)?;
-                let coins = x_bank::get_all_balances(ctx, &address)?;
-                go_json(&Amount {
-                    amount: coins.iter().map(JsonCoin::from).collect::<Vec<_>>(),
-                })
+                // Gaia does not impose a separate byte limit on this query.
+                let mut rows = AllBalances::new(usize::MAX)
+                    .map_err(|e| errors::json_marshal(e.to_string()))?;
+                x_bank::visit_balances(ctx, &address, |denom, amount| {
+                    rows.push(denom, &amount.to_string())
+                        .map_err(|e| errors::json_marshal(e.to_string()))
+                })?;
+                Ok(rows.finish())
             }
             QueryRequest::Bank(BankQuery::Supply { denom }) => {
                 let coin = x_bank::get_supply(ctx, &denom)?;
                 check_denom(&denom)?;
-                go_json(&Amount {
-                    amount: JsonCoin::from(&coin),
-                })
+                Ok(single_coin(
+                    &gostr::to_go_bytes(&coin.denom),
+                    &coin.amount.to_string(),
+                ))
             }
             QueryRequest::Bank(BankQuery::DenomMetadata { denom }) => bank::metadata(ctx, &denom),
             QueryRequest::Bank(BankQuery::AllDenomMetadata { pagination }) => {

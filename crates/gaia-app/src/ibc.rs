@@ -1,7 +1,11 @@
 //! ibc-go v10 core: client updates and packets.
 //!
-//! The shared `x/ibc` ports v8, which reads other keys and so uses another
-//! amount of gas. Its light client, storage and proofs are the same.
+//! Gaia controls the v10 store reads and gas. Pass its host explicitly
+//! when calling shared light client and commitment code.
+
+/// Gaia's host rules apply to messages and queries, including nested client IDs.
+pub(crate) const HOST: cosmos_sdk_ibc::IbcGo =
+    cosmos_sdk_ibc::IbcGo::for_release(crate::MODULES.ibc).expect("Gaia v29 requires an IBC host");
 
 pub(crate) mod clients;
 pub(crate) mod light_clients;
@@ -35,6 +39,7 @@ use celestia_proto::ibc::core::client::v1::{
 pub(crate) use celestia_proto::ibc::core::client::v1::{MsgSubmitMisbehaviour, MsgUpdateClient};
 use celestia_proto::ibc::core::connection::v1::{ConnectionEnd, State as ConnectionState};
 use celestia_proto::ibc::lightclients::tendermint::v1::ClientState as TendermintState;
+use cosmos_sdk_ibc::events::Operation;
 use prost::Message;
 use sdk::context::Checkpoint;
 use sdk::error::go_panic;
@@ -57,7 +62,6 @@ use crate::{interchain, ratelimit, transfer, unsupported};
 
 const STORE: &str = x_ibc::STORE_KEY;
 pub(crate) const TENDERMINT: &str = "07-tendermint";
-const ACKNOWLEDGED: &str = "acknowledge_packet";
 const TIMEOUT: (&str, &str) = (
     "timeout packet verification failed",
     "timeout packet callback failed",
@@ -130,33 +134,7 @@ pub(crate) fn client_type(id: &str) -> Option<&str> {
 
 /// `ParseClientIdentifier`: the client's type.
 fn parse_identifier(id: &str) -> Result<&str> {
-    if id == client::LOCALHOST_CLIENT_ID {
-        return Ok(id);
-    }
-    let invalid = || {
-        let log = format!(
-            "invalid client identifier {id} is not in format: `{{client-type}}-{{N}}`: \
-             invalid identifier"
-        );
-        SdkError::new("host", 2, log)
-    };
-    let is_word = |c: char| c.is_ascii_alphanumeric() || c == '_';
-    let (name, sequence) = id.rsplit_once('-').ok_or_else(invalid)?;
-    let is_valid = name.starts_with(is_word)
-        && name.ends_with(is_word)
-        && name.chars().all(|c| is_word(c) || c == '-')
-        && (1..=20).contains(&sequence.len())
-        && sequence.bytes().all(|c| c.is_ascii_digit());
-    if !is_valid {
-        return Err(invalid());
-    }
-    if sequence.parse::<u64>().is_err() {
-        return Err(x_ibc::errors::unregistered(format!(
-            "failed to parse client identifier sequence: \
-             strconv.ParseUint: parsing \"{sequence}\": value out of range"
-        )));
-    }
-    Ok(name)
+    host::parse_client_identifier(id).map(|(name, _)| name)
 }
 
 /// `exported.Status`. A client in `CosmWasm` can return any text, which ends up
@@ -415,7 +393,7 @@ fn update_tendermint(
     let message = message
         .for_tendermint()
         .ok_or_else(|| client_errors::invalid_client_type(""))?;
-    tm::verify_client_message(ctx, id, &state, message)?;
+    tm::verify_client_message_for(HOST, ctx, id, &state, message)?;
     // Go loads the state again for each step, which costs gas.
     client_state(ctx, id)?;
     let misbehaves = tm::check_for_misbehaviour(ctx, id, message)?;
@@ -519,39 +497,6 @@ pub(crate) fn verifying(value: Option<&[u8]>) -> &'static str {
     }
 }
 
-/// The events of a packet, with its data unless it is acknowledged.
-fn packet_event(name: &str, packet: &Packet, channel: &Channel, ack: Option<&[u8]>) -> [Event; 2] {
-    let connection = channel.connection_hops.first().cloned().unwrap_or_default();
-    let timeout_height = packet.timeout_height.unwrap_or_default();
-    let mut attributes = vec![];
-    if name != ACKNOWLEDGED {
-        attributes.push(("packet_data_hex", hex::encode(&packet.data)));
-    }
-    attributes.extend([
-        ("packet_timeout_height", height::to_string(&timeout_height)),
-        (
-            "packet_timeout_timestamp",
-            packet.timeout_timestamp.to_string(),
-        ),
-        ("packet_sequence", packet.sequence.to_string()),
-        ("packet_src_port", packet.source_port.clone()),
-        ("packet_src_channel", packet.source_channel.clone()),
-        ("packet_dst_port", packet.destination_port.clone()),
-        ("packet_dst_channel", packet.destination_channel.clone()),
-    ]);
-    if let Some(ack) = ack {
-        attributes.push(("packet_ack_hex", hex::encode(ack)));
-    }
-    let order = channel::order_name(channel.ordering).into_owned();
-    attributes.push(("packet_channel_ordering", order));
-    attributes.push(("packet_connection", connection.clone()));
-    attributes.push(("connection_id", connection));
-    [
-        event(name, attributes),
-        event("message", [("module", "ibc_channel")]),
-    ]
-}
-
 fn open_channel(ctx: &mut Context<'_>, port: &str, id: &str) -> Result<Channel> {
     let channel = find_channel(ctx, port, id)?;
     check_open(&channel)?;
@@ -601,7 +546,7 @@ pub(crate) fn send_packet(
     packet.sequence = sequence;
     packet.destination_port = counterparty.port_id;
     packet.destination_channel = counterparty.channel_id;
-    channel::validate_packet(&packet)
+    channel::validate_packet_for(HOST, &packet)
         .map_err(|e| e.wrap("constructed packet failed basic validation"))?;
 
     let client = connection_of(ctx, &channel)?.client_id;
@@ -637,8 +582,12 @@ pub(crate) fn send_packet(
     channel::set_next_sequence_send(ctx, &port, &id, sequence.wrapping_add(1))?;
     let commitment = channel::commit_packet(&packet);
     channel::set_packet_commitment(ctx, &port, &id, sequence, &commitment)?;
-    ctx.events
-        .emit_all(packet_event("send_packet", &packet, &channel, None));
+    ctx.events.emit_all(channel::packet_event_for(
+        HOST,
+        Operation::Send,
+        &packet,
+        &channel,
+    ));
     Ok(packet)
 }
 
@@ -734,7 +683,7 @@ fn settle(
     if commitment.is_empty() {
         return Ok(false);
     }
-    if channel::ack_marshalling_mismatch(&msg.acknowledgement) {
+    if channel::ack_marshalling_mismatch_for(HOST, &msg.acknowledgement) {
         return Err(channel_errors::invalid_acknowledgement(
             "acknowledgement marshalling error",
         ));
@@ -773,8 +722,12 @@ fn settle(
         STORE,
         &host::packet_commitment_key(port, id, packet.sequence),
     )?;
-    ctx.events
-        .emit_all(packet_event(ACKNOWLEDGED, packet, &channel, None));
+    ctx.events.emit_all(channel::packet_event_for(
+        HOST,
+        Operation::Acknowledge,
+        packet,
+        &channel,
+    ));
     Ok(true)
 }
 
@@ -811,35 +764,6 @@ pub(crate) fn acknowledge(
     Ok(MsgAcknowledgementResponse {
         result: ResponseResultType::Success.into(),
     })
-}
-
-/// The events of a packet that timed out.
-fn timeout_event(packet: &Packet, channel: &Channel) -> [Event; 2] {
-    let timeout_height = packet.timeout_height.unwrap_or_default();
-    let attributes = [
-        ("packet_timeout_height", height::to_string(&timeout_height)),
-        (
-            "packet_timeout_timestamp",
-            packet.timeout_timestamp.to_string(),
-        ),
-        ("packet_sequence", packet.sequence.to_string()),
-        ("packet_src_port", packet.source_port.clone()),
-        ("packet_src_channel", packet.source_channel.clone()),
-        ("packet_dst_port", packet.destination_port.clone()),
-        ("packet_dst_channel", packet.destination_channel.clone()),
-        (
-            "connection_id",
-            channel.connection_hops.first().cloned().unwrap_or_default(),
-        ),
-        (
-            "packet_channel_ordering",
-            channel::order_name(channel.ordering).into_owned(),
-        ),
-    ];
-    [
-        event("timeout_packet", attributes),
-        event("message", [("module", "ibc_channel")]),
-    ]
 }
 
 /// The events of an ordered channel that closes as a packet timed out.
@@ -936,7 +860,12 @@ fn give_up(ctx: &mut Context<'_>, packet: &Packet, channel: &mut Channel) -> Res
         channel::set_channel(ctx, port, id, channel)?;
         ctx.events.emit_all(closed_event(packet, channel));
     }
-    ctx.events.emit_all(timeout_event(packet, channel));
+    ctx.events.emit_all(channel::packet_event_for(
+        HOST,
+        Operation::Timeout,
+        packet,
+        channel,
+    ));
     Ok(())
 }
 
@@ -1131,34 +1060,20 @@ fn receive(
 
     let is_new = mark_received(ctx, packet, &channel)?;
     if is_new {
-        ctx.events
-            .emit_all(packet_event("recv_packet", packet, &channel, None));
+        ctx.events.emit_all(channel::packet_event_for(
+            HOST,
+            Operation::Receive,
+            packet,
+            &channel,
+        ));
     }
     Ok(is_new.then_some(channel))
 }
 
-/// `applyReplayProtection`. Returns whether the packet is new.
+/// The v10 application owns the receive event cache. Only dispatch a
+/// packet whose receipt or next sequence was accepted by the keeper.
 fn mark_received(ctx: &mut Context<'_>, packet: &Packet, channel: &Channel) -> Result<bool> {
-    let (port, id) = (&packet.destination_port, &packet.destination_channel);
-    check_start_sequence(ctx, packet)?;
-    if channel.ordering() == Order::Ordered {
-        let next = channel::get_next_sequence_recv(ctx, port, id)?.ok_or_else(|| {
-            channel_errors::sequence_receive_not_found(format!(
-                "destination port: {port}, destination channel: {id}"
-            ))
-        })?;
-        if packet.sequence < next {
-            return Ok(false);
-        }
-        check_order("receive", packet.sequence, next)?;
-        channel::set_next_sequence_recv(ctx, port, id, next.wrapping_add(1))?;
-    } else {
-        if channel::has_packet_receipt(ctx, port, id, packet.sequence)? {
-            return Ok(false);
-        }
-        channel::set_packet_receipt(ctx, port, id, packet.sequence)?;
-    }
-    Ok(true)
+    Ok(channel::mark_received(ctx, packet, channel)? == channel::Outcome::Done)
 }
 
 pub(crate) fn recv_packet(
@@ -1241,7 +1156,8 @@ pub(crate) fn write_acknowledgement(
     }
     let commitment = channel::commit_acknowledgement(ack);
     channel::set_packet_acknowledgement(ctx, port, id, packet.sequence, &commitment)?;
-    let events = packet_event("write_acknowledgement", packet, &channel, Some(ack));
+    let events =
+        channel::packet_event_for(HOST, Operation::WriteAcknowledgement(ack), packet, &channel);
     ctx.events.emit_all(events);
     Ok(())
 }
@@ -1254,6 +1170,109 @@ mod tests {
     use sdk::{ExecMode, Header};
 
     use super::*;
+
+    // Gaia routes by the parsed type, while the store keeps the exact ID.
+    // A sequence overflow has a different ABCI code from a malformed ID.
+    #[test]
+    fn routes_keep_v10_identifier_semantics() {
+        assert_eq!(client_type("09-localhost"), Some("09-localhost"));
+        assert_eq!(client_type("08-wasm-001"), Some("08-wasm"));
+        assert_eq!(
+            client_type("07-tendermint-18446744073709551615"),
+            Some("07-tendermint")
+        );
+        let malformed = parse_identifier("x.y-1").unwrap_err();
+        assert_eq!(malformed.codespace, "host");
+        assert_eq!(malformed.code, 2);
+        let overflow = parse_identifier("08-wasm-18446744073709551616").unwrap_err();
+        assert_eq!(overflow.codespace, "undefined");
+        assert_eq!(overflow.code, 1);
+        assert!(overflow.log.ends_with("value out of range"));
+    }
+
+    fn transfer_packet(size: usize) -> Packet {
+        Packet {
+            source_port: "transfer".into(),
+            source_channel: "channel-0".into(),
+            destination_port: "transfer".into(),
+            destination_channel: "channel-8".into(),
+            sequence: 1,
+            timeout_timestamp: 1,
+            data: vec![0; size],
+            ..Packet::default()
+        }
+    }
+
+    #[test]
+    fn v10_packet_limit_applies_to_received_messages() {
+        crate::configure_shared_crates().unwrap();
+        let receive = |size| {
+            Any::pack(&MsgRecvPacket {
+                packet: Some(transfer_packet(size)),
+                proof_commitment: vec![1],
+                signer: x_auth::bech32(&[7; 20]).unwrap(),
+                ..MsgRecvPacket::default()
+            })
+        };
+        validate_basic(&receive(262_144)).unwrap();
+        let error = validate_basic(&receive(262_145)).unwrap_err();
+        assert_eq!(error.code, 13);
+        assert_eq!(
+            error.log,
+            "packet data bytes cannot exceed 262144 bytes: invalid packet"
+        );
+    }
+
+    #[test]
+    fn v10_packet_limit_precedes_connection_lookup_on_send() {
+        let mut stores = MultiStore::new();
+        stores.mount(STORE, Kind::Iavl).unwrap();
+        let ctx = &mut Context::new(&mut stores, Header::default(), ExecMode::Finalize);
+        let contracts = Contracts::new(std::path::PathBuf::new());
+        let packet = transfer_packet(262_145);
+        let channel = Channel {
+            state: State::Open.into(),
+            ordering: Order::Unordered.into(),
+            counterparty: Some(Counterparty {
+                port_id: packet.destination_port.clone(),
+                channel_id: packet.destination_channel.clone(),
+            }),
+            connection_hops: vec!["connection-2".into()],
+            ..Channel::default()
+        };
+        channel::set_channel(ctx, "transfer", "channel-0", &channel).unwrap();
+        channel::set_next_sequence_send(ctx, "transfer", "channel-0", 1).unwrap();
+        let error = send_packet(ctx, &contracts, packet).unwrap_err();
+        assert_eq!(error.code, 13);
+        assert!(error.log.starts_with(
+            "constructed packet failed basic validation: packet data bytes cannot exceed"
+        ));
+        assert_eq!(
+            channel::get_next_sequence_send(ctx, "transfer", "channel-0").unwrap(),
+            Some(1)
+        );
+        assert!(ctx.events.take().is_empty());
+    }
+
+    #[test]
+    fn packet_replay_uses_pending_receipts_and_leaves_events_to_the_router() {
+        let mut stores = MultiStore::new();
+        stores.mount(STORE, Kind::Iavl).unwrap();
+        let ctx = &mut Context::new(&mut stores, Header::default(), ExecMode::Finalize);
+        let packet = transfer_packet(1);
+        let mut channel = Channel {
+            ordering: Order::Unordered.into(),
+            ..Channel::default()
+        };
+        assert!(mark_received(ctx, &packet, &channel).unwrap());
+        assert!(!mark_received(ctx, &packet, &channel).unwrap());
+        let key = host::recv_start_sequence_key("transfer", "channel-8");
+        ctx.set(STORE, key, 2_u64.to_be_bytes().to_vec()).unwrap();
+        assert_eq!(mark_received(ctx, &packet, &channel).unwrap_err().code, 19);
+        channel.ordering = Order::Ordered.into();
+        assert_eq!(mark_received(ctx, &packet, &channel).unwrap_err().code, 19);
+        assert!(ctx.events.take().is_empty());
+    }
 
     #[test]
     fn a_client_can_have_a_list_of_relayers() {
@@ -1273,6 +1292,92 @@ mod tests {
         check_relayer(ctx, "08-wasm-8", &other).unwrap();
         let error = check_relayer(ctx, "08-wasm-7", &other).unwrap_err();
         assert_eq!((error.codespace, error.code), ("ibc", 2));
+    }
+
+    // Exercise the post-verification keeper calls on the same store Gaia
+    // uses for v10. The signed-header verifier runs earlier in update_tendermint.
+    #[test]
+    fn inserting_a_consensus_state_keeps_the_newer_client_tip() {
+        use celestia_core_proto::tendermint::types as core;
+        use celestia_proto::ibc::lightclients::tendermint::v1::Header as IbcHeader;
+        use protobuf_wkt::{Duration, Timestamp};
+
+        crate::configure_shared_crates().unwrap();
+        let mut stores = MultiStore::new();
+        stores.mount(STORE, Kind::Iavl).unwrap();
+        let time = |nanos| Timestamp { seconds: 0, nanos };
+        let height = |revision_height| Height {
+            revision_number: 5,
+            revision_height,
+        };
+        let header = Header {
+            chain_id: "host-9".into(),
+            height: 64,
+            time: time(555),
+            ..Header::default()
+        };
+        let ctx = &mut Context::new(&mut stores, header, ExecMode::Finalize);
+        let id = "07-tendermint-1";
+        let mut state = TendermintState {
+            chain_id: "remote-5".into(),
+            trusting_period: Some(Duration {
+                seconds: 3600,
+                nanos: 0,
+            }),
+            latest_height: Some(height(10)),
+            ..Default::default()
+        };
+        let candidate = |h, nanos| {
+            tm::ClientMessage::Header(Box::new(IbcHeader {
+                signed_header: Some(core::SignedHeader {
+                    header: Some(core::Header {
+                        chain_id: "remote-5".into(),
+                        height: h,
+                        time: Some(time(nanos)),
+                        app_hash: vec![1; 32],
+                        next_validators_hash: vec![2; 32],
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }))
+        };
+        for (h, nanos) in [(10, 100), (30, 300)] {
+            tm::update_state(ctx, id, &state, &candidate(h, nanos)).unwrap();
+            state = client_state(ctx, id).unwrap();
+        }
+        for nanos in [100, 300] {
+            assert!(tm::check_for_misbehaviour(ctx, id, &candidate(20, nanos)).unwrap());
+        }
+        let gap = candidate(20, 200);
+        assert!(!tm::check_for_misbehaviour(ctx, id, &gap).unwrap());
+        let written = tm::update_state(ctx, id, &state, &gap).unwrap();
+        assert_eq!(written, vec![height(20)]);
+        assert_eq!(
+            client_state(ctx, id).unwrap().latest_height,
+            Some(height(30))
+        );
+        assert_eq!(
+            tm::get_processed_time(ctx, id, &height(20)).unwrap(),
+            Some(555)
+        );
+        let processed = Height {
+            revision_number: 9,
+            revision_height: 64,
+        };
+        assert_eq!(
+            tm::get_processed_height(ctx, id, &height(20)).unwrap(),
+            Some(processed)
+        );
+        ctx.header.time = time(777);
+        assert!(!tm::check_for_misbehaviour(ctx, id, &gap).unwrap());
+        tm::update_state(ctx, id, &state, &gap).unwrap();
+        assert_eq!(
+            tm::get_processed_time(ctx, id, &height(20)).unwrap(),
+            Some(555)
+        );
+        assert!(tm::check_for_misbehaviour(ctx, id, &candidate(20, 201)).unwrap());
     }
 
     #[test]

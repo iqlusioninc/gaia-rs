@@ -9,21 +9,24 @@
 use std::fs;
 use std::io::Write as _;
 use std::path::Path;
+#[cfg(feature = "sync")]
 use std::sync::atomic::AtomicBool;
 
+use cosmos_sdk_snapshots::wire::proto::snapshot_item::Item;
+use cosmos_sdk_snapshots::wire::proto::{
+    Metadata, Snapshot, SnapshotExtensionMeta, SnapshotExtensionPayload, SnapshotItem,
+};
 use flate2::Compression;
 use flate2::write::{GzEncoder, ZlibEncoder};
+#[cfg(feature = "sync")]
 use gaia_state::{
-    Added, DESCRIPTOR_FILE, Incoming, Refusal, Source, open, open_database, prune_snapshots,
-    restore, snapshot_chunk, snapshots as list,
+    Added, Incoming, Refusal, Source, open_database, prune_snapshots, snapshot_chunk,
+    snapshots as list,
 };
+use gaia_state::{DESCRIPTOR_FILE, open, restore};
 use multistore::{Store, StoreKind};
 use prost::Message as _;
 use sha2::{Digest as _, Sha256};
-use snapshots::proto::snapshot_item::Item;
-use snapshots::proto::{
-    Metadata, Snapshot, SnapshotExtensionMeta, SnapshotExtensionPayload, SnapshotItem,
-};
 
 const STORES: [&str; 4] = ["08-wasm", "bank", "params", "wasm"];
 const CONTRACT: &[u8] = b"contract";
@@ -79,7 +82,7 @@ fn code_items(name: &str, code: &[u8]) -> [Item; 2] {
 fn dump(store: &Store, extensions: &[Item], dir: &Path) {
     let height = u64::try_from(store.version()).unwrap();
     let mut items = Vec::new();
-    snapshots::write_items(store, height, &mut items).unwrap();
+    cosmos_sdk_restore::export::write_items(store, height, &mut items).unwrap();
     for item in extensions {
         let item = SnapshotItem {
             item: Some(item.clone()),
@@ -125,9 +128,9 @@ fn restores_and_continues_the_chain() {
     assert_eq!(restored.commit, source.last_commit_id().unwrap());
     assert_eq!(restored.nodes["params"], 0);
     assert!(restored.nodes["bank"] > 400);
-    let code = fs::read(state.join("wasm").join(hex::encode(sha256(CONTRACT))));
+    let code = gaia_state::read_code(&state, "wasm", &sha256(CONTRACT));
     assert_eq!(code.unwrap(), CONTRACT);
-    let code = fs::read(state.join("08-wasm").join(hex::encode(sha256(CLIENT))));
+    let code = gaia_state::read_code(&state, "08-wasm", &sha256(CLIENT));
     assert_eq!(code.unwrap(), CLIENT);
 
     // The next commit has the same hash as on the node that never restored.
@@ -143,6 +146,28 @@ fn restores_and_continues_the_chain() {
         source.last_commit_id().unwrap(),
         copy.last_commit_id().unwrap()
     );
+}
+
+#[test]
+fn offline_import_preserves_roots_with_a_different_cache_and_code_limit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (dir, state) = (tmp.path().join("snapshot"), tmp.path().join("state"));
+    let source = source();
+    dump(&source, &all_code(), &dir);
+    let commit = source.last_commit_id().unwrap();
+    let options = multistore::StoreOptions {
+        node_cache_size: 16,
+        value_cache_size: 0,
+        ..gaia_state::store_options()
+    };
+    let imported =
+        gaia_state::restore_with_options(&dir, 4, &commit.hash, &STORES, &state, options).unwrap();
+    assert_eq!(imported.commit, commit);
+    let reopened = open(&state, &STORES).unwrap();
+    assert_eq!(reopened.working_hash().unwrap(), commit.hash);
+    let read = |limit| gaia_state::read_code_with_limit(&state, "wasm", &sha256(CONTRACT), limit);
+    assert!(read(CONTRACT.len() - 1).is_err());
+    assert_eq!(read(CONTRACT.len()).unwrap(), CONTRACT);
 }
 
 #[test]
@@ -185,7 +210,7 @@ fn rejects_bad_snapshots_and_leaves_nothing() {
             &STORES,
         ),
         (
-            "extra bytes after code",
+            "extra bytes after gzip extension",
             &trailing,
             none,
             4,
@@ -251,6 +276,7 @@ fn does_not_overwrite_a_state() {
     assert!(error.to_string().contains("already exists"));
 }
 
+#[cfg(feature = "sync")]
 /// A state directory with a snapshot for others, and its app hash.
 fn node_with_snapshot(state: &Path) -> [u8; 32] {
     let source = source();
@@ -259,12 +285,16 @@ fn node_with_snapshot(state: &Path) -> [u8; 32] {
     source.last_commit_id().unwrap().hash
 }
 
+#[cfg(feature = "sync")]
 /// Gives the snapshot of `from` to `to`, as nodes do.
 fn send(from: &Path, to: &Path) -> Incoming {
     let [offered] = list(from).unwrap().try_into().unwrap();
     let (height, format, chunks) = (offered.height, offered.format, offered.chunks);
     let mut incoming = Incoming::new(to, offered).unwrap().unwrap();
     assert_eq!(incoming.add(b"other").unwrap(), Added::Wrong);
+    let first = snapshot_chunk(from, height, format, 0).unwrap().unwrap();
+    assert_eq!(incoming.add_at(1, &first).unwrap(), Added::Wrong);
+    assert!(!to.join("snapshots/incoming/0").exists());
     assert!(incoming.restore(&[], &STORES).is_err());
     for index in 0..chunks {
         let chunk = snapshot_chunk(from, height, format, index).unwrap();
@@ -278,6 +308,7 @@ fn send(from: &Path, to: &Path) -> Incoming {
     incoming
 }
 
+#[cfg(feature = "sync")]
 #[test]
 fn syncs_from_another_node() {
     let tmp = tempfile::tempdir().unwrap();
@@ -291,7 +322,7 @@ fn syncs_from_another_node() {
     fs::write(to.join("snapshots/incoming/99"), b"old").unwrap();
     assert_eq!(list(&to).unwrap(), []);
 
-    let incoming = send(&from, &to);
+    let mut incoming = send(&from, &to);
     let restored = incoming.restore(&app_hash, &STORES).unwrap();
     assert_eq!(list(&to).unwrap(), []);
     incoming.install().unwrap();
@@ -305,12 +336,13 @@ fn syncs_from_another_node() {
     assert!(!to.join("snapshots/4/99").exists());
 }
 
+#[cfg(feature = "sync")]
 #[test]
 fn refuses_snapshots_of_other_nodes() {
     let tmp = tempfile::tempdir().unwrap();
     let (from, to) = (tmp.path().join("from"), tmp.path().join("to"));
     let _ = node_with_snapshot(&from);
-    let incoming = send(&from, &to);
+    let mut incoming = send(&from, &to);
     assert!(incoming.restore(&[0; 32], &STORES).is_err());
     incoming.discard().unwrap();
     assert_eq!(fs::read_dir(to.join("snapshots")).unwrap().count(), 0);
@@ -330,7 +362,95 @@ fn refuses_snapshots_of_other_nodes() {
     }
 }
 
+#[cfg(feature = "sync")]
+#[test]
+fn checked_chunks_are_required_for_serving_and_installation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (from, to) = (tmp.path().join("from"), tmp.path().join("to"));
+    let _ = node_with_snapshot(&from);
+    let [mut offer] = list(&from).unwrap().try_into().unwrap();
+    let incoming = Incoming::new(&to, offer.clone()).unwrap().unwrap();
+    fs::create_dir_all(to.join("wasm")).unwrap();
+    fs::write(to.join("wasm/marker"), b"keep").unwrap();
+    assert!(incoming.install().is_err());
+    assert_eq!(fs::read(to.join("wasm/marker")).unwrap(), b"keep");
+
+    let dir = from.join("snapshots/4");
+    fs::write(dir.join(offer.chunks.to_string()), b"extra").unwrap();
+    assert_eq!(
+        snapshot_chunk(&from, 4, offer.format, offer.chunks).unwrap(),
+        None
+    );
+    fs::write(dir.join("0"), b"changed").unwrap();
+    assert!(snapshot_chunk(&from, 4, offer.format, 0).is_err());
+
+    offer.chunks = 16_385;
+    offer.metadata = Metadata {
+        chunk_hashes: vec![vec![0; 32]; 16_385],
+    }
+    .encode_to_vec();
+    assert!(matches!(
+        Incoming::new(&to, offer).unwrap(),
+        Err(Refusal::Invalid(_))
+    ));
+}
+
+#[test]
+fn loading_code_checks_the_file_again_after_restore() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state = tmp.path();
+    let digest = sha256(CONTRACT);
+    let path = state.join("wasm").join(hex::encode(digest));
+    fs::create_dir(state.join("wasm")).unwrap();
+    fs::write(&path, CLIENT).unwrap();
+    let error = gaia_state::read_code(state, "wasm", &digest).unwrap_err();
+    assert!(error.to_string().contains("wasm code checksum mismatch"));
+    fs::File::create(&path)
+        .unwrap()
+        .set_len((64 << 20) + 1)
+        .unwrap();
+    let error = gaia_state::read_code(state, "wasm", &digest).unwrap_err();
+    assert!(error.to_string().contains("file size"));
+    let raised = gaia_state::read_code_with_limit(state, "wasm", &digest, usize::MAX).unwrap_err();
+    assert!(raised.to_string().contains("file size"));
+    fs::write(&path, CONTRACT).unwrap();
+    assert!(gaia_state::read_code(state, "wasm/.", &digest).is_err());
+    assert_eq!(
+        gaia_state::read_code(state, "wasm", &digest).unwrap(),
+        CONTRACT
+    );
+    #[cfg(unix)]
+    {
+        let other = state.join("original");
+        fs::rename(&path, &other).unwrap();
+        std::os::unix::fs::symlink(other, &path).unwrap();
+        assert!(gaia_state::read_code(state, "wasm", &digest).is_err());
+    }
+}
+
+#[test]
+fn sdk_adapter_rejects_incompatible_dump_formats_before_opening_the_input() {
+    use cosmos_sdk_version::{CelestiaSdk, SdkVersion};
+
+    let parent = tempfile::tempdir().unwrap();
+    let state = parent.path().join("state");
+    let err = gaia_state::restore_for_sdk(
+        SdkVersion::Celestia(CelestiaSdk::V0_46),
+        &parent.path().join("absent"),
+        4,
+        &[0; 32],
+        &STORES,
+        &state,
+        gaia_state::store_options(),
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("unexpected snapshot format 3"));
+    assert!(!state.exists());
+    assert_eq!(gaia_state::SDK_VERSION, SdkVersion::UpstreamV0_53_9);
+}
+
 /// Puts the code that [`source`] refers to into a state directory.
+#[cfg(feature = "sync")]
 fn write_code(state: &Path) {
     for (name, code) in [("08-wasm", CLIENT), ("wasm", CONTRACT)] {
         fs::create_dir_all(state.join(name)).unwrap();
@@ -338,6 +458,7 @@ fn write_code(state: &Path) {
     }
 }
 
+#[cfg(feature = "sync")]
 #[test]
 fn makes_snapshots_that_can_be_restored() {
     let tmp = tempfile::tempdir().unwrap();
@@ -355,7 +476,12 @@ fn makes_snapshots_that_can_be_restored() {
     let made = made.make(&state, &go).unwrap();
     assert_eq!((made.height, made.format), (4, 3));
     assert_eq!(list(&state).unwrap(), [made]);
-    assert!(!state.join("making").exists());
+    assert!(fs::read_dir(state.join("snapshots")).unwrap().all(|e| {
+        !e.unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".sdk-dump-")
+    }));
     let restored = restore(&state.join("snapshots/4"), 4, &commit.hash, &STORES, &copy).unwrap();
     assert_eq!(restored.commit, commit);
     for name in ["08-wasm", "wasm"] {
@@ -373,6 +499,7 @@ fn makes_snapshots_that_can_be_restored() {
     assert_eq!(heights(), [5]);
 }
 
+#[cfg(feature = "sync")]
 #[test]
 fn leaves_nothing_of_a_snapshot_that_failed() {
     let tmp = tempfile::tempdir().unwrap();
@@ -386,5 +513,107 @@ fn leaves_nothing_of_a_snapshot_that_failed() {
     fs::remove_file(code).unwrap();
     assert!(source.make(state, &AtomicBool::new(false)).is_err());
     assert!(list(state).unwrap().is_empty());
-    assert!(!state.join("making").exists());
+    assert!(fs::read_dir(state.join("snapshots")).unwrap().all(|e| {
+        !e.unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".sdk-dump-")
+    }));
+}
+
+#[cfg(feature = "sync")]
+#[test]
+fn snapshot_never_replaces_an_occupied_height() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state = tmp.path();
+    write_code(state);
+    let store = source();
+    let dest = state.join("snapshots").join(store.version().to_string());
+    fs::create_dir_all(&dest).unwrap();
+    fs::write(dest.join("marker"), b"keep").unwrap();
+    let writer = Source::new(&store).unwrap();
+    assert!(writer.make(state, &AtomicBool::new(false)).is_err());
+    assert_eq!(fs::read(dest.join("marker")).unwrap(), b"keep");
+    assert!(list(state).unwrap().is_empty());
+}
+
+#[cfg(feature = "sync")]
+#[test]
+fn simultaneous_offers_use_distinct_staging_directories() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (from, to) = (tmp.path().join("from"), tmp.path().join("to"));
+    let root = node_with_snapshot(&from);
+    let mut first = send(&from, &to);
+    let mut other = send(&from, &to);
+    first.restore(&root, &STORES).unwrap();
+    other.restore(&root, &STORES).unwrap();
+    first.install().unwrap();
+    fs::write(to.join("wasm/marker"), b"first").unwrap();
+    assert!(other.install().is_err());
+    assert_eq!(fs::read(to.join("wasm/marker")).unwrap(), b"first");
+    assert_eq!(list(&to).unwrap(), list(&from).unwrap());
+    let [offer] = list(&from).unwrap().try_into().unwrap();
+    assert!(matches!(
+        Incoming::new(&to, offer).unwrap(),
+        Err(Refusal::Invalid(_))
+    ));
+    assert_eq!(
+        open(&to, &STORES).unwrap().last_commit_id().unwrap().hash,
+        root
+    );
+}
+
+#[cfg(feature = "sync")]
+#[test]
+fn restarts_after_publication_before_the_database_rename() {
+    let tmp = tempfile::tempdir().unwrap();
+    let to = tmp.path().join("interrupted");
+    let root = node_with_snapshot(&to);
+    // The node opens an empty database to answer Info on restart.
+    drop(open_database(&to).unwrap());
+    let marker = to.join("snapshots/4/first");
+    fs::write(&marker, b"keep").unwrap();
+    let [offer] = list(&to).unwrap().try_into().unwrap();
+    let mut different = offer.clone();
+    different.hash[0] ^= 1;
+    assert!(matches!(
+        Incoming::for_empty_node(&to, different).unwrap(),
+        Err(Refusal::Invalid(_))
+    ));
+    let retry = || {
+        let mut incoming = Incoming::for_empty_node(&to, offer.clone())
+            .unwrap()
+            .unwrap();
+        assert_eq!(incoming.add(b"bad").unwrap(), Added::Wrong);
+        for index in 0..offer.chunks {
+            let chunk = snapshot_chunk(&to, offer.height, offer.format, index)
+                .unwrap()
+                .unwrap();
+            let expected = if index + 1 == offer.chunks {
+                Added::Last
+            } else {
+                Added::More
+            };
+            assert_eq!(incoming.add_at(index, &chunk).unwrap(), expected);
+        }
+        incoming
+    };
+    let mut untrusted = retry();
+    assert!(untrusted.restore(&[0; 32], &STORES).is_err());
+    untrusted.discard().unwrap();
+    let mut first = retry();
+    let mut other = retry();
+    first.restore(&root, &STORES).unwrap();
+    other.restore(&root, &STORES).unwrap();
+    first.install().unwrap();
+    let live = to.join("wasm/live");
+    fs::write(&live, b"live").unwrap();
+    assert!(other.install().is_err());
+    assert_eq!(fs::read(live).unwrap(), b"live");
+    assert_eq!(fs::read(marker).unwrap(), b"keep");
+    assert_eq!(list(&to).unwrap(), [offer]);
+    assert_eq!(
+        open(&to, &STORES).unwrap().last_commit_id().unwrap().hash,
+        root
+    );
 }

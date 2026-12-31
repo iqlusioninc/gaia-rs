@@ -164,23 +164,15 @@ pub(crate) fn acknowledge_packet(
 /// Only an acknowledgement of a success, as Go encodes it, is one of a packet
 /// that was received.
 fn check_acknowledgement(ack: &AckResponse, bytes: &[u8]) -> Result<()> {
-    let (expected, is_success) = match ack {
-        AckResponse::Result(result) => {
-            let result = cosmwasm_std::Binary::new(result.clone()).to_base64();
-            (format!(r#"{{"result":"{result}"}}"#), true)
-        }
-        AckResponse::Error(error) => (format!(r#"{{"error":{}}}"#, escape_string(error)), false),
-        AckResponse::Empty => ("{}".into(), false),
-    };
-    let expected = gostr::to_go_bytes(&expected);
-    if *expected != *bytes {
+    let expected = x_ibc::channel::marshal_acknowledgement_go(ack, false);
+    if expected != bytes {
         return Err(invalid_type(format!(
             "acknowledgement did not marshal to expected bytes: {} ≠ {}",
             hex::encode_upper(expected),
             hex::encode_upper(bytes)
         )));
     }
-    if !is_success {
+    if !ack.success() {
         return Err(invalid_request(
             "cannot pass in a custom error acknowledgement with IBC v2",
         ));

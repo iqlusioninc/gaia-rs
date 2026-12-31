@@ -4,6 +4,7 @@
 
 use celestia_proto::cosmos::bank::v1beta1::Params;
 use celestia_proto::ibc::core::channel::v1::{Channel, Counterparty, Packet, State};
+use cosmos_sdk_wasmd::submessage::LimitedGas;
 use kvstore::unwind::{self, Unwind};
 use sdk::coins::Coin as SdkCoin;
 use sdk::store::{Kind, MultiStore};
@@ -123,7 +124,7 @@ fn with_contract<T>(response: &str, run: impl FnOnce(&mut Context<'_>, Router<'_
             creator: bech32(&SENDER),
             ..CodeInfo::default()
         };
-        ctx.set(STORE, code_key(1, 5), info.encode_to_vec())
+        ctx.set(STORE, wasmd::code_key(5), info.encode_to_vec())
             .unwrap();
         let info = ContractInfo {
             code_id: 5,
@@ -175,6 +176,93 @@ fn with_chain<T>(run: impl FnOnce(&mut Context<'_>, &Contracts) -> T) -> T {
     ctx.set(STORE, [0x10], params.encode_to_vec()).unwrap();
     ctx.events.take();
     run(ctx, &Contracts::new(dir.path().to_owned()))
+}
+
+#[test]
+fn bank_query_bytes_follow_wasmd_in_raw_key_order() {
+    with_chain(|ctx, contracts| {
+        let query = |ctx: &mut Context<'_>, value: serde_json::Value| {
+            let raw = serde_json::to_vec(&serde_json::json!({"bank":value})).unwrap();
+            let request = super::request::parse(&raw).unwrap();
+            Router::new(contracts, Some(0), 9)
+                .answer(ctx, &CONTRACT, request)
+                .unwrap()
+        };
+        let owner = bech32(&SENDER);
+        assert_eq!(
+            query(
+                ctx,
+                serde_json::json!({"all_balances":{"address":bech32(&RECIPIENT)}})
+            ),
+            br#"{"amount":[]}"#
+        );
+        assert_eq!(
+            query(
+                ctx,
+                serde_json::json!({"balance":{"address":owner,"denom":"uatom"}})
+            ),
+            br#"{"amount":{"denom":"uatom","amount":"100"}}"#
+        );
+        // Exercise Go string quoting on a raw keeper key, separately
+        // from the validation of a denomination supplied by a contract.
+        let mut key = x_bank::balance_key(&SENDER, "x_y");
+        let pos = key.len() - 2;
+        key[pos] = 0xff;
+        ctx.set(x_bank::STORE_KEY, key, b"9".to_vec()).unwrap();
+        assert_eq!(
+            query(ctx, serde_json::json!({"all_balances":{"address":owner}})),
+            br#"{"amount":[{"denom":"uatom","amount":"100"},{"denom":"x\ufffdy","amount":"9"}]}"#
+        );
+    });
+}
+
+// Gaia v29's CustomQuerier through wasmd QueryHandler and wasmvm RustQuery.
+// The SDK accepts 1..=255 address bytes, and a full denom keeps the spelling
+// supplied by the contract. The returned failures expose only codespace and code.
+#[test]
+fn full_denom_queries_preserve_gaia_addresses_and_redact_errors() {
+    use cosmwasm_std::{ContractResult, SystemResult};
+
+    with_chain(|ctx, contracts| {
+        let run = |ctx: &mut Context<'_>, creator: &str, subdenom: &str| {
+            let request = serde_json::json!({
+                "custom": {
+                    "full_denom": {"creator_addr": creator, "subdenom": subdenom}
+                }
+            });
+            let raw = serde_json::to_vec(&request).unwrap();
+            query::sub_query(ctx, &raw, 1_000_000_000, |child, query| {
+                Router::new(contracts, Some(0), 9).answer(child, &CONTRACT, query)
+            })
+            .unwrap()
+        };
+        let valid = bech32(&[0; 20]);
+        for creator in [bech32(&[0; 11]), valid.to_ascii_uppercase()] {
+            let value = format!(r#"{{"denom":"factory/{creator}/unit"}}"#);
+            assert_eq!(
+                run(ctx, &creator, "unit"),
+                SystemResult::Ok(ContractResult::Ok(Binary::from(value.as_bytes())))
+            );
+        }
+        let too_long = bech32(&[0; 256]);
+        let subdenom = "x".repeat(45);
+        for (creator, sub, error) in [
+            ("not-bech32", "unit", "codespace: undefined, code: 1"),
+            (too_long.as_str(), "unit", "codespace: sdk, code: 9"),
+            (
+                &valid,
+                subdenom.as_str(),
+                "codespace: tokenfactory, code: 8",
+            ),
+            (&valid, "bad!", "codespace: undefined, code: 1"),
+        ] {
+            assert_eq!(
+                run(ctx, creator, sub),
+                SystemResult::Ok(ContractResult::Err(error.to_owned())),
+                "{creator} {sub}"
+            );
+        }
+    });
 }
 
 fn balance(ctx: &mut Context<'_>, address: &[u8]) -> String {
@@ -247,6 +335,46 @@ fn does_not_exceed_the_limit_when_the_vm_reaches_it() {
     assert!(unwound.is_some());
     assert_eq!(settle_out_of_gas(&mut meter), (AT_THE_LIMIT, 100));
     assert_eq!(meter.consumed(), 100);
+}
+
+#[test]
+fn contract_events_preserve_duplicate_keys_and_keeper_errors() {
+    let attribute = |key: &str, value: &str| Attribute {
+        key: key.into(),
+        value: value.into(),
+    };
+    let fields = [attribute(" k ", "  "), attribute("k", " v ")];
+    let mut events = Vec::new();
+    emit_events("owner", &fields, &[], |event| events.push(event)).unwrap();
+    assert_eq!(events.len(), 1);
+    let emitted = &events[0];
+    assert_eq!(emitted.r#type, "wasm");
+    let pairs = emitted
+        .attributes
+        .iter()
+        .map(|a| (a.key.as_str(), a.value.as_str()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        pairs,
+        [("_contract_address", "owner"), ("k", ""), ("k", "v")]
+    );
+    for (key, text) in [
+        ("  ", "Empty attribute key. Value:  x "),
+        (
+            " _custom",
+            "Attribute key starts with reserved prefix _: '_custom'",
+        ),
+    ] {
+        events.clear();
+        let failure = emit_events("owner", &[attribute(key, " x ")], &[], |event| {
+            events.push(event)
+        })
+        .unwrap_err();
+        assert!(events.is_empty());
+        assert!(matches!(failure.kind, FailureKind::Redacted));
+        assert_eq!(failure.error.code, 21);
+        assert!(failure.error.log.contains(text));
+    }
 }
 
 #[test]
@@ -662,7 +790,7 @@ fn governance_pins_codes() {
         assert!(ctx.gas.consumed() - before > 500_000);
         let attributes = pairs(&[("code_id", "2")]);
         assert_eq!(only_event(ctx), ("pin_code".into(), attributes.clone()));
-        assert_eq!(stored(ctx, 7), [(code_key(7, two), vec![1])]);
+        assert_eq!(stored(ctx, 7), [(wasmd::pin_key(two), vec![1])]);
         let [plain, pinned] = [one, two].map(|id| setup_cost(ctx, id).unwrap());
         assert_eq!((plain, pinned), (60_000, 2_000));
 
@@ -1192,5 +1320,223 @@ fn callbacks_have_their_own_gas_limit() {
         assert!(matches!(unwound, Some(Unwind::OutOfGas)));
         settle_out_of_gas(&mut ctx.gas);
         assert_eq!(ctx.gas.consumed(), 50_000);
+    });
+}
+
+// All three values come from the Gaia v29 keeper's runtime gas conversions.
+#[test]
+fn runtime_gas_matches_the_gaia_keeper_boundaries() {
+    with_chain(|ctx, _| {
+        ctx.gas = GasMeter::new(u64::MAX / 2);
+        ctx.gas.consume(3, "setup").unwrap();
+        assert_eq!(vm_gas_left(ctx).unwrap(), 18_446_744_073_708_991_616);
+        ctx.gas = GasMeter::new(u64::MAX);
+        ctx.gas.consume(u64::MAX - 1, "setup").unwrap();
+        assert_eq!(vm_gas_left(ctx).unwrap(), u64::MAX);
+        ctx.gas.consume(1, "setup").unwrap();
+        assert_eq!(vm_gas_left(ctx).unwrap(), 0);
+        ctx.gas = GasMeter::new(u64::MAX / GAS_MULTIPLIER + 1);
+        let error = sdk::error::recover(|| vm_gas_left(ctx)).unwrap_err();
+        assert!(error.is_panic());
+        assert!(error.log.contains("ToWasmVMGas"));
+
+        ctx.gas = GasMeter::new(2);
+        consume_vm_gas(ctx, GAS_MULTIPLIER + 1).unwrap();
+        assert_eq!(ctx.gas.consumed(), 1);
+        let (_, unwound) = unwind::scope(|| consume_vm_gas(ctx, GAS_MULTIPLIER));
+        assert!(unwound.is_some());
+        assert_eq!(settle_out_of_gas(&mut ctx.gas), (AT_THE_LIMIT, 2));
+    });
+}
+
+#[test]
+fn subquery_settles_uncapped_gas_and_discards_child_state() {
+    let request = br#"{"bank":{"all_balances":{"address":"cosmos1test"}}}"#;
+    with_chain(|ctx, _| {
+        ctx.events.take();
+        ctx.events
+            .emit(sdk::event::event("parent", [("source", "query")]));
+        ctx.set(STORE, b"probe".to_vec(), b"parent".to_vec())
+            .unwrap();
+        let depth = ctx.multistore().depth();
+        let mut used = 0;
+        ctx.gas = GasMeter::new(100_000);
+        ctx.gas.consume(11, "setup").unwrap();
+        let response = query::sub_query(ctx, request, 50_001 * GAS_MULTIPLIER - 1, |child, _| {
+            assert_eq!(child.gas.limit(), Some(50_000));
+            assert_eq!(child.gas.consumed(), 0);
+            assert_eq!(
+                child.get(STORE, b"probe").unwrap(),
+                Some(b"parent".to_vec())
+            );
+            child
+                .set(STORE, b"probe".to_vec(), b"child".to_vec())
+                .unwrap();
+            child
+                .events
+                .emit(sdk::event::event("child", [("source", "query")]));
+            used = child.gas.consumed();
+            Ok(b"{}".to_vec())
+        });
+        assert!(response.is_ok());
+        assert!(used > 0);
+        assert_eq!(ctx.gas.consumed(), 11 + used);
+        assert_eq!(ctx.multistore().depth(), depth);
+        assert_eq!(only_event(ctx).0, "parent");
+        assert_eq!(ctx.get(STORE, b"probe").unwrap(), Some(b"parent".to_vec()));
+
+        for limit in [3, 4] {
+            ctx.gas = GasMeter::new(limit);
+            ctx.gas.consume(1, "setup").unwrap();
+            let error = query::sub_query(ctx, request, 2 * GAS_MULTIPLIER, |child, _| {
+                assert!(child.gas.consume(3, "plugin").is_err());
+                Ok(vec![])
+            });
+            assert!(error.is_err());
+            assert_eq!(ctx.gas.limit(), Some(limit));
+            assert_eq!(ctx.gas.consumed(), 4);
+            assert_eq!(
+                ctx.gas.first_out_of_gas(),
+                (limit == 3).then_some(("contract sub-query", 4))
+            );
+            assert_eq!(ctx.multistore().depth(), depth);
+        }
+    });
+}
+
+#[test]
+fn bad_custom_event_keeps_the_module_event_and_discards_the_custom_group() {
+    let response = r#"{"ok":{"messages":[],"attributes":[{"key":"action","value":"test"}],"events":[{"type":"valid","attributes":[]},{"type":"bad","attributes":[{"key":" _reserved","value":"no"}]}],"data":null}}"#;
+    execute(response, 1_000_000, |ctx, result, unwound| {
+        assert!(unwound.is_none());
+        let error = result.unwrap_err().error;
+        assert_eq!(error.codespace, "wasm");
+        assert_eq!(error.code, 21);
+        let events: Vec<_> = ctx.events.take().into_iter().map(|e| e.r#type).collect();
+        assert_eq!(
+            events,
+            ["coin_spent", "coin_received", "transfer", "execute", "wasm"]
+        );
+    });
+}
+
+// A submessage uses an isolated meter only below Limit()-GasConsumed().
+// The parent trace distinguishes a child settlement from individual bank
+// operations even when both happen to charge the same total.
+#[test]
+fn submessage_gas_isolated_strictly_below_the_remaining_budget() {
+    for (parent, requested, isolated) in [
+        (Some(200_000), 1, true),
+        (Some(200_000), 199_992, true),
+        (Some(200_000), 199_993, false),
+        (None, u64::MAX - 8, true),
+        (None, u64::MAX - 7, false),
+        (None, u64::MAX, false),
+    ] {
+        with_chain(|ctx, contracts| {
+            let raw = serde_json::to_vec(&serde_json::json!({"ok":{
+                "messages":[{"id":1,"msg":{"bank":{"send":{
+                    "to_address":bech32(&RECIPIENT),
+                    "amount":[{"denom":"uatom","amount":"1"}]
+                }}},"gas_limit":requested,"reply_on":"never"}]
+            }}))
+            .unwrap();
+            let response = response::read::<Response>(&raw).unwrap().unwrap().unwrap();
+            ctx.gas = parent.map_or_else(GasMeter::infinite, GasMeter::new);
+            ctx.gas.consume(7, "prior").unwrap();
+            ctx.gas.record_charges();
+            let depth = ctx.multistore().depth();
+            let outcome = Router::new(contracts, Some(0), 9).dispatch_submessages(
+                ctx,
+                &SENDER,
+                "",
+                response.messages.0,
+            );
+            assert_eq!(ctx.multistore().depth(), depth);
+            let trace = ctx.gas.take_charges();
+            if requested == 1 {
+                assert_eq!(outcome.unwrap_err().error.code, 11);
+                assert_eq!(ctx.gas.consumed(), 8);
+                assert_eq!(trace, [(1, "Sub-Message OutOfGas panic")]);
+                assert!(ctx.gas.first_out_of_gas().is_none());
+                assert_eq!(balance(ctx, &SENDER), "100");
+                assert_eq!(balance(ctx, &RECIPIENT), "0");
+                return;
+            }
+            outcome.unwrap();
+            let total = ctx.gas.consumed() - 7;
+            assert!(total > 0);
+            assert_eq!(
+                trace == [(total, "From limited Sub-Message")],
+                isolated,
+                "{parent:?} {requested}"
+            );
+            assert_eq!(balance(ctx, &RECIPIENT), "1");
+        });
+    }
+}
+
+#[test]
+fn recovered_child_oog_bills_raw_usage_above_its_cap() {
+    with_chain(|ctx, _contracts| {
+        ctx.gas = GasMeter::new(1_000);
+        ctx.gas.consume(100, "prior").unwrap();
+        ctx.gas.record_charges();
+        let limit = LimitedGas::select(ctx.gas.limit(), ctx.gas.consumed(), Some(10)).unwrap();
+
+        let (result, unwound) = unwind::scope(|| {
+            messages::with_gas_limit::<()>(ctx, limit, |ctx| {
+                let (_, child_unwound) = unwind::scope(|| {
+                    assert!(ctx.gas.consume(11, "child work").is_err());
+                });
+                assert_eq!(child_unwound, Some(Unwind::OutOfGas));
+                Err(sdk::error::internal("child recovered its gas panic").into())
+            })
+        });
+
+        assert!(unwound.is_none());
+        assert_eq!(
+            result.unwrap_err().error.log,
+            "child recovered its gas panic"
+        );
+        assert_eq!(ctx.gas.consumed(), 111);
+        assert_eq!(ctx.gas.take_charges(), [(11, "From limited Sub-Message")]);
+        assert!(ctx.gas.first_out_of_gas().is_none());
+    });
+}
+
+#[test]
+fn recovered_child_oog_parent_settlement_retries_with_the_child_cap() {
+    with_chain(|ctx, _contracts| {
+        ctx.gas = GasMeter::new(100);
+        ctx.gas.consume(85, "prior").unwrap();
+        ctx.gas.record_charges();
+        let limit = LimitedGas::select(ctx.gas.limit(), ctx.gas.consumed(), Some(10)).unwrap();
+
+        let (result, unwound) = unwind::scope(|| {
+            messages::with_gas_limit::<()>(ctx, limit, |ctx| {
+                let (_, child_unwound) = unwind::scope(|| {
+                    assert!(ctx.gas.consume(20, "child work").is_err());
+                });
+                assert_eq!(child_unwound, Some(Unwind::OutOfGas));
+                Err(sdk::error::internal("child recovered its gas panic").into())
+            })
+        });
+
+        assert_eq!(unwound, Some(Unwind::OutOfGas));
+        let error = result.unwrap_err().error;
+        assert_eq!((error.codespace, error.code), ("sdk", 11));
+        assert_eq!(ctx.gas.consumed(), 115);
+        assert_eq!(
+            ctx.gas.take_charges(),
+            [
+                (20, "From limited Sub-Message"),
+                (10, "Sub-Message OutOfGas panic"),
+            ]
+        );
+        assert_eq!(
+            ctx.gas.first_out_of_gas(),
+            Some(("Sub-Message OutOfGas panic", 115))
+        );
     });
 }

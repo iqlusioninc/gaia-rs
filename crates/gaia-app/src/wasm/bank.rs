@@ -85,7 +85,7 @@ pub(super) fn all_metadata(
         }),
     };
     let failed = |_| errors::invalid_request("");
-    let answer = grpc_query::router()
+    let answer = crate::query::shared_router()
         .route("/cosmos.bank.v1beta1.Query/DenomsMetadata")
         .ok_or_else(|| errors::logic("no query for metadata"))?;
     let answer = answer(ctx, &request.encode_to_vec()).map_err(failed)?;

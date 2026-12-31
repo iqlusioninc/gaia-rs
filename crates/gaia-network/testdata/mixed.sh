@@ -8,9 +8,15 @@ set -u
 rust=$1 go=$2 dir=$3 seconds=${4:-10}
 mkdir "$dir" || exit 1
 mapfile -t ids < <("$rust" -home "$dir" -init 4)
+[ "${#ids[@]}" -eq 4 ] || exit 1
 port() { echo $((29650 + $1)); }
 declare -A pids
-trap 'kill "${pids[@]}" 2>/dev/null' EXIT
+stop() {
+    local pid
+    for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || :; done
+    for pid in "${pids[@]}"; do wait "$pid" 2>/dev/null || :; done
+}
+trap stop EXIT
 start() { # node, further arguments
     local i=$1 peers= program=$rust
     shift
@@ -42,12 +48,17 @@ crash 3; sleep "$seconds"; heights "without 3, in Go"
 start 3; sleep "$seconds"; heights "3 is back"
 crash 0; crash 1; sleep 3; heights "without both in Rust, so none can agree"
 start 0; start 1; sleep "$seconds"; heights "they are back"
+# Stop writers before reading the Rust block stores and the final logs.
+stop
+trap - EXIT
+"$rust" -check-mixed "$dir" || exit 1
 # A node may have executed a block again after a crash.
 grep -ah ^executed "$dir"/?.out | sort -u | cut -d' ' -f2 | uniq -d > "$dir/differ"
 [ -s "$dir/differ" ] && { echo "app hashes differ:"; head -3 "$dir/differ"; exit 1; }
 for i in 0 1 2 3; do grep -a ^executed "$dir/$i.out" | sort -u | wc -l; done
 grep -ah ^tx "$dir"/?.out | sort -u > "$dir/txs"
 cut -d' ' -f3- "$dir/txs" | sort > "$dir/in-blocks"
+[ -s "$dir/in-blocks" ] || { echo "no transactions reached a block"; exit 1; }
 uniq -d "$dir/in-blocks" > "$dir/twice"
 # Nodes check transactions for the first block, which is 3, at height 0.
 awk '$2 > $4 && $2 > 3' "$dir/txs" > "$dir/late"

@@ -4,17 +4,21 @@
 //! The acknowledgement of the first packet waits for that of the second.
 
 use celestia_proto::packetforward::v1::InFlightPacket;
+use cosmos_sdk_ibc::forward::{AcknowledgementDisposition, Middleware, remaining_after_retry};
 use x_ibc::channel::AckResponse;
-use x_packetforward::memo::{ForwardMetadata, Pfm, Recv, on_recv, retry_next};
-use x_packetforward::middleware::{PacketForwardMiddleware, forward_msg_transfer, get_receiver};
-use x_packetforward::{STORE_KEY, refund_packet_key, set_in_flight_packet};
+use x_packetforward::memo::{ForwardMetadata, Recv, on_recv_with, retry_next};
+use x_packetforward::middleware::{
+    PacketForwardMiddleware, apply_refund, forward_msg_transfer_with, get_receiver,
+    original_packet, refund_packet,
+};
+use x_packetforward::{STORE_KEY, refund_packet_key};
 
 use super::*;
 use crate::{ibc, ratelimit};
 
-/// Where builds of Celestia, and thus the shared crate, have ibc-go from.
-const CELESTIA_IBC: &str = " [celestiaorg/ibc-go/v8@v8.7.2/";
-const GAIA_IBC: &str = " [cosmos/ibc-go/v10@v10.7.0/";
+/// Identifier errors in acknowledgements include the linked IBC host.
+const FORWARD: Middleware =
+    Middleware::for_modules(crate::MODULES).expect("Gaia v29 packet-forward and IBC host releases");
 
 /// The middleware's `OnRecvPacket`. `None` if the packet was sent on.
 pub(crate) fn receive_packet(
@@ -22,11 +26,15 @@ pub(crate) fn receive_packet(
     router: Router<'_>,
     packet: &Packet,
 ) -> Result<Option<Acknowledgement>> {
-    let data = packet_data(packet)?;
-    let metadata = match on_recv(&data.memo, Pfm::Upstream) {
+    // Packet-forward tries ModuleCdc first. The transfer app can still
+    // decode a packet with its v10 struct codec after jsonpb rejects it.
+    let Ok(data) = PacketData::decode(&packet.data) else {
+        return super::receive_packet(ctx, router, packet).map(Some);
+    };
+    let metadata = match on_recv_with(&data.memo, FORWARD) {
         Recv::NotForward => return super::receive_packet(ctx, router, packet).map(Some),
         Recv::Forward(metadata) => metadata,
-        Recv::Error(error) => return Ok(Some(refuse(&as_in_gaia(error)))),
+        Recv::Error(error) => return Ok(Some(refuse(&error))),
         Recv::NilForwardPanic => {
             let error = "invalid memory address or nil pointer dereference";
             return Err(sdk::error::go_panic(error));
@@ -41,7 +49,10 @@ pub(crate) fn receive_packet(
 
 /// `newErrorAcknowledgement`.
 fn refuse(error: &str) -> Acknowledgement {
-    Acknowledgement::error_string(&format!("packet-forward-middleware error: {error}"))
+    Acknowledgement {
+        success: false,
+        bytes: FORWARD.error_acknowledgement(&gostr::to_go_bytes(error)),
+    }
 }
 
 fn amount(data: &PacketData) -> Result<Int> {
@@ -49,17 +60,6 @@ fn amount(data: &PacketData) -> Result<Int> {
     Int::parse(amount).map_err(|_| {
         x_ibc::errors::unregistered(format!("error parsing amount for forward: {amount}"))
     })
-}
-
-/// Errors about an identifier end with the place in Go's source where they are
-/// made. The other chain gets this text.
-fn as_in_gaia(error: String) -> String {
-    if error.starts_with("failed to validate metadata: ")
-        && let Some((reason, place)) = error.rsplit_once(CELESTIA_IBC)
-    {
-        return format!("{reason}{GAIA_IBC}{place}");
-    }
-    error
 }
 
 fn receive_and_send(
@@ -86,48 +86,41 @@ fn receive_and_send(
         )));
     }
 
-    let denom = Denom::received(packet, &data.denom)?.0.local_name();
+    let denom = Denom::received(packet, &data.denom).0.local_name();
     let token = relay::new_coin(&denom, amount(data)?)?;
     let (timeout, retries) = PacketForwardMiddleware::new(()).timeout_and_retries(metadata);
-    let height = packet.timeout_height.unwrap_or_default();
-    let original = InFlightPacket {
-        original_sender_address: data.sender.clone(),
-        refund_channel_id: packet.destination_channel.clone(),
-        refund_port_id: packet.destination_port.clone(),
-        packet_src_channel_id: packet.source_channel.clone(),
-        packet_src_port_id: packet.source_port.clone(),
-        packet_timeout_timestamp: packet.timeout_timestamp,
-        packet_timeout_height: x_ibc::height::to_string(&height),
-        packet_data: packet.data.clone(),
-        refund_sequence: packet.sequence,
-        retries_remaining: retries.into(),
-        timeout: timeout.unsigned_abs(),
-        nonrefundable: false,
-    };
-    send_on(ctx, router, &original, metadata, &token, &account)
+    send_on(ctx, router, metadata, &token, &account, timeout, || {
+        original_packet(packet, &data.sender, timeout.unsigned_abs(), retries, false)
+            .encode_to_vec()
+    })
 }
 
-/// The part of `ForwardTransferPacket` that is the same for a retry. `original`
-/// is saved for when the packet that is sent here is acknowledged.
+/// Send a new transfer or retry. Build its pending record only if the keeper succeeds.
 fn send_on(
     ctx: &mut Context<'_>,
     router: Router<'_>,
-    original: &InFlightPacket,
     metadata: &ForwardMetadata,
     token: &Coin,
     sender: &str,
+    timeout: i64,
+    record: impl FnOnce() -> Vec<u8>,
 ) -> Result<()> {
-    let timeout = original.timeout.cast_signed();
-    let msg = forward_msg_transfer(ctx, metadata, token, sender, timeout)?;
-    let sent = send::transfer_forwarded(ctx, router, &msg.into()).map_err(|error| {
-        if error.is_panic() {
-            return error;
-        }
-        // Go uses the text as a format string.
-        sdk::error::sdk::insufficient_funds(format::without_arguments(&error.log))
-    })?;
-    let key = refund_packet_key(&metadata.channel, &metadata.port, sent.sequence);
-    set_in_flight_packet(ctx, &key, original)
+    let msg = forward_msg_transfer_with(FORWARD, ctx, metadata, token, sender, timeout)?;
+    metadata.send_then_record(
+        ctx,
+        |ctx| {
+            send::transfer_forwarded(ctx, router, &msg.into())
+                .map(|sent| sent.sequence)
+                .map_err(|error| {
+                    if error.is_panic() {
+                        return error;
+                    }
+                    // Go uses the text as a format string.
+                    sdk::error::sdk::insufficient_funds(format::without_arguments(&error.log))
+                })
+        },
+        |ctx, key| ctx.set(STORE_KEY, key, record()),
+    )
 }
 
 /// The middleware's `OnAcknowledgementPacket`: passes on the acknowledgement
@@ -164,17 +157,21 @@ pub(crate) fn time_out_packet(
     if ctx.has(STORE_KEY, &key)? {
         ctx.delete(STORE_KEY, &key)?;
     }
-    if original.retries_remaining <= 0 {
-        let error = format!(
-            "packet-forward-middleware error: giving up on packet on channel ({}) port ({}) \
-             after max retries",
-            original.refund_channel_id, original.refund_port_id
-        );
-        return pass_on(ctx, packet, data, original, &AckResponse::Error(error));
-    }
+    let remaining = match remaining_after_retry(
+        original.retries_remaining,
+        &original.refund_channel_id,
+        &original.refund_port_id,
+    ) {
+        Ok(remaining) => remaining,
+        Err(cause) => {
+            let bytes = FORWARD.rules().error_message(&gostr::to_go_bytes(&cause));
+            let ack = AckResponse::Error(gostr::from_go_vec(bytes));
+            return pass_on(ctx, packet, data, original, &ack);
+        }
+    };
     send::refund_timed_out(ctx, router, packet, data, relayer)?;
 
-    let next = retry_next(&data.memo, Pfm::Upstream)
+    let next = retry_next(&data.memo, FORWARD.rules())
         .map_err(|e| x_ibc::errors::unregistered(format!("error unmarshaling memo json: {e}")))?;
     let metadata = ForwardMetadata {
         receiver: data.receiver.clone(),
@@ -185,13 +182,19 @@ pub(crate) fn time_out_packet(
     };
     let denom = Denom::parse(&data.denom)?.local_name();
     let token = relay::new_coin(&denom, amount(data)?)?;
-    if original.nonrefundable {
-        return Err(x_ibc::errors::unregistered(
-            "unsupported feature: nonrefundable",
-        ));
-    }
-    original.retries_remaining -= 1;
-    send_on(ctx, router, &original, &metadata, &token, &data.sender)
+    FORWARD
+        .check_nonrefundable(original.nonrefundable)
+        .map_err(x_ibc::errors::unregistered)?;
+    original.retries_remaining = remaining;
+    send_on(
+        ctx,
+        router,
+        &metadata,
+        &token,
+        &data.sender,
+        original.timeout.cast_signed(),
+        || original.encode_to_vec(),
+    )
 }
 
 fn in_flight_key(packet: &Packet) -> Vec<u8> {
@@ -224,29 +227,22 @@ fn pass_on(
             "could not retrieve module from port-id",
         ));
     }
-    if original.nonrefundable {
-        return Err(x_ibc::errors::unregistered(
-            "unsupported feature: nonrefundable",
-        ));
-    }
-    let was_received = matches!(ack, AckResponse::Result(_));
-    if !was_received {
-        return_tokens(ctx, packet, data, (port, channel))?;
+    let received = matches!(ack, AckResponse::Result(_));
+    match FORWARD
+        .acknowledgement_disposition(received, original.nonrefundable)
+        .map_err(x_ibc::errors::unregistered)?
+    {
+        AcknowledgementDisposition::Pass => {}
+        AcknowledgementDisposition::Refund => return_tokens(ctx, packet, data, (port, channel))?,
+        AcknowledgementDisposition::RecoverNonrefundable => {
+            return Err(unsupported("nonrefundable recovery on packet-forward v10"));
+        }
     }
 
     let height = x_ibc::height::parse(&original.packet_timeout_height)
         .map_err(|e| sdk::error::go_panic(e.log))?;
-    let original = Packet {
-        sequence: original.refund_sequence,
-        source_port: original.packet_src_port_id,
-        source_channel: original.packet_src_channel_id,
-        destination_port: original.refund_port_id,
-        destination_channel: original.refund_channel_id,
-        data: original.packet_data,
-        timeout_height: Some(height),
-        timeout_timestamp: original.packet_timeout_timestamp,
-    };
-    ratelimit::settle_received_packet(ctx, &original, was_received)?;
+    let original = refund_packet(original, height);
+    ratelimit::settle_received_packet(ctx, &original, received)?;
     let ack = x_ibc::channel::marshal_acknowledgement_go(ack, false);
     ibc::write_acknowledgement(ctx, &original, &ack)
 }
@@ -268,25 +264,17 @@ fn return_tokens(
             data.amount
         ))
     })?;
-    let denom = Denom::parse(&data.denom)?;
-    let coin = relay::new_coin(&denom.local_name(), amount)?;
-    let coins = Coins(vec![coin.clone()]);
     let (port, channel) = (&packet.source_port, &packet.source_channel);
-    let escrow = x_transfer::escrow_address(port, channel);
-    let from_escrow = x_transfer::escrow_address(from_port, from_channel);
-    if denom.came_through(port, channel) {
-        // They were burned when they were sent, after they left escrow.
-        mint(ctx, &coin, &from_escrow)?;
-        relay::add_escrow(ctx, &coin)
-    } else if denom.came_through(from_port, from_channel) {
-        // They were minted when they were received.
-        x_bank::send_from_account_to_module(ctx, &escrow, "transfer", &coins)?;
-        x_bank::burn_coins(ctx, "transfer", &coins)
-            .map_err(|e| sdk::error::go_panic(format!("cannot burn coins: {}", e.log)))?;
-        relay::sub_escrow(ctx, &coin)
-    } else {
-        x_bank::send_coins(ctx, &escrow, &from_escrow, &coins)
-    }
+    let refund = FORWARD.refund((port, channel), (from_port, from_channel), &data.denom);
+    let denom = Denom::from_trace(refund.trace);
+    let coin = relay::new_coin(&denom.local_name(), amount)?;
+    apply_refund(
+        ctx,
+        refund.action,
+        &coin,
+        (port, channel),
+        (from_port, from_channel),
+    )
 }
 
 #[cfg(test)]
@@ -361,7 +349,8 @@ mod tests {
             timeout: 600_000_000_000,
             ..InFlightPacket::default()
         };
-        set_in_flight_packet(ctx, &refund_packet_key(TO, PORT, 9), &original).unwrap();
+        x_packetforward::set_in_flight_packet(ctx, &refund_packet_key(TO, PORT, 9), &original)
+            .unwrap();
         let packet = Packet {
             sequence: 9,
             source_port: PORT.into(),
@@ -476,6 +465,53 @@ mod tests {
     }
 
     #[test]
+    fn jsonpb_falls_through_to_the_v10_transfer_decoder() {
+        forwarded("uatom", 1, |ctx, packet, _| {
+            let contracts = crate::wasm::Contracts::new(std::path::PathBuf::new());
+            let mut input = packet.clone();
+            // Only the v10 transfer app recognizes the folded field name.
+            // Its invalid amount must decide the acknowledgement.
+            input.data = br#"{"amount":"0","MEMO":"{\"forward\":{}}"}"#.to_vec();
+            let transfer =
+                super::super::receive_packet(ctx, Router::new(&contracts, None, 0), &input)
+                    .unwrap();
+            assert!(!transfer.success);
+            let forwarded = receive_packet(ctx, Router::new(&contracts, None, 0), &input)
+                .unwrap()
+                .unwrap();
+            assert_eq!(forwarded.bytes, transfer.bytes);
+            input.data = br#"{"amount":"0","memo":"{\"forward\":{}}"}"#.to_vec();
+            let exact = receive_packet(ctx, Router::new(&contracts, None, 0), &input)
+                .unwrap()
+                .unwrap();
+            assert_ne!(exact.bytes, transfer.bytes);
+        });
+    }
+
+    #[test]
+    fn rejected_route_matches_the_v10_keeper_commitment() {
+        forwarded("uatom", 1, |ctx, packet, data| {
+            let contracts = crate::wasm::Contracts::new(std::path::PathBuf::new());
+            let router = Router::new(&contracts, None, 0);
+            let mut input = packet.clone();
+            input.data = PacketData {
+                memo: r#"{"forward":{"receiver":"alice","port":"","channel":"","next":null}}"#
+                    .into(),
+                ..data.clone()
+            }
+            .marshal_unsorted();
+            let ack = receive_packet(ctx, router, &input).unwrap().unwrap();
+            assert!(!ack.success);
+            // OnRecvPacket and CommitAcknowledgement from the v10.6.0
+            // packet-forward keeper linked against ibc-go v10.7.0.
+            assert_eq!(
+                hex::encode(commitment(&ack.bytes)),
+                "6503ef9a787e8c9617eab82be493139d6b790b65a4b32c3c75ba0138d0cf3c6d"
+            );
+        });
+    }
+
+    #[test]
     fn refuses_invalid_memos() {
         forwarded("uatom", 1, |ctx, packet, data| {
             let contracts = crate::wasm::Contracts::new(std::path::PathBuf::new());
@@ -501,6 +537,14 @@ mod tests {
             assert_eq!(ack, format!("{start}{expected}"));
             let expected = r#"failed to validate metadata. receiver cannot be empty"}"#;
             let ack = receive(r#""channel":"channel-141""#).unwrap();
+            assert_eq!(ack, format!("{start}{expected}"));
+            // The host module path is part of the acknowledgement on the wire.
+            let expected = concat!(
+                "failed to validate metadata: identifier ch has invalid length: 2, ",
+                "must be between 8-64 characters: invalid identifier ",
+                r#"[cosmos/ibc-go/v10@v10.7.0/modules/core/24-host/validate.go:49]"}"#,
+            );
+            let ack = receive(r#""receiver":"alice","channel":"ch","next":null"#).unwrap();
             assert_eq!(ack, format!("{start}{expected}"));
         });
     }
@@ -571,6 +615,11 @@ mod tests {
         let (tokens, _) = acknowledge("transfer/channel-339/uluna", &failed);
         assert_eq!(tokens, ["0", "0", "0", "0"]);
         let (tokens, _) = acknowledge("transfer/channel-141/uosmo", &failed);
+        assert_eq!(tokens, ["40", "0", "40", "40"]);
+        // Only the nearest hop determines the bank operation.
+        let (tokens, _) = acknowledge("transfer/channel-339/transfer/channel-141/uosmo", &failed);
+        assert_eq!(tokens, ["0", "0", "0", "0"]);
+        let (tokens, _) = acknowledge("transfer/channel-141/transfer/channel-339/uluna", &failed);
         assert_eq!(tokens, ["40", "0", "40", "40"]);
     }
 

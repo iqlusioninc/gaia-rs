@@ -1,7 +1,30 @@
 # gaia-rs
 
 A Rust implementation of the Cosmos Hub, built on the crates of
-[celestia-rs](https://github.com/celestiaorg/celestia-rs).
+[celestia-rs](https://github.com/celestiaorg/celestia-rs) and
+[cosmos-sdk-rs](https://github.com/iqlusioninc/cosmos-sdk-rs). Gaia v29
+selects the upstream SDK v0.53.9 for store keys, vote accounting, signatures
+and query rules. It also selects IBC-Go v10.7.0, wasmd v0.60.11,
+x/evidence v0.2.0 and Cosmos tokenfactory v0.53.5. The shared keepers
+register IBC vouchers, validate bank metadata and apply token authority
+changes. The app supplies Hub-specific hooks and module wiring.
+Gaia uses [go-compat-rs](https://github.com/iqlusioninc/go-compat-rs)
+to read protobuf lengths in IBC packets, parse callback gas limits,
+validate hexadecimal calldata and check path escapes in Wasm source URLs.
+
+The state importer selects the same SDK version. The shared
+`cosmos-sdk-restore` adapter imports format-3 dumps into IAVL. It
+uses `cosmos-sdk-snapshots` to stage each restore privately and checks
+the mounted stores, Wasm files and persisted roots before publishing
+the restored directory on Linux, macOS and Android. The same adapter
+pins a committed height during snapshot creation and verifies the Wasm
+files before publishing a dump. Its state-sync receiver checks chunk
+indices and checksums in a private directory for each offer. Gaia selects
+heights, controls database installation and handles retention and peer
+discovery. An empty node that stopped between publishing a dump and
+installing its database can accept the identical offer again. It checks
+the incoming chunks and restores the published files against the trusted
+app hash. A different offer at that height cannot displace the dump.
 
 **Status: early.** Today this verifies blocks read from an untrusted RPC server,
 restores the Hub's state from a snapshot, and executes blocks with the more
@@ -14,7 +37,9 @@ secure funds.
 - **`follow`** verifies every block after a trusted header: the validator
   signatures, that the block encodes to the part set they signed, and the
   roots of its transactions, last commit, evidence, transaction results and
-  consensus params.
+  consensus params. The [shared verifier](https://github.com/iqlusioninc/cosmos-sdk-rs/tree/75a532c50a0f95c32ee1ab30990cc165757e4d65/crates/comet)
+  receives Gaia's chain ID, 21-day unbonding period and local trust
+  settings. The Hub default trusts a header for 14 days.
 - **`stores`** proves the root of each of Gaia v29's 25 stores and rebuilds the
   app hash from them.
 - **`restore`** imports a cosmos-sdk state-sync snapshot, including the
@@ -35,7 +60,11 @@ secure funds.
   transactions of blocks to propose as Gaia does. Do not validate with it: that
   is not tested.
 - **`gaia_verify::state::get`** reads one key with a proof that it is present
-  or absent.
+  or absent. The [shared query reader](https://github.com/iqlusioninc/cosmos-sdk-rs/tree/75a532c50a0f95c32ee1ab30990cc165757e4d65/crates/query)
+  checks the response height and key, the IAVL operation and the multistore
+  commitment. Gaia selects the complete store list and verifies the signed header.
+  The verifier rebuilds the app hash from those roots without mounting
+  IAVL trees or opening an application database.
 
 `follow` checks transaction results against what the validators signed;
 `replay` recomputes them. See the [roadmap](docs/roadmap.md) for what is missing.
@@ -52,17 +81,20 @@ target/release/gaia-rs stores --rpc https://cosmos-rpc.publicnode.com \
   --trust-height <recent height> --trust-hash <header hash>
 ```
 
-To restore a state, first write a snapshot that a Go node has to a directory:
+Pass a Go node's snapshot archive directly to the restore command.
 
 ```sh
 gaiad snapshots list
 gaiad snapshots dump <height> 3 --output snapshot.tar.gz
-mkdir snapshot && tar -xzf snapshot.tar.gz -C snapshot
 target/release/gaia-rs restore --rpc <url> --trust-height <height> \
-  --trust-hash <header hash> --snapshot snapshot --state state
+  --trust-hash <header hash> --snapshot snapshot.tar.gz --state state
 ```
 
-Then execute the blocks after it. This changes the state:
+An unpacked directory also works. For archive input, allow disk space
+beside the new state for the numbered chunks. Restore removes the temporary
+chunks after checking the snapshot.
+
+Replay the following blocks to advance the database.
 
 ```sh
 target/release/gaia-rs replay --rpc <url> --trust-height <height> \
@@ -131,6 +163,11 @@ less than 14 days old. Building needs `libclang` (for RocksDB).
 HTTPS requests use the system `curl`. The local clock must be right to within
 10 seconds (`--max-clock-drift-secs`).
 
+For rate-limited archives, `--rpc-interval-ms 1500` spaces successive
+requests by at least 1.5 seconds, including the transition from checkpoint
+verification to block sync. This option applies to `follow`,
+`stores`, `restore`, `replay` and `sync`. The default is zero.
+
 ## Test
 
 ```sh
@@ -140,6 +177,23 @@ cargo test
 The tests replay recorded mainnet answers and restore small generated
 snapshots, both intact and tampered with. `scripts/record-fixture.py` makes a
 new recording.
+
+To compare consensus with CometBFT v0.38.27, build the Go validator
+following the instructions in `crates/gaia-network/testdata/validator.go`.
+Pass its path and a new directory to the loopback test.
+
+```sh
+cargo build --locked -p gaia-network --example validator
+bash crates/gaia-network/testdata/mixed.sh target/debug/examples/validator /path/to/go-validator /path/to/new-directory
+```
+
+This test runs a small application, restarts validators and temporarily
+removes quorum. After stopping the nodes it checks the app hash at each
+common height against both Rust databases and the Go execution logs.
+The next header commits the previous height's app hash. Use
+`target/debug/examples/validator -check-mixed /path/to/new-directory`
+to repeat the comparison on the stopped nodes. The separate
+`crates/gaia-rs/testdata/network.sh` test runs the Hub application.
 
 ## License
 

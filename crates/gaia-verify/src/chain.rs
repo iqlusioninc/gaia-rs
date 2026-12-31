@@ -1,25 +1,26 @@
-//! Block-by-block verification from a trusted header.
+//! Cosmos Hub trust settings for the shared adjacent block verifier.
 
-use anyhow::{Context as _, Result, anyhow, bail, ensure};
-pub use ctypes::Time;
-use ctypes::merkle_proof::hash_from_byte_slices;
-use ctypes::{
-    BLOCK_PART_SIZE_BYTES, Block, BlockId, Header, LightBlock, PartSet, SignedHeader, ValidatorSet,
-};
-use hash::sha256;
-pub use light::verifier::now;
+use anyhow::Result;
+use cosmos_sdk_comet::chain;
+pub use cosmos_sdk_comet::chain::{Network, Time, Verified, now, signed_block};
+use ctypes::Header;
 
 use crate::CHAIN_ID;
-use crate::source::{self, Source};
+use crate::source::Source;
 
-/// Nanoseconds per second.
 const SECOND_NS: i64 = 1_000_000_000;
+
+/// Parameters used by the Cosmos Hub follower.
+pub const HUB: Network<'static> = Network {
+    chain_id: CHAIN_ID,
+    unbonding_period_ns: 21 * 24 * 3600 * SECOND_NS,
+};
 
 /// Light client settings.
 #[derive(Debug, Clone, Copy)]
 pub struct Config {
     /// How long a verified header stays trusted, in nanoseconds. Must be
-    /// shorter than the Hub's 21 day unbonding period.
+    /// shorter than the network's unbonding period. The default is for the Hub.
     pub trusting_period_ns: i64,
     /// How far a header may be ahead of the local clock, in nanoseconds.
     pub max_clock_drift_ns: i64,
@@ -34,45 +35,12 @@ impl Default for Config {
     }
 }
 
-/// What [`Follower::advance`] verified.
-#[derive(Debug, Clone)]
-pub struct Verified {
-    /// The block's height.
-    pub height: i64,
-    /// Its header hash.
-    pub hash: Vec<u8>,
-    /// The app hash of the state after block `height - 1`.
-    pub app_hash: Vec<u8>,
-    /// The block.
-    pub block: Block,
-    /// The validators that signed the block's last commit, in its order.
-    pub last_validators: ValidatorSet,
-}
-
-/// Follows the chain, one verified block at a time.
+/// Follows the chain one verified block at a time.
 #[derive(Debug)]
-pub struct Follower {
-    config: Config,
-    trusted: SignedHeader,
-    /// The validators of the trusted header.
-    validators: ValidatorSet,
-    /// The last consensus hash whose params were checked.
-    consensus_hash: Vec<u8>,
-}
-
-fn split(block: LightBlock) -> Result<(SignedHeader, ValidatorSet)> {
-    Ok((
-        block.signed_header.context("no signed header")?,
-        block.validator_set.context("no validator set")?,
-    ))
-}
-
-fn header(signed: &SignedHeader) -> Result<&Header> {
-    signed.header.as_ref().context("no header")
-}
+pub struct Follower(chain::Follower);
 
 impl Follower {
-    /// Starts from the header at `height`, which must have the hash
+    /// Starts on the Cosmos Hub from the header at `height`, which must have the hash
     /// `trusted_hash`. Get that hash from somewhere other than `source`.
     pub fn new(
         source: &dyn Source,
@@ -80,155 +48,44 @@ impl Follower {
         trusted_hash: &[u8],
         config: Config,
     ) -> Result<Self> {
-        ensure!(height > 0, "trust height must be positive");
-        ensure!(
-            trusted_hash.len() == 32,
-            "expected a 32-byte checkpoint hash"
-        );
-        ensure!(
-            (1..21 * 24 * 3600 * SECOND_NS).contains(&config.trusting_period_ns),
-            "trust period must be positive and below 21 days"
-        );
-        ensure!(config.max_clock_drift_ns >= 0, "negative clock drift");
-        let block = source::light_block(source, height)?;
-        block
-            .validate_basic(CHAIN_ID)
-            .map_err(|e| anyhow!("trusted block {height}: {e}"))?;
-        let (trusted, validators) = split(block)?;
-        let hash = header(&trusted)?.hash().context("header hash")?;
-        ensure!(
-            hash == trusted_hash,
-            "header {height} has hash {}, not the trusted {}",
-            hex::encode_upper(&hash),
-            hex::encode_upper(trusted_hash)
-        );
-        let commit = trusted.commit.as_ref().context("no commit")?;
-        ctypes::verify_commit_light(CHAIN_ID, &validators, &commit.block_id, height, commit)
-            .map_err(|e| anyhow!("commit of trusted block {height}: {e}"))?;
-        Ok(Self {
-            config,
-            trusted,
-            validators,
-            consensus_hash: Vec::new(),
-        })
+        Self::for_network(HUB, source, height, trusted_hash, config)
+    }
+
+    /// Start an adjacent-header follower for an explicitly chosen network.
+    ///
+    /// The network must use the same CometBFT block, part-set, result and
+    /// consensus parameter encodings. Supply a trusted checkpoint for that
+    /// chain and a trust period below its unbonding period. The verified
+    /// header binds each subsequent step to the same chain ID.
+    pub fn for_network(
+        network: Network<'_>,
+        source: &dyn Source,
+        height: i64,
+        trusted_hash: &[u8],
+        config: Config,
+    ) -> Result<Self> {
+        let config = chain::Config {
+            trusting_period_ns: config.trusting_period_ns,
+            max_clock_drift_ns: config.max_clock_drift_ns,
+        };
+        chain::Follower::for_network(network, source, height, trusted_hash, config).map(Self)
     }
 
     /// The last verified header.
     pub fn trusted_header(&self) -> Result<&Header> {
-        header(&self.trusted)
+        self.0.trusted_header()
     }
 
-    /// The last verified header with its commit and validators. No header commits to
-    /// the priorities of the validators, which decide who proposes: those are what
-    /// the source says.
+    /// Signed header and validators of the latest checkpoint. The signed
+    /// validator set hash leaves proposer priorities unauthenticated.
     #[must_use]
-    pub fn trusted_block(&self) -> LightBlock {
-        LightBlock {
-            signed_header: Some(self.trusted.clone()),
-            validator_set: Some(self.validators.clone()),
-        }
+    pub fn trusted_block(&self) -> ctypes::LightBlock {
+        self.0.trusted_block()
     }
 
-    /// Fetches and verifies the next block. On an error the follower stays
-    /// at its last verified height.
-    ///
-    /// Checks that:
-    /// 1. more than 2/3 of the validators the previous header announced
-    ///    signed the header;
-    /// 2. the block encodes to the part set, and has the header, that they
-    ///    signed, with matching transaction, commit and evidence roots;
-    /// 3. the previous block's transaction results have the root the header
-    ///    commits to;
-    /// 4. the consensus params match the header, when their hash changes.
+    /// Verify the next block and its previous results. A failed step
+    /// leaves the trusted checkpoint unchanged.
     pub fn advance(&mut self, source: &dyn Source, now: Time) -> Result<Verified> {
-        let height = self
-            .trusted_header()?
-            .height
-            .checked_add(1)
-            .context("height")?;
-        let (next, validators) = split(source::light_block(source, height)?)?;
-        light::verifier::verify_adjacent(
-            &self.trusted,
-            &next,
-            &validators,
-            self.config.trusting_period_ns,
-            now,
-            self.config.max_clock_drift_ns,
-        )
-        .map_err(|e| anyhow!("header {height}: {e}"))?;
-        let head = header(&next)?;
-        let parent = self
-            .trusted
-            .commit
-            .as_ref()
-            .context("missing trusted commit")?;
-        ensure!(
-            head.last_block_id == parent.block_id,
-            "block {height} does not extend the trusted block"
-        );
-        ensure!(head.app_hash.len() == 32, "invalid app hash at {height}");
-        let signed_id = &next.commit.as_ref().context("no commit")?.block_id;
-
-        let (block, _) = signed_block(source, height, signed_id)?;
-
-        let results = source::tx_results(source, height - 1)?;
-        ensure!(
-            ctypes::results_hash(&results) == head.last_results_hash,
-            "transaction results of block {} do not match header {height}",
-            height - 1
-        );
-
-        if head.consensus_hash != self.consensus_hash {
-            let params = source::consensus_params(source, height)?;
-            ensure!(
-                params.hash() == head.consensus_hash,
-                "consensus params do not match header {height}"
-            );
-            self.consensus_hash.clone_from(&head.consensus_hash);
-        }
-
-        let verified = Verified {
-            height,
-            hash: signed_id.hash.clone(),
-            app_hash: head.app_hash.clone(),
-            block,
-            last_validators: std::mem::replace(&mut self.validators, validators),
-        };
-        self.trusted = next;
-        Ok(verified)
+        self.0.advance(source, now)
     }
-}
-
-/// Fetches the block at `height`, with its parts, and checks it against the ID that
-/// its validators signed.
-pub fn signed_block(
-    source: &dyn Source,
-    height: i64,
-    signed_id: &BlockId,
-) -> Result<(Block, PartSet)> {
-    let (reported_id, mut block) = source::block(source, height)?;
-    if reported_id != *signed_id {
-        bail!("server reports another ID for block {height} than its commit signs");
-    }
-    // Before `validate_basic`, which memoizes `Data.hash` and so changes the
-    // encoding (a celestia-core field).
-    let parts = block
-        .make_part_set(BLOCK_PART_SIZE_BYTES)
-        .map_err(|e| anyhow!("block {height}: {e}"))?;
-    ensure!(
-        parts.header() == signed_id.part_set_header,
-        "block {height} does not encode to the signed part set"
-    );
-    // Not Celestia's hash, which is that of the inner transaction if one looks like
-    // a wrapper of another.
-    let hashes: Vec<_> = block.data.txs.iter().map(|tx| sha256(&tx.0)).collect();
-    block.data.hash = Some(hash_from_byte_slices(&hashes));
-    block
-        .validate_basic()
-        .map_err(|e| anyhow!("block {height}: {e}"))?;
-    ensure!(
-        block.hash().as_deref() == Some(signed_id.hash.as_slice()),
-        "block {height} does not have the signed hash"
-    );
-    Ok((block, parts))
 }

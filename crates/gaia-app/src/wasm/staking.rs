@@ -1,15 +1,16 @@
 //! `StakingQuerier`.
 
+use cosmos_sdk_wasmd::staking::{self as wasm, DelegationKeeper};
 use cosmwasm_std::StakingQuery;
-use sdk::Context;
-use sdk::coins::Coin;
+use math::LegacyDec;
 use sdk::error::sdk as errors;
+use sdk::{Context, SdkError};
 use serde::Serialize;
 use x_staking::types::{Delegation, Validator};
 use x_staking::{keys, store};
 
 use super::query::parse_address;
-use super::{JsonCoin, Result, distribution, go_json};
+use super::{Result, distribution, go_json};
 use crate::unsupported;
 
 #[derive(Serialize)]
@@ -46,33 +47,6 @@ struct AllValidators {
     validators: Vec<JsonValidator>,
 }
 
-#[derive(Serialize)]
-struct JsonDelegation {
-    delegator: String,
-    validator: String,
-    amount: JsonCoin,
-}
-
-#[derive(Serialize)]
-struct AllDelegations {
-    delegations: Vec<JsonDelegation>,
-}
-
-#[derive(Serialize)]
-struct DelegationResponse {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    delegation: Option<FullDelegation>,
-}
-
-#[derive(Serialize)]
-struct FullDelegation {
-    delegator: String,
-    validator: String,
-    amount: JsonCoin,
-    accumulated_rewards: Vec<JsonCoin>,
-    can_redelegate: JsonCoin,
-}
-
 pub(super) fn answer(ctx: &mut Context<'_>, query: StakingQuery) -> Result<Vec<u8>> {
     match query {
         StakingQuery::BondedDenom {} => go_json(&BondedDenom {
@@ -93,9 +67,7 @@ pub(super) fn answer(ctx: &mut Context<'_>, query: StakingQuery) -> Result<Vec<u
         }
         StakingQuery::AllDelegations { delegator } => {
             let delegator = parse_address(&delegator)?;
-            go_json(&AllDelegations {
-                delegations: all_delegations(ctx, &delegator)?,
-            })
+            all_delegations(ctx, &delegator)
         }
         StakingQuery::Delegation {
             delegator,
@@ -104,11 +76,14 @@ pub(super) fn answer(ctx: &mut Context<'_>, query: StakingQuery) -> Result<Vec<u
             let delegator = parse_address(&delegator)?;
             let operator = sdk::address::val_from_bech32(&validator)
                 .map_err(|_| errors::invalid_address(&validator))?;
-            let delegation = match store::get_delegation(ctx, &delegator, &operator)? {
-                Some(delegation) => Some(full(ctx, &delegator, &operator, &delegation)?),
-                None => None,
-            };
-            go_json(&DelegationResponse { delegation })
+            let response = wasm::delegation(
+                super::vm::host_addresses(),
+                &delegator,
+                &operator,
+                &mut Staking(ctx),
+            )
+            .map_err(keeper_error)?;
+            go_json(&response)
         }
         _ => Err(unsupported("a contract's staking query").into()),
     }
@@ -119,7 +94,7 @@ pub(super) fn answer(ctx: &mut Context<'_>, query: StakingQuery) -> Result<Vec<u
 fn bonded_validators(ctx: &mut Context<'_>) -> Result<Vec<Validator>> {
     let max = usize::try_from(store::max_validators(ctx)?).unwrap_or(usize::MAX);
     let prefix = [keys::VALIDATORS_BY_POWER_INDEX];
-    let end = sdk::context::prefix_end(&prefix);
+    let end = cosmos_sdk_store::prefix_end(&prefix);
     let mut stored = ctx.reverse_iterator(x_staking::STORE_KEY, Some(&prefix), end.as_deref())?;
     let mut validators = vec![];
     while let Some((_, operator)) = stored.next(ctx)? {
@@ -145,60 +120,85 @@ pub(super) fn delegations(ctx: &mut Context<'_>, delegator: &[u8]) -> Result<Vec
     Ok(delegations)
 }
 
-/// `sdkToDelegations`, of `GetAllDelegatorDelegations`.
-fn all_delegations(ctx: &mut Context<'_>, delegator: &[u8]) -> Result<Vec<JsonDelegation>> {
-    let delegations = delegations(ctx, delegator)?;
-    let denom = store::bond_denom(ctx)?;
-    let mut all = vec![];
-    for delegation in delegations {
-        let operator = sdk::address::val_from_bech32(&delegation.validator_address)?;
-        let validator = store::validator(ctx, &operator)?;
-        all.push(JsonDelegation {
-            amount: tokens(&validator, &delegation, &denom)?,
-            delegator: delegation.delegator_address,
-            validator: delegation.validator_address,
-        });
+/// Keep Gaia's metered context on every read, including the second
+/// validator and delegation lookup inside the distribution keeper.
+struct Staking<'a, 's>(&'a mut Context<'s>);
+
+fn row(d: Delegation) -> wasm::Delegation<LegacyDec> {
+    wasm::Delegation {
+        delegator: d.delegator_address,
+        validator: d.validator_address,
+        shares: d.shares,
     }
-    Ok(all)
 }
 
-fn tokens(validator: &Validator, delegation: &Delegation, denom: &str) -> Result<JsonCoin> {
-    let tokens = validator.tokens_from_shares(&delegation.shares)?;
-    let tokens = tokens.truncate_int();
-    Ok(JsonCoin::from(&Coin::with_amount(denom, tokens)))
+fn keeper_error(err: wasm::Error<SdkError>) -> SdkError {
+    match err {
+        wasm::Error::Lookup(err) => err,
+        wasm::Error::Delegator(msg) | wasm::Error::Validator(msg) => errors::invalid_address(msg),
+    }
 }
 
-/// `sdkToFullDelegation`.
-fn full(
-    ctx: &mut Context<'_>,
-    delegator: &[u8],
-    operator: &[u8],
-    delegation: &Delegation,
-) -> Result<FullDelegation> {
-    let validator = store::validator(ctx, operator)?;
+fn all_delegations(ctx: &mut Context<'_>, delegator: &[u8]) -> Result<Vec<u8>> {
+    let rows = delegations(ctx, delegator)?.into_iter().map(row);
     let denom = store::bond_denom(ctx)?;
-    let amount = || tokens(&validator, delegation, &denom);
-    let can_redelegate = if store::has_receiving_redelegation(ctx, delegator, operator)? {
-        JsonCoin::from(&Coin::new(denom.clone(), 0))
-    } else {
-        amount()?
-    };
-    // `getAccumulatedRewards`.
-    let rewards = distribution::rewards(ctx, delegator, operator)?;
-    Ok(FullDelegation {
-        delegator: delegation.delegator_address.clone(),
-        validator: delegation.validator_address.clone(),
-        amount: amount()?,
-        accumulated_rewards: rewards
+    let response =
+        wasm::all_delegations(super::vm::host_addresses(), &denom, rows, |op, shares| {
+            Staking::tokens(&store::validator(ctx, op)?, &shares)
+        })
+        .map_err(keeper_error)?;
+    go_json(&response)
+}
+
+impl DelegationKeeper for Staking<'_, '_> {
+    type Shares = LegacyDec;
+    type Validator = Validator;
+    type Error = SdkError;
+
+    fn get_delegation(
+        &mut self,
+        owner: &[u8],
+        op: &[u8],
+    ) -> sdk::Result<Option<wasm::Delegation<LegacyDec>>> {
+        Ok(store::get_delegation(self.0, owner, op)?.map(row))
+    }
+
+    fn validator(&mut self, op: &[u8]) -> sdk::Result<Validator> {
+        store::validator(self.0, op)
+    }
+
+    fn bond_denom(&mut self) -> sdk::Result<String> {
+        store::bond_denom(self.0)
+    }
+
+    fn tokens(validator: &Validator, shares: &LegacyDec) -> sdk::Result<String> {
+        Ok(validator
+            .tokens_from_shares(shares)?
+            .truncate_int()
+            .to_string())
+    }
+
+    fn receiving(&mut self, owner: &[u8], op: &[u8]) -> sdk::Result<bool> {
+        store::has_receiving_redelegation(self.0, owner, op)
+    }
+
+    fn rewards(
+        &mut self,
+        owner: &[u8],
+        op: &[u8],
+        _: &Validator,
+        _: &LegacyDec,
+    ) -> sdk::Result<Vec<wasm::Coin>> {
+        let rewards = distribution::rewards(self.0, owner, op)?;
+        Ok(rewards
             .0
             .iter()
-            .map(|coin| JsonCoin {
+            .map(|coin| wasm::Coin {
                 denom: coin.denom.clone(),
                 amount: coin.amount.truncate_int().to_string(),
             })
-            .collect(),
-        can_redelegate,
-    })
+            .collect())
+    }
 }
 
 #[cfg(test)]
@@ -234,5 +234,67 @@ mod tests {
         // 30, and 3 for each byte of the key and the address. With room for
         // more validators, the shared function moves on too.
         assert_eq!(extra, [30 + 3 * (30 + 20), 0]);
+    }
+
+    #[test]
+    fn wasmd_renders_stored_addresses_and_redelegation_limits() {
+        // Go parses and then renders both stored addresses before returning them.
+        let stores = &mut stores();
+        let ctx = &mut context(stores);
+        let operator = delegate(ctx);
+        let op = sdk::address::val_from_bech32(&operator).unwrap();
+        let owner = [1; 20];
+        let account = x_auth::bech32(&owner).unwrap();
+        let mut d = store::get_delegation(ctx, &owner, &op).unwrap().unwrap();
+        d.delegator_address.make_ascii_uppercase();
+        d.validator_address.make_ascii_uppercase();
+        let key = keys::delegation(&owner, &op);
+        ctx.set(x_staking::STORE_KEY, key.clone(), d.encode())
+            .unwrap();
+        let list = StakingQuery::AllDelegations {
+            delegator: account.clone(),
+        };
+        let data = answer(ctx, list.clone()).unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&data).unwrap();
+        let first = &value["delegations"][0];
+        assert_eq!(first["delegator"], account);
+        assert_eq!(first["validator"], operator);
+        assert_eq!(first["amount"]["amount"], "1000");
+        let single = StakingQuery::Delegation {
+            delegator: account.clone(),
+            validator: operator.clone(),
+        };
+        for incoming in [false, true] {
+            ctx.branch();
+            if incoming {
+                ctx.set(
+                    x_staking::STORE_KEY,
+                    keys::red_by_val_dst(&owner, &[7; 20], &op),
+                    Vec::new(),
+                )
+                .unwrap();
+            }
+            let data = answer(ctx, single.clone()).unwrap();
+            ctx.multistore().discard_branch();
+            let one: serde_json::Value = serde_json::from_slice(&data).unwrap();
+            let record = &one["delegation"];
+            assert_eq!(record["delegator"], account);
+            assert_eq!(record["validator"], operator);
+            assert_eq!(record["amount"], first["amount"]);
+            assert_eq!(
+                record["can_redelegate"]["amount"],
+                if incoming { "0" } else { "1000" }
+            );
+            assert_eq!(record["accumulated_rewards"], serde_json::json!([]));
+        }
+        d.delegator_address = "invalid".into();
+        ctx.set(x_staking::STORE_KEY, key, d.encode()).unwrap();
+        assert!(answer(ctx, list).is_err());
+        assert!(answer(ctx, single).is_err());
+        let absent = StakingQuery::Delegation {
+            delegator: x_auth::bech32(&[9; 20]).unwrap(),
+            validator: operator,
+        };
+        assert_eq!(answer(ctx, absent).unwrap(), b"{}");
     }
 }

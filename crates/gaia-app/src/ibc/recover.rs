@@ -10,7 +10,7 @@ use x_ibc::errors::client as client_errors;
 use x_ibc::height;
 use x_ibc::lightclients::tendermint as tm;
 
-use super::Status;
+use super::{HOST, Status};
 use super::{TENDERMINT, client_state, client_type, route, route_to, status};
 use crate::params::check_signer;
 use crate::wasm::Contracts;
@@ -56,36 +56,26 @@ fn recover(
         None if kind == LOCALHOST_CLIENT_ID => Ok(Status::ACTIVE),
         None => status(ctx, id),
     };
-    let found = status(ctx, subject)?;
-    if found == Status::ACTIVE {
-        return Err(client_errors::invalid_recovery_client(format!(
-            "cannot recover subject client ({subject}) with status {}",
-            found.as_str()
-        )));
-    }
-    let found = status(ctx, substitute)?;
-    if found != Status::ACTIVE {
-        return Err(client_errors::client_not_active(format!(
-            "cannot recover client using substitute client ({substitute}) with status {}",
-            found.as_str()
-        )));
-    }
-    let mut latest = |id| -> Result<_> {
+    HOST.check_recovery_subject(subject, status(ctx, subject)?.as_str())
+        .map_err(x_ibc::client::recovery_error)?;
+    let latest = |ctx: &mut Context<'_>, id| -> Result<_> {
         if let Some(client) = in_wasm(id) {
             return client.stored_height(ctx);
         }
         let state = client_state(ctx, id)?;
         Ok(state.latest_height.unwrap_or_default())
     };
-    let [old, new] = [latest(subject)?, latest(substitute)?];
-    if !height::lt(&old, &new) {
-        return Err(client_errors::invalid_height(format!(
-            "subject client state latest height is greater or equal to substitute client state \
-             latest height ({} >= {})",
-            height::to_string(&old),
-            height::to_string(&new)
-        )));
-    }
+    HOST.check_recovery_substitute(
+        substitute,
+        ctx,
+        |ctx| Ok(status(ctx, substitute)?.0),
+        |ctx| {
+            let old = latest(ctx, subject)?;
+            let new = latest(ctx, substitute)?;
+            Ok((height::parts(&old), height::parts(&new)))
+        },
+        x_ibc::client::recovery_error,
+    )?;
     if let Some(client) = in_wasm(subject) {
         client.recover(ctx, substitute)?;
     } else {

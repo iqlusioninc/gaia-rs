@@ -9,14 +9,16 @@
 //! differ in where their storage is and in what they can ask for.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::fmt;
 use std::fs::File;
 use std::io::{self, Write};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::mpsc::{Sender, channel};
 use std::thread;
 
+use cosmos_sdk_store::wasmd::StorageRange;
+use cosmos_sdk_wasmd::{AddressApi, ModuleCache, Verifier};
 use cosmwasm_std::{Binary, Checksum, ContractResult, Order, Record, SystemResult};
 use cosmwasm_vm::internals::{Logger, check_wasm, compile_module, instance_from_module};
 use cosmwasm_vm::{
@@ -28,7 +30,9 @@ use sdk::context::Iter;
 use sdk::{Context, ExecMode, Result};
 use wasmer::{Engine, Module, Store};
 
-use super::{GAS_MULTIPLIER, STORE, consume_vm_gas, light_client, query, settle_out_of_gas};
+use super::{
+    GAS_MULTIPLIER, STORE, consume_vm_gas, light_client, query, runtime, settle_out_of_gas,
+};
 use crate::go_json::{self, Fail};
 use crate::router::Router;
 use crate::unsupported;
@@ -39,10 +43,6 @@ const MEMORY_LIMIT: Size = Size::mebi(32);
 const MAX_MODULES: usize = 100;
 /// wasmvm's `frameLenLimit`.
 const MAX_ITERATORS: usize = 32_768;
-
-const HUMANIZE_COST: u64 = 5 * GAS_MULTIPLIER;
-const CANONICALIZE_COST: u64 = 4 * GAS_MULTIPLIER;
-const VALIDATE_COST: u64 = HUMANIZE_COST + CANONICALIZE_COST;
 
 /// wasmd's `BuiltInCapabilities`: what new code may require.
 const CAPABILITIES: [&str; 10] = [
@@ -76,7 +76,7 @@ pub(super) struct Analysis {
 /// The contracts' code, compiled when first used.
 pub(crate) struct Contracts {
     dir: PathBuf,
-    modules: RefCell<HashMap<Checksum, (Module, Engine)>>,
+    modules: RefCell<ModuleCache<Checksum, (Module, Engine), MAX_MODULES>>,
 }
 
 impl fmt::Debug for Contracts {
@@ -97,17 +97,16 @@ impl Contracts {
         }
     }
 
-    fn module(&self, kind: &str, code_hash: &[u8]) -> Result<(Module, Engine)> {
+    fn module(&self, kind: &str, code_hash: &[u8]) -> Result<Arc<(Module, Engine)>> {
         let failed = |e: String| unsupported(&format!("contract {}: {e}", hex::encode(code_hash)));
         let checksum = Checksum::try_from(code_hash).map_err(|e| failed(e.to_string()))?;
-        if let Some(module) = self.modules.borrow().get(&checksum) {
-            return Ok(module.clone());
-        }
-        let code = self.code(kind, checksum).map_err(failed)?;
-        let module =
-            compile_module(&code, Some(MEMORY_LIMIT)).map_err(|e| failed(e.to_string()))?;
-        self.keep(checksum, module.clone());
-        Ok(module)
+        self.modules
+            .borrow_mut()
+            .get_or_load(checksum, || {
+                let code = self.code(kind, checksum).map_err(failed)?;
+                compile_module(&code, Some(MEMORY_LIMIT)).map_err(|e| failed(e.to_string()))
+            })?
+            .ok_or_else(|| unsupported("all compiled modules are in use"))
     }
 
     fn has(&self, kind: &str, code_hash: &[u8]) -> bool {
@@ -115,13 +114,7 @@ impl Contracts {
     }
 
     fn code(&self, kind: &str, checksum: Checksum) -> core::result::Result<Vec<u8>, String> {
-        let path = self.dir.join(kind).join(checksum.to_hex());
-        let code = std::fs::read(path).map_err(|e| e.to_string())?;
-        if Checksum::generate(&code) == checksum {
-            Ok(code)
-        } else {
-            Err("its file has other code".into())
-        }
+        gaia_state::read_code(&self.dir, kind, checksum.as_ref()).map_err(|e| e.to_string())
     }
 
     /// The code of a contract of this kind.
@@ -129,14 +122,6 @@ impl Contracts {
         let checksum = Checksum::try_from(code_hash).map_err(|e| e.to_string());
         let code = checksum.and_then(|checksum| self.code(kind, checksum));
         code.map_err(|e| unsupported(&format!("the code {}: {e}", hex::encode(code_hash))))
-    }
-
-    fn keep(&self, checksum: Checksum, module: (Module, Engine)) {
-        let mut modules = self.modules.borrow_mut();
-        if modules.len() >= MAX_MODULES {
-            modules.clear();
-        }
-        modules.insert(checksum, module);
     }
 
     /// wasmvm's `StoreCode`: checks and saves code of this kind. The inner error is
@@ -163,7 +148,12 @@ impl Contracts {
         }
         self.save(kind, checksum, code)
             .map_err(|e| unsupported(&format!("saving code failed ({e})")))?;
-        self.keep(checksum, module);
+        // The file is authoritative. If nested executions hold every slot,
+        // a later call can load the code from disk instead.
+        let _ = self
+            .modules
+            .borrow_mut()
+            .get_or_load(checksum, || Ok::<_, core::convert::Infallible>(module));
         Ok(Ok(checksum))
     }
 
@@ -171,18 +161,18 @@ impl Contracts {
         let dir = self.dir.join(kind);
         std::fs::create_dir_all(&dir)?;
         let path = dir.join(checksum.to_hex());
-        let unfinished = path.with_extension("tmp");
-        let mut file = File::create(&unfinished)?;
+        let mut file = tempfile::NamedTempFile::new_in(&dir)?;
         file.write_all(code)?;
         // The state that needs the file must not outlive it.
-        file.sync_all()?;
-        std::fs::rename(unfinished, path)?;
+        file.as_file().sync_all()?;
+        file.persist(path).map_err(|error| error.error)?;
         File::open(dir)?.sync_all()
     }
 
     /// Analyzes one of wasmd's contracts.
     pub(super) fn analyze(&self, code_hash: &[u8]) -> Result<Analysis> {
-        let (module, _) = self.module("wasm", code_hash)?;
+        let compiled = self.module("wasm", code_hash)?;
+        let (module, _) = compiled.as_ref();
         let functions: Vec<_> = module.exports().functions().collect();
         let has = |name: &&str| functions.iter().any(|f| f.name() == *name);
         let migrate_version = module
@@ -356,13 +346,12 @@ impl<'a, 'c> Host<'a, 'c> {
             mut gas_used,
         } = outcome?;
         let result = result.and_then(|data| {
-            let gas = gas_used.saturating_add(GAS_MULTIPLIER * data.len() as u64);
-            if gas > gas_limit {
+            let Some(gas) = runtime::response_gas(gas_limit, gas_used, data.len() as u64) else {
                 return Err(format!(
                     "Insufficient gas left to deserialize contract execution result ({} bytes)",
                     data.len()
                 ));
-            }
+            };
             gas_used = gas;
             Ok(data)
         });
@@ -397,7 +386,7 @@ impl<'a, 'c> Host<'a, 'c> {
             };
             return (self.ctx, Ok(outcome));
         }
-        let (module, engine) = match contracts.module(kind, code_hash) {
+        let compiled = match contracts.module(kind, code_hash) {
             Ok(module) => module,
             Err(error) => return (self.ctx, Err(error)),
         };
@@ -411,9 +400,11 @@ impl<'a, 'c> Host<'a, 'c> {
                     storage: Bridge(sender.clone()),
                     querier: Bridge(sender),
                 };
-                let store = Store::new(engine);
+                // Keep the module pinned until the VM and its nested calls exit.
+                let (module, engine) = compiled.as_ref();
+                let store = Store::new(engine.clone());
                 let mut instance =
-                    match instance_from_module(store, &module, backend, gas_limit, None) {
+                    match instance_from_module(store, module, backend, gas_limit, None) {
                         Ok(instance) => instance,
                         Err(error) => {
                             return Outcome {
@@ -478,15 +469,9 @@ impl<'a, 'c> Host<'a, 'c> {
         let Some((prefix, (start, end))) = self.keys.bounds(start, end) else {
             return self.closed_scan();
         };
-        let start = [prefix, start].concat();
-        let end = end.map_or_else(
-            || sdk::context::prefix_end(prefix),
-            |end| Some([prefix, end].concat()),
-        );
+        let range = StorageRange::new(prefix, Some(start), end);
         let prefix = prefix.len();
-        // The shared store panics if they are the wrong way around.
-        let end = end.map(|end| end.max(start.clone()));
-        let (start, end) = (Some(start.as_slice()), end.as_deref());
+        let (start, end) = (Some(range.start()), range.end());
         let mut entries = match order {
             Order::Ascending => self.ctx.iterator(self.store, start, end),
             Order::Descending => self.ctx.reverse_iterator(self.store, start, end),
@@ -680,49 +665,161 @@ fn not_implemented<T>(function: &str) -> BackendResult<T> {
     (Err(BackendError::user_err(error)), GasInfo::free())
 }
 
+pub(super) fn host_addresses() -> AddressApi<'static> {
+    AddressApi {
+        prefix: sdk::address::prefixes().acc,
+        version: super::WASMD,
+        verifier: Verifier::Sdk,
+    }
+}
+
+fn host_result<T>((result, gas): cosmos_sdk_wasmd::Call<T>) -> BackendResult<T> {
+    (
+        result.map_err(BackendError::user_err),
+        GasInfo::with_cost(gas),
+    )
+}
+
 impl BackendApi for Api {
     fn addr_validate(&self, input: &str) -> BackendResult<()> {
         if matches!(self, Self::LightClient) {
             return not_implemented("validateAddress");
         }
-        let address = match sdk::address::acc_from_bech32_go(input) {
-            Ok(address) => address,
-            Err(error) => {
-                return (
-                    Err(BackendError::user_err(error)),
-                    GasInfo::with_cost(CANONICALIZE_COST),
-                );
-            }
-        };
-        let result = if to_bech32(&address) == input {
-            Ok(())
-        } else {
-            Err(BackendError::user_err("address not normalized"))
-        };
-        (result, GasInfo::with_cost(VALIDATE_COST))
+        host_result(host_addresses().validate(input.as_bytes()))
     }
 
     fn addr_canonicalize(&self, human: &str) -> BackendResult<Vec<u8>> {
         if matches!(self, Self::LightClient) {
             return not_implemented("canonicalizeAddress");
         }
-        (
-            sdk::address::acc_from_bech32_go(human).map_err(BackendError::user_err),
-            GasInfo::with_cost(CANONICALIZE_COST),
-        )
+        host_result(host_addresses().canonicalize(human.as_bytes()))
     }
 
     fn addr_humanize(&self, canonical: &[u8]) -> BackendResult<String> {
         if matches!(self, Self::LightClient) {
             return not_implemented("humanizeAddress");
         }
-        let result = sdk::address::verify_address_format(canonical)
-            .map(|()| to_bech32(canonical))
-            .map_err(user_error);
-        (result, GasInfo::with_cost(HUMANIZE_COST))
+        host_result(host_addresses().humanize(canonical))
     }
 }
 
-fn to_bech32(address: &[u8]) -> String {
-    sdk::address::to_bech32(sdk::address::prefixes().acc, address)
+#[test]
+fn host_address_costs_and_light_client_are_independent() -> Result<()> {
+    crate::configure_shared_crates()?;
+    let host = Api::Wasmd;
+    let raw = [0x4b; 20];
+    let text = "cosmos1fd95kj6tfd95kj6tfd95kj6tfd95kj6tvfljda";
+    let upper = text.to_ascii_uppercase();
+    assert_eq!(
+        host.addr_humanize(&raw),
+        (Ok(text.into()), GasInfo::with_cost(700_000))
+    );
+    assert_eq!(
+        host.addr_canonicalize(&upper),
+        (Ok(raw.to_vec()), GasInfo::with_cost(560_000))
+    );
+    assert_eq!(
+        host.addr_validate(text),
+        (Ok(()), GasInfo::with_cost(1_260_000))
+    );
+    assert_eq!(
+        host.addr_validate(&upper),
+        (
+            Err(BackendError::user_err("address not normalized")),
+            GasInfo::with_cost(1_260_000)
+        )
+    );
+    assert_eq!(
+        host.addr_validate(""),
+        (
+            Err(BackendError::user_err(
+                "empty address string is not allowed"
+            )),
+            GasInfo::with_cost(560_000)
+        )
+    );
+    assert!(host.addr_humanize(&raw[..7]).0.is_ok());
+    assert_eq!(
+        Api::LightClient.addr_validate(text),
+        not_implemented("validateAddress")
+    );
+    assert_eq!(
+        Api::LightClient.addr_canonicalize(text),
+        not_implemented("canonicalizeAddress")
+    );
+    assert_eq!(
+        Api::LightClient.addr_humanize(&raw),
+        not_implemented("humanizeAddress")
+    );
+    Ok(())
+}
+
+#[test]
+fn publishing_code_twice_leaves_one_authenticated_file() -> io::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let contracts = Contracts::new(tmp.path().to_owned());
+    let bytes = b"code";
+    let checksum = Checksum::generate(bytes);
+    for kind in ["wasm", "08-wasm"] {
+        contracts.save(kind, checksum, bytes)?;
+        contracts.save(kind, checksum, bytes)?;
+        assert_eq!(
+            contracts.code(kind, checksum).as_deref(),
+            Ok(bytes.as_slice())
+        );
+        assert_eq!(std::fs::read_dir(tmp.path().join(kind))?.count(), 1);
+    }
+    Ok(())
+}
+
+/// Metered rows from the Go wasmd adapter over a cached prefix store.
+#[test]
+#[allow(
+    clippy::unwrap_used,
+    reason = "a failed store or VM call fails the test"
+)]
+fn contract_scan_keeps_cached_rows_and_charges_full_keys() {
+    use sdk::store::{Kind, MultiStore};
+
+    crate::configure_shared_crates().unwrap();
+    let mut stores = MultiStore::new();
+    stores.mount(STORE, Kind::Iavl).unwrap();
+    let ctx = &mut Context::new(&mut stores, sdk::Header::default(), ExecMode::Finalize);
+    let address = [0xff; 20];
+    let prefix = cosmos_sdk_store::wasmd::storage_prefix(&address);
+    let full = |k: &[u8]| [prefix.as_slice(), k].concat();
+    for (key, value) in [
+        (b"a".as_slice(), b"one".as_slice()),
+        (b"a\0", b"two"),
+        (b"b", b"changed"),
+        (b"d", b""),
+    ] {
+        ctx.set(STORE, full(key), value.to_vec()).unwrap();
+    }
+    let contracts = Contracts::new(PathBuf::new());
+    let owner = Owner::Wasmd(Router::new(&contracts, Some(0), 0), &address);
+    let mut host = Host::new(ctx, owner, Keys::Prefixed(prefix.clone()));
+    let vm_gas = |sdk| GasInfo::with_externally_used(sdk * GAS_MULTIPLIER);
+    let (scan, gas) = host.metered(|h| h.scan(None, None, Order::Ascending));
+    assert_eq!(gas, vm_gas(105));
+    let id = scan.unwrap();
+    host.ctx.set(STORE, full(b"b"), b"later".to_vec()).unwrap();
+    host.ctx.delete(STORE, &full(b"a")).unwrap();
+    host.ctx
+        .set(STORE, full(b"aa"), b"insert".to_vec())
+        .unwrap();
+    for (key, value, cost) in [
+        (b"a".as_slice(), b"one".as_slice(), 105),
+        (b"a\0", b"two", 108),
+        (b"b", b"changed", 117),
+        (b"d", b"", 96),
+    ] {
+        let (record, gas) = host.next(id);
+        assert_eq!(record.unwrap(), Some((key.to_vec(), value.to_vec())));
+        assert_eq!(gas, vm_gas(cost));
+    }
+    assert_eq!(host.next(id), (Ok(None), GasInfo::free()));
+    let (empty, gas) = host.metered(|h| h.scan(None, Some(b""), Order::Descending));
+    assert_eq!(gas, vm_gas(30));
+    assert_eq!(host.next(empty.unwrap()), (Ok(None), GasInfo::free()));
 }

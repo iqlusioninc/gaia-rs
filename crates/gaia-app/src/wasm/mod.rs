@@ -30,6 +30,8 @@ mod vm;
 use celestia_core_proto::abci::Event;
 use celestia_proto::Any;
 use celestia_proto::cosmos::base::v1beta1::Coin;
+use cosmos_sdk_store::wasmd::{self, STORE, storage_prefix};
+use cosmos_sdk_wasmd::{GAS_MULTIPLIER, Version, errors as wasm_errors, runtime};
 use cosmwasm_std::Binary;
 use kvstore::GasMeter;
 use prost::Message;
@@ -49,16 +51,14 @@ use self::vm::{ContractInstance, Host, Keys, Owner};
 use crate::go_json;
 use crate::router::Router;
 
-const STORE: &str = "wasm";
-/// The VM's gas for one unit of the SDK's (`DefaultGasMultiplier`).
-const GAS_MULTIPLIER: u64 = 140_000;
 /// `DefaultInstanceCost`.
-const INSTANCE_COST: u64 = 60_000;
+const INSTANCE_COST: u64 = cosmos_sdk_wasmd::events::setup_cost(false);
 /// What storing a byte of code costs in the VM.
+const WASMD: Version = crate::MODULES.wasmd.expect("Gaia v29 requires wasmd");
 const COMPILE_COST: u64 = 3 * GAS_MULTIPLIER;
 /// `DefaultInstanceCostDiscount`, for pinned codes and replies. Gaia does not
 /// give it to a transaction's later calls of a contract.
-const PINNED_INSTANCE_COST: u64 = 2_000;
+const PINNED_INSTANCE_COST: u64 = cosmos_sdk_wasmd::events::setup_cost(true);
 const MAX_CALL_DEPTH: u32 = 100;
 /// What a call from a contract may take of the stack, in bytes, and by how much
 /// the stack grows if there is less.
@@ -67,7 +67,7 @@ const STACK_ADDED: usize = 16 << 20;
 /// `ReplyPayloadMaxBytes`.
 const MAX_PAYLOAD: usize = 128 * 1024;
 /// Where Go reports that a contract used all gas and no more.
-pub(crate) const AT_THE_LIMIT: &str = "Wasm engine function execution";
+pub(crate) const AT_THE_LIMIT: &str = runtime::AT_LIMIT;
 
 /// Names x/wasm's types.
 macro_rules! name {
@@ -183,78 +183,51 @@ impl Failure {
 
     /// `redactError`.
     pub(crate) fn into_text(self) -> String {
+        use cosmos_sdk_wasmd::submessage::ReplyError;
         match self.kind {
-            FailureKind::Deterministic => self.error.log,
-            FailureKind::Redacted | FailureKind::System(_) => format!(
-                "codespace: {}, code: {}",
-                self.error.codespace, self.error.code
-            ),
+            FailureKind::Deterministic => ReplyError::Deterministic(self.error.log),
+            FailureKind::Redacted | FailureKind::System(_) => ReplyError::Redacted {
+                codespace: self.error.codespace,
+                code: self.error.code,
+            },
         }
+        .into_text()
     }
 }
 
 /// An error of x/wasm's own.
 fn wasm_error(code: u32, log: &str) -> SdkError {
-    let description = match code {
-        2 => "create wasm contract failed",
-        3 => "contract account already exists",
-        4 => "instantiate wasm contract failed",
-        5 => "execute wasm contract failed",
-        9 => "query wasm contract failed",
-        10 => "invalid CosmosMsg from the contract",
-        11 => "migrate wasm contract failed",
-        12 => "empty",
-        13 => "exceeds limit",
-        14 => "invalid",
-        15 => "duplicate",
-        17 => "unsupported for this contract",
-        20 => "unknown message from the contract",
-        21 => "invalid event",
-        22 => "no such contract",
-        27 => "max query stack size exceeded",
-        28 => "no such code",
-        29 => "wasmvm error",
-        30 => "max call depth exceeded",
-        _ => "x/wasm",
-    };
-    let log = if log.is_empty() {
-        description.to_owned()
-    } else {
-        format!("{log}: {description}")
-    };
-    SdkError::new("wasm", code, log)
+    // Keep Gaia's fallback for codes outside the wasmd registry.
+    let text = wasm_errors::log(code, log).unwrap_or_else(|| {
+        if log.is_empty() {
+            "x/wasm".to_owned()
+        } else {
+            format!("{log}: x/wasm")
+        }
+    });
+    SdkError::new(wasm_errors::CODESPACE, code, text)
 }
 
 /// `ErrExecuteFailed`.
 pub(crate) fn execute_failed(log: &str) -> SdkError {
-    wasm_error(5, log)
+    wasm_error(wasm_errors::EXECUTE_FAILED, log)
 }
 
 /// Like Go's `json.Marshal`, which also escapes what is special in HTML.
 pub(crate) fn go_json(value: &impl Serialize) -> Result<Vec<u8>> {
     let json = serde_json::to_string(value).map_err(|e| errors::json_marshal(e.to_string()))?;
-    Ok(escape_html(&json).into_bytes())
-}
-
-fn escape_html(json: &str) -> String {
-    let mut escaped = String::with_capacity(json.len());
-    for c in json.chars() {
-        match c {
-            // Only strings can contain these.
-            '<' | '>' | '&' | '\u{2028}' | '\u{2029}' => {
-                escaped.push_str(&format!("\\u{:04x}", u32::from(c)));
-            }
-            _ => escaped.push(c),
-        }
-    }
-    escaped
+    Ok(
+        cosmos_sdk_json::escape_encoded(json, cosmos_sdk_json::Escaping::Go)
+            .into_owned()
+            .into_bytes(),
+    )
 }
 
 /// The time of the block. It is far below 0 in a state that was just restored,
 /// which has none.
 fn nanoseconds(ctx: &Context<'_>) -> i128 {
     let time = &ctx.header.time;
-    i128::from(time.seconds) * 1_000_000_000 + i128::from(time.nanos)
+    cosmos_sdk_types::time::unix_nanos(time.seconds, time.nanos)
 }
 
 /// `Env`, in Go's order.
@@ -354,17 +327,17 @@ pub(crate) fn settle_out_of_gas(meter: &mut GasMeter) -> (&'static str, u64) {
 }
 
 /// `runtimeGasForContract`.
-fn vm_gas_left(ctx: &Context<'_>) -> u64 {
-    // The gas limit of a transaction is far below what overflows here.
-    ctx.gas
-        .remaining()
-        .map_or(u64::MAX, |gas| gas.saturating_mul(GAS_MULTIPLIER))
+fn vm_gas_left(ctx: &Context<'_>) -> sdk::Result<u64> {
+    runtime::budget(WASMD, ctx.gas.limit(), ctx.gas.consumed()).map_err(|error| match error {
+        runtime::LimitError::OutOfGas(label) => errors::out_of_gas(label),
+        runtime::LimitError::GasOverflow(label) => sdk::error::go_panic(format!("{{{label}}}")),
+    })
 }
 
 /// `consumeRuntimeGas`.
 fn consume_vm_gas(ctx: &mut Context<'_>, used: u64) -> sdk::Result<()> {
-    const REASON: &str = "wasm contract";
-    let mut gas = used / GAS_MULTIPLIER;
+    let usage = runtime::charge(used, ctx.gas.remaining());
+    let mut gas = usage.sdk_gas;
     if ctx.gas.first_out_of_gas().is_some()
         && let Some(limit) = ctx.gas.limit()
     {
@@ -373,24 +346,15 @@ fn consume_vm_gas(ctx: &mut Context<'_>, used: u64) -> sdk::Result<()> {
         gas = gas.saturating_add(ctx.gas.consumed());
         ctx.gas = GasMeter::new(limit);
     }
-    charge(ctx, gas, REASON)?;
-    if ctx.gas.is_out_of_gas() {
+    charge(ctx, gas, runtime::CONTRACT)?;
+    if usage.at_limit {
         charge(ctx, 1, AT_THE_LIMIT)?;
     }
     Ok(())
 }
 
-fn code_key(prefix: u8, code_id: u64) -> Vec<u8> {
-    [&[prefix][..], &code_id.to_be_bytes()].concat()
-}
-
-/// `GetContractStorePrefix`.
-fn storage_prefix(contract: &[u8]) -> Vec<u8> {
-    [&[3], contract].concat()
-}
-
 fn find_contract(ctx: &mut Context<'_>, contract: &[u8]) -> Result<Option<ContractInfo>> {
-    let info = ctx.get(STORE, &[&[2], contract].concat())?;
+    let info = ctx.get(STORE, &wasmd::contract_key(contract))?;
     info.as_deref().map(decode_stored).transpose()
 }
 
@@ -409,7 +373,7 @@ fn no_contract(addr: String) -> Failure {
 }
 
 fn get_code(ctx: &mut Context<'_>, code_id: u64) -> Result<CodeInfo> {
-    let Some(info) = ctx.get(STORE, &code_key(1, code_id))? else {
+    let Some(info) = ctx.get(STORE, &wasmd::code_key(code_id))? else {
         return Err(Failure {
             error: wasm_error(28, &format!("code id {code_id}")),
             kind: FailureKind::System(cosmwasm_std::SystemError::NoSuchCode { code_id }),
@@ -423,7 +387,7 @@ fn decode_stored<M: Message + Default>(stored: &[u8]) -> Result<M> {
 }
 
 fn is_pinned(ctx: &mut Context<'_>, code_id: u64) -> sdk::Result<bool> {
-    ctx.has(STORE, &code_key(7, code_id))
+    ctx.has(STORE, &wasmd::pin_key(code_id))
 }
 
 /// `SetupContractCost`, for a call that is not a reply.
@@ -435,42 +399,40 @@ fn setup_cost(ctx: &mut Context<'_>, code_id: u64) -> sdk::Result<u64> {
     })
 }
 
-/// `eventAttributeCosts`. `free` is what is left of the bytes that cost
-/// nothing.
-fn attribute_costs(attributes: &[Attribute], free: &mut u64) -> u64 {
-    let bytes: usize = attributes.iter().map(|a| a.key.len() + a.value.len()).sum();
-    let bytes = bytes as u64;
-    let paid = bytes.saturating_sub(*free);
-    *free = free.saturating_sub(bytes);
-    paid + 10 * attributes.len() as u64
+fn fields(attributes: &[Attribute]) -> impl Iterator<Item = (&str, &str)> {
+    attributes
+        .iter()
+        .map(|a| (a.key.as_str(), a.value.as_str()))
 }
 
-/// `EventCosts`.
+fn custom_fields(
+    events: &[response::Event],
+) -> impl Iterator<Item = (&str, impl Iterator<Item = (&str, &str)>)> {
+    events
+        .iter()
+        .map(|event| (event.kind.as_str(), fields(&event.attributes)))
+}
+
 fn event_costs(attributes: &[Attribute], events: &[response::Event]) -> u64 {
-    let mut free = 100;
-    let mut gas = attribute_costs(attributes, &mut free);
-    for event in events {
-        gas += 20 + event.kind.len() as u64 + attribute_costs(&event.attributes, &mut free);
-    }
-    gas
+    cosmos_sdk_wasmd::events::event_costs(fields(attributes), custom_fields(events))
 }
 
-/// `contractSDKEventAttributes`.
-fn contract_event(kind: &str, contract: &str, attributes: &[Attribute]) -> Result<Event> {
-    let mut all = vec![("_contract_address", contract)];
-    for Attribute { key, value } in attributes {
-        let key = key.trim();
-        if key.is_empty() {
-            let log = format!("Empty attribute key. Value: {value}");
-            return Err(wasm_error(21, &log).into());
-        }
-        if key.starts_with('_') {
-            let log = format!("Attribute key starts with reserved prefix _: '{key}'");
-            return Err(wasm_error(21, &log).into());
-        }
-        all.push((key, value.trim()));
-    }
-    Ok(sdk::event::event(kind, all))
+fn emit_events(
+    contract: &str,
+    attributes: &[Attribute],
+    events: &[response::Event],
+    mut emit: impl FnMut(Event),
+) -> Result<()> {
+    cosmos_sdk_wasmd::events::emit_response(
+        contract,
+        fields(attributes),
+        custom_fields(events),
+        |reason| Failure::from(wasm_error(wasm_errors::INVALID_EVENT, &reason.to_string())),
+        |kind, attrs| {
+            emit(sdk::event::event(kind, attrs));
+            Ok(())
+        },
+    )
 }
 
 /// `BankCoinTransferrer.TransferCoins`.
@@ -517,7 +479,10 @@ impl Router<'_> {
             cosmwasm_vm::call_execute_raw(vm, &env, &message_info, &msg.msg)
         })?;
         let address = x_auth::bech32(&contract)?;
-        ctx.events.emit(contract_event("execute", &address, &[])?);
+        ctx.events.emit(sdk::event::event(
+            "execute",
+            [("_contract_address", address.as_str())],
+        ));
         let data = self.handle_response(ctx, &contract, &info.ibc_port_id, response)?;
         Ok(Any::pack(&MsgExecuteContractResponse {
             data: data.unwrap_or_default().to_vec(),
@@ -539,7 +504,10 @@ impl Router<'_> {
             cosmwasm_vm::call_reply_raw(vm, &env, &reply)
         })?;
         let address = x_auth::bech32(contract)?;
-        ctx.events.emit(contract_event("reply", &address, &[])?);
+        ctx.events.emit(sdk::event::event(
+            "reply",
+            [("_contract_address", address.as_str())],
+        ));
         self.handle_response(ctx, contract, &info.ibc_port_id, response)
             .map_err(|e| {
                 if is_unwinding(ctx, &e) {
@@ -569,7 +537,7 @@ impl Router<'_> {
         entry: impl FnOnce(&mut ContractInstance) -> cosmwasm_vm::VmResult<Vec<u8>> + Send,
         read: impl FnOnce(&[u8]) -> go_json::Result<R>,
     ) -> Result<core::result::Result<R, String>> {
-        let gas_limit = vm_gas_left(ctx);
+        let gas_limit = vm_gas_left(ctx)?;
         let host = Host::new(
             ctx,
             Owner::Wasmd(self, contract),
@@ -617,21 +585,12 @@ impl Router<'_> {
         let address = x_auth::bech32(contract)?;
         let cost = event_costs(&response.attributes.0, &response.events.0);
         charge(ctx, cost, "Custom contract event attributes")?;
-        if !response.attributes.0.is_empty() {
-            ctx.events
-                .emit(contract_event("wasm", &address, &response.attributes.0)?);
-        }
-        let mut events = vec![];
-        for event in &response.events.0 {
-            let kind = event.kind.trim();
-            if kind.len() <= 2 {
-                let log = format!("Event type too short: '{kind}'");
-                return Err(wasm_error(21, &log).into());
-            }
-            let kind = format!("wasm-{kind}");
-            events.push(contract_event(&kind, &address, &event.attributes)?);
-        }
-        ctx.events.emit_all(events);
+        emit_events(
+            &address,
+            &response.attributes.0,
+            &response.events.0,
+            |event| ctx.events.emit(event),
+        )?;
 
         if self.call_depth >= MAX_CALL_DEPTH {
             return Err(wasm_error(30, "").into());
@@ -662,3 +621,21 @@ fn instance(ctx: &mut Context<'_>, contract: &[u8]) -> Result<(ContractInfo, Cod
 
 #[cfg(test)]
 pub(crate) mod tests;
+
+#[cfg(test)]
+mod reply_failure_tests {
+    use super::{Failure, wasm_error};
+
+    #[test]
+    fn reply_wrap_hides_deterministic_error_text() {
+        let rejected = || Failure::deterministic(wasm_error(5, "denied"));
+        assert_eq!(
+            rejected().into_text(),
+            "denied: execute wasm contract failed"
+        );
+        assert_eq!(
+            rejected().wrap("reply").into_text(),
+            "codespace: wasm, code: 5"
+        );
+    }
+}

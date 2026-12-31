@@ -111,8 +111,19 @@ impl<'a> LightClient<'a> {
             key_path: path.into_iter().map(gostr::from_go_vec).collect(),
         };
         let (delay, blocks) = delays;
-        tm::verify_membership(
-            ctx, self.id, &state, height, delay, blocks, proof, &path, value,
+        tm::verify_membership_for(
+            super::HOST,
+            ctx,
+            self.id,
+            &state,
+            tm::ProofRequest {
+                height,
+                delay_time: delay,
+                delay_block: blocks,
+                proof,
+                path: &path,
+                value,
+            },
         )
     }
 }

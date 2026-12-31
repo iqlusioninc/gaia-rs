@@ -125,7 +125,7 @@ fn update(ctx: &mut Context<'_>, contracts: &Contracts, msg: &MsgUpdateClient) -
             if is_first {
                 let state = client_state(ctx, id)?;
                 let message = message.ok_or_else(|| client_errors::invalid_client_type(""))?;
-                tm::verify_client_message(ctx, id, &state, message)?;
+                tm::verify_client_message_for(super::HOST, ctx, id, &state, message)?;
             }
             let state = client_state(ctx, id)?;
             // Go ignores what is not a header.

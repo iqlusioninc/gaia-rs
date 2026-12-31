@@ -84,9 +84,9 @@ routes! {
     feegrant::v1beta1::MsgGrantAllowance => x_feegrant::handle_grant_allowance,
     feegrant::v1beta1::MsgRevokeAllowance => x_feegrant::handle_revoke_allowance,
     feegrant::v1beta1::MsgPruneAllowances => x_feegrant::handle_prune_allowances,
-    vesting::v1beta1::MsgCreateVestingAccount => crate::vesting::create,
-    vesting::v1beta1::MsgCreatePermanentLockedAccount => crate::vesting::create_locked,
-    vesting::v1beta1::MsgCreatePeriodicVestingAccount => crate::vesting::create_periodic,
+    vesting::v1beta1::MsgCreateVestingAccount => x_bank::vesting_msgs::handle_create_vesting_account,
+    vesting::v1beta1::MsgCreatePermanentLockedAccount => x_bank::vesting_msgs::handle_create_permanent_locked_account,
+    vesting::v1beta1::MsgCreatePeriodicVestingAccount => x_bank::vesting_msgs::handle_create_periodic_vesting_account,
     bank::v1beta1::MsgUpdateParams => x_bank::msgs::handle_update_params,
     bank::v1beta1::MsgSetSendEnabled => x_bank::msgs::handle_set_send_enabled,
     staking::v1beta1::MsgUpdateParams => x_staking::msgs::handle_update_params,
@@ -367,6 +367,14 @@ mod edited_validators {
     #[test]
     fn edits_validators_as_gaia_does() {
         let fixtures = include_str!("../testdata/validator_edits.json");
+        crate::go_cases::repeat(fixtures, 1_700_000_000);
+    }
+
+    // Even above 60%, Gaia checks the validator's own maximum. Match
+    // the complete v29.2.1 state changes, events, errors and gas.
+    #[test]
+    fn commission_limits_follow_the_gaia_keeper() {
+        let fixtures = include_str!("../testdata/validator_commission_limits.json");
         crate::go_cases::repeat(fixtures, 1_700_000_000);
     }
 }

@@ -6,18 +6,41 @@ pub(crate) mod queries;
 use sdk::{Context, Result};
 
 pub(crate) fn begin_block(ctx: &mut Context<'_>) -> Result<()> {
-    for misbehavior in ctx.misbehavior.clone() {
-        let (evidence, address) = x_evidence::from_abci(&misbehavior);
-        // Unlike in Celestia's version, the validator has to exist.
-        x_staking::store::get_validator_by_cons_addr(ctx, &address)?
-            .ok_or_else(x_staking::errors::no_validator_found)?;
-        x_evidence::handle_equivocation(ctx, &evidence, &address)?;
-    }
-    Ok(())
+    x_evidence::begin_block_with_version(ctx, crate::MODULES.evidence)
 }
 
 #[cfg(test)]
 mod tests {
+    // Gaia v29 dispatches only duplicate votes and light client attacks.
+    // Both recognized kinds report a missing validator to the application.
+    #[test]
+    fn evidence_dispatch_uses_the_gaia_keeper() -> sdk::Result<()> {
+        use celestia_core_proto::abci::{Misbehavior, Validator};
+        use sdk::{Context, ExecMode, Header, Kind, MultiStore};
+
+        crate::configure_shared_crates()?;
+        let mut stores = MultiStore::new();
+        stores.mount(x_staking::STORE_KEY, Kind::Iavl)?;
+        let mut ctx = Context::new(&mut stores, Header::default(), ExecMode::Finalize);
+        ctx.misbehavior.push(Misbehavior {
+            validator: Some(Validator {
+                address: vec![7; 20],
+                power: 4,
+            }),
+            ..Default::default()
+        });
+        super::begin_block(&mut ctx)?;
+        for kind in [1, 2] {
+            ctx.misbehavior[0].r#type = kind;
+            let result = super::begin_block(&mut ctx);
+            assert_eq!(
+                result.err().map(|e| (e.codespace, e.code)),
+                Some(("staking", 3))
+            );
+        }
+        Ok(())
+    }
+
     #[test]
     fn punishes_validators_as_gaia_does() {
         let fixtures = include_str!("../testdata/evidence.json");

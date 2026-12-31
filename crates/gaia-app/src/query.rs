@@ -35,6 +35,11 @@ use crate::{
     interchain, liquid, mint, ratelimit, sdk_messages, tokenfactory, transfer,
 };
 
+/// Interchain accounts, contracts and external callers use the same host.
+pub(crate) fn shared_router() -> &'static grpc_query::Router {
+    grpc_query::router_with_ibc_host(ibc::HOST)
+}
+
 /// The services of the shared crates that answer as Gaia does.
 const SHARED: &[&str] = &[
     "/cosmos.auth.v1beta1.Query/",
@@ -70,7 +75,7 @@ const SIMULATE: &str = "/cosmos.tx.v1beta1.Service/Simulate";
 
 /// `time.Time{}`, the year 1. A height from a snapshot has it in Go.
 const NO_TIME: Timestamp = Timestamp {
-    seconds: -62_135_596_800,
+    seconds: cosmos_sdk_types::time::GO_ZERO_UNIX_SECONDS,
     nanos: 0,
 };
 
@@ -499,9 +504,7 @@ pub(crate) fn answer(
         .or_else(|| transfer::queries::answer(ctx, path, request))
         .or_else(|| {
             let is_shared = SHARED.iter().any(|service| path.starts_with(service));
-            let handler = is_shared
-                .then(|| grpc_query::router().route(path))
-                .flatten();
+            let handler = is_shared.then(|| shared_router().route(path)).flatten();
             let shared = |ctx: &mut Context<'_>, request: &[u8]| match handler {
                 Some(handler) => handler(ctx, request),
                 None => Err(errors::unknown_request("unknown query path").into()),
@@ -599,7 +602,7 @@ impl KeyQuery {
                 .ops()
                 .iter()
                 .map(|op| ProofOp {
-                    r#type: ics23_proofs::PROOF_OP_IAVL_COMMITMENT.into(),
+                    r#type: cosmos_sdk_proofs::PROOF_OP_IAVL_COMMITMENT.into(),
                     key: op.key().to_vec(),
                     data: op.data().to_vec(),
                 })
@@ -617,7 +620,7 @@ impl KeyQuery {
 }
 
 fn read_all(tree: &iavl::ImmutableTree, prefix: &[u8]) -> Result<ResponseQuery> {
-    let end = sdk::context::prefix_end(prefix);
+    let end = cosmos_sdk_store::prefix_end(prefix);
     let mut pairs = vec![];
     for entry in tree.iter(Some(prefix), end.as_deref()) {
         let entry = entry.map_err(broken)?;
@@ -635,7 +638,7 @@ fn read_all(tree: &iavl::ImmutableTree, prefix: &[u8]) -> Result<ResponseQuery> 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "tests fail by panicking")]
 mod tests {
-    use ics23_proofs::{CommitmentOp, ProofOp as Op};
+    use cosmos_sdk_proofs::{CommitmentOp, ProofOp as Op};
     use sdk::store::Kind;
 
     use super::*;

@@ -545,3 +545,12 @@ fn finds_the_module_of_a_port() {
     }
     assert!(module_of("ibc").is_err());
 }
+
+/// The embedded SDK selects Gaia's module path for printable signer errors.
+#[test]
+fn handshake_uses_the_gaia_address_diagnostic() {
+    crate::configure_shared_crates().unwrap();
+    let text = cosmos_sdk_types::address::bech32::convert_and_encode("cosmos", &[]).unwrap();
+    let err = super::validate_signer(&text).unwrap_err();
+    assert!(err.log.contains("addresses cannot be empty: unknown address [cosmos/cosmos-sdk@v0.53.9/types/address.go:173]"), "{}",err.log);
+}

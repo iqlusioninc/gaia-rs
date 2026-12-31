@@ -114,6 +114,7 @@ fn staking_params() -> StakingParams {
             nanos: 0,
         },
         bond_denom: "uatom".into(),
+        max_entries: 7,
         ..StakingParams::default()
     }
 }
@@ -130,6 +131,68 @@ fn delegated(ctx: &mut Context<'_>, delegator: &[u8]) -> Option<LegacyDec> {
     x_staking::store::get_delegation(ctx, delegator, &OPERATOR)
         .unwrap()
         .map(|delegation| delegation.shares)
+}
+
+fn create_validator(ctx: &mut Context<'_>, address: &[u8], seed: u8) -> String {
+    let operator = x_staking::addr::val_to_string(address).unwrap();
+    let rate = |percent: i64| LegacyDec::from_int_with_prec(&Int::from(percent), 2);
+    let rate = |percent| String::from_utf8(rate(percent).unwrap().marshal()).unwrap();
+    let key = celestia_proto::cosmos::crypto::ed25519::PubKey {
+        key: vec![seed; 32],
+    };
+    let create = celestia_proto::cosmos::staking::v1beta1::MsgCreateValidator {
+        description: Some(celestia_proto::cosmos::staking::v1beta1::Description {
+            moniker: "validator".into(),
+            ..Default::default()
+        }),
+        commission: Some(celestia_proto::cosmos::staking::v1beta1::CommissionRates {
+            rate: rate(5),
+            max_rate: rate(20),
+            max_change_rate: rate(1),
+        }),
+        min_self_delegation: "1".into(),
+        validator_address: operator.clone(),
+        pubkey: Some(celestia_proto::Any {
+            type_url: "/cosmos.crypto.ed25519.PubKey".into(),
+            value: key.encode_to_vec(),
+        }),
+        value: coin("uatom", 1_000),
+        ..Default::default()
+    };
+    x_staking::handle_create_validator(ctx, &create).unwrap();
+    operator
+}
+
+/// SDK v0.53.9 completes immediately when the last self-delegation
+/// removes an unbonded source validator.
+#[test]
+fn final_redelegation_needs_no_entry_after_validator_removal() {
+    let stores = &mut stores();
+    let ctx = &mut context(stores);
+    let target = delegate(ctx);
+    let source = create_validator(ctx, &OTHER, 8);
+    let msg = celestia_proto::cosmos::staking::v1beta1::MsgBeginRedelegate {
+        delegator_address: bech32(&OTHER),
+        validator_src_address: source,
+        validator_dst_address: target,
+        amount: coin("uatom", 1_000),
+    };
+    let response = x_staking::handle_begin_redelegate(ctx, &msg).unwrap();
+    assert_eq!(response.completion_time, Some(sdk::time::go_zero()));
+    assert!(
+        x_staking::store::get_validator(ctx, &OTHER)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        x_staking::store::get_red(ctx, &OTHER, &OTHER, &OPERATOR)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        delegated(ctx, &OTHER),
+        Some(LegacyDec::from_int_with_prec(&Int::from(1_000u64), 0).unwrap())
+    );
 }
 
 /// A validator, to which `OWNER` delegated 1000uatom.
@@ -151,30 +214,7 @@ pub(crate) fn delegate(ctx: &mut Context<'_>) -> String {
     x_bank::set_balance(ctx, &pool, &Coin::new("uatom", 10_000)).unwrap();
     x_bank::set_supply(ctx, &Coin::new("uatom", 25_000)).unwrap();
 
-    let operator = x_staking::addr::val_to_string(&OPERATOR).unwrap();
-    let rate = |percent: i64| LegacyDec::from_int_with_prec(&Int::from(percent), 2);
-    let rate = |percent| String::from_utf8(rate(percent).unwrap().marshal()).unwrap();
-    let key = celestia_proto::cosmos::crypto::ed25519::PubKey { key: vec![7; 32] };
-    let create = celestia_proto::cosmos::staking::v1beta1::MsgCreateValidator {
-        description: Some(celestia_proto::cosmos::staking::v1beta1::Description {
-            moniker: "validator".into(),
-            ..Default::default()
-        }),
-        commission: Some(celestia_proto::cosmos::staking::v1beta1::CommissionRates {
-            rate: rate(5),
-            max_rate: rate(20),
-            max_change_rate: rate(1),
-        }),
-        min_self_delegation: "1".into(),
-        validator_address: operator.clone(),
-        pubkey: Some(celestia_proto::Any {
-            type_url: "/cosmos.crypto.ed25519.PubKey".into(),
-            value: key.encode_to_vec(),
-        }),
-        value: coin("uatom", 1_000),
-        ..Default::default()
-    };
-    x_staking::handle_create_validator(ctx, &create).unwrap();
+    let operator = create_validator(ctx, &OPERATOR, 7);
     let delegate = celestia_proto::cosmos::staking::v1beta1::MsgDelegate {
         delegator_address: bech32(&OWNER),
         validator_address: operator.clone(),
@@ -297,6 +337,33 @@ fn limits_what_can_be_tokenized() {
     tokenize(ctx, &tokenize_message(&operator, 500)).unwrap();
 }
 
+/// The validator has lost a quarter of its stake. The owner's 1,000
+/// shares now represent 750 tokens. The record takes over exactly those shares.
+#[test]
+fn tokenization_redeems_at_the_current_validator_rate() {
+    let stores = &mut stores();
+    let ctx = &mut context(stores);
+    let operator = delegate(ctx);
+    let mut validator = x_staking::store::get_validator(ctx, &OPERATOR)
+        .unwrap()
+        .unwrap();
+    validator.tokens = int(1_500);
+    x_staking::store::set_validator(ctx, &validator).unwrap();
+
+    let err = tokenize(ctx, &tokenize_message(&operator, 751)).unwrap_err();
+    assert_eq!((err.codespace, err.code), ("sdk", 18));
+    assert_eq!(delegated(ctx, &OWNER), Some(int(1_000).to_legacy_dec()));
+    let result = tokenize(ctx, &tokenize_message(&operator, 750)).unwrap();
+    let record = records::must_get(ctx, 1).unwrap();
+    assert_eq!(result.amount, coin(&record.denom(), 1_000));
+    assert_eq!(delegated(ctx, &OWNER), None);
+    assert_eq!(
+        delegated(ctx, &record.account()),
+        Some(int(1_000).to_legacy_dec())
+    );
+    assert_eq!(cap::total(ctx).unwrap(), int(750));
+}
+
 /// Half of the 1000uatom has vested. Of the 800uatom that were delegated while
 /// vesting, 300 are therefore free, besides the 100 that were free before.
 #[test]
@@ -317,7 +384,17 @@ fn tokenizes_only_what_has_vested() {
         }),
         start_time: 50,
     };
-    x_auth::set_account(ctx, &Account::ContinuousVesting(account)).unwrap();
+    // A distribution reward does not extend a Gaia vesting schedule.
+    assert_eq!(ctx.sdk_version(), crate::SDK_VERSION);
+    let mut account = Account::ContinuousVesting(account);
+    x_auth::vesting::update_schedule_for(
+        ctx.sdk_version(),
+        &mut account,
+        &ctx.header.time,
+        &sdk::coins::Coins(vec![Coin::new("uatom", 200)]),
+    )
+    .unwrap();
+    x_auth::set_account(ctx, &account).unwrap();
     let error = tokenize(ctx, &tokenize_message(&operator, 401)).unwrap_err();
     assert_eq!((error.codespace, error.code), (STORE, 105));
     tokenize(ctx, &tokenize_message(&operator, 400)).unwrap();
@@ -341,4 +418,77 @@ fn derives_a_record_s_account_and_denom() {
 
 fn int(value: i64) -> Int {
     Int::from(value)
+}
+
+// Unbonding the owner's remaining shares must leave the tokenized
+// delegation and its liquid cap intact, even after a partial cancellation.
+#[test]
+fn same_block_unbondings_leave_liquid_shares_intact() {
+    use celestia_proto::cosmos::staking::v1beta1::{MsgCancelUnbondingDelegation, MsgUndelegate};
+    use x_staking::{STORE_KEY, keys, store};
+    let stores = &mut stores();
+    let ctx = &mut context(stores);
+    let operator = delegate(ctx);
+    tokenize(ctx, &tokenize_message(&operator, 600)).unwrap();
+    let record = records::must_get(ctx, 1).unwrap();
+    let liquid = record.account();
+    for amount in [150, 250] {
+        let msg = MsgUndelegate {
+            delegator_address: bech32(&OWNER),
+            validator_address: operator.clone(),
+            amount: coin("uatom", amount),
+        };
+        if amount == 250 {
+            // The limit applies before a possible merge. A rejected call
+            // must leave the counter and share balance untouched.
+            let limited = StakingParams {
+                max_entries: 1,
+                ..staking_params()
+            };
+            store::set_params(ctx, &limited).unwrap();
+            let error =
+                crate::distribution::strictly(ctx, &msg, x_staking::handle_undelegate).unwrap_err();
+            assert_eq!((error.codespace, error.code), ("staking", 27));
+            assert_eq!(delegated(ctx, &OWNER), Some(int(250).to_legacy_dec()));
+            store::set_params(ctx, &staking_params()).unwrap();
+        }
+        let result =
+            crate::distribution::strictly(ctx, &msg, x_staking::handle_undelegate).unwrap();
+        assert_eq!(result.completion_time, Some(time(150)));
+        assert_eq!(result.amount, msg.amount);
+    }
+    let ubd = store::get_ubd(ctx, &OWNER, &OPERATOR).unwrap().unwrap();
+    assert_eq!(ubd.entries.len(), 1);
+    assert_eq!(ubd.entries[0].balance, int(400));
+    assert_eq!(ubd.entries[0].unbonding_id, 1);
+    assert_eq!(delegated(ctx, &OWNER), None);
+    let queued = store::get_ubd_queue_time_slice(ctx, &time(150)).unwrap();
+    assert_eq!(queued.len(), 2);
+    assert_eq!(queued[0], queued[1]);
+    assert_eq!(
+        ctx.get(STORE_KEY, keys::UNBONDING_ID).unwrap().unwrap(),
+        2u64.to_be_bytes()
+    );
+    let index = ctx.get(STORE_KEY, &keys::unbonding_index(1)).unwrap();
+    assert_eq!(index, Some(keys::ubd(&OWNER, &OPERATOR)));
+    assert!(
+        ctx.get(STORE_KEY, &keys::unbonding_index(2))
+            .unwrap()
+            .is_none()
+    );
+
+    let cancel = MsgCancelUnbondingDelegation {
+        delegator_address: bech32(&OWNER),
+        validator_address: operator,
+        amount: coin("uatom", 125),
+        creation_height: ctx.header.height,
+    };
+    crate::distribution::strictly(ctx, &cancel, x_staking::handle_cancel_unbonding_delegation)
+        .unwrap();
+    let ubd = store::get_ubd(ctx, &OWNER, &OPERATOR).unwrap().unwrap();
+    assert_eq!(ubd.entries[0].initial_balance, int(275));
+    assert_eq!(ubd.entries[0].balance, int(275));
+    assert_eq!(delegated(ctx, &OWNER), Some(int(125).to_legacy_dec()));
+    assert_eq!(delegated(ctx, &liquid), Some(int(600).to_legacy_dec()));
+    assert_eq!(cap::total(ctx).unwrap(), int(600));
 }

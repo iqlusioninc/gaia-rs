@@ -5,6 +5,8 @@ use celestia_proto::Any;
 use celestia_proto::cosmos::auth::v1beta1::Params;
 use celestia_proto::cosmos::base::abci::v1beta1::TxMsgData;
 use celestia_proto::cosmos::tx::v1beta1::{ModeInfo, mode_info};
+pub(crate) use cosmos_sdk_gas::BlockGas;
+use cosmos_sdk_gas::ante::{charge_size, simulated_signature_bytes};
 use kvstore::GasMeter;
 use kvstore::unwind::{self, Unwind};
 use prost::Message;
@@ -14,39 +16,11 @@ use sdk::router::MsgRouter;
 use sdk::tx::Tx;
 use sdk::{Context, ExecMode, Result, SdkError, time};
 use x_ante::pubkey::PubKey;
-use x_ante::txview::SigData;
 use x_ante::{Fail, StoreDeps, basic, setup, sigverify, txview};
 
 use crate::router::Router;
 use crate::wasm::{self, Contracts};
 use crate::{feemarket, gov, ibc, unsupported};
-
-/// The gas that a block's transactions may use.
-#[derive(Debug)]
-pub(crate) struct BlockGas {
-    limit: Option<u64>,
-    pub(crate) consumed: u64,
-}
-
-impl BlockGas {
-    /// `max_gas` is a consensus parameter; no positive number is no limit.
-    pub(crate) fn new(max_gas: i64) -> Self {
-        Self {
-            limit: u64::try_from(max_gas).ok().filter(|limit| *limit > 0),
-            consumed: 0,
-        }
-    }
-
-    fn is_out_of_gas(&self) -> bool {
-        self.limit.is_some_and(|limit| self.consumed >= limit)
-    }
-
-    /// Whether the gas was within the limit.
-    fn consume(&mut self, gas: u64) -> bool {
-        self.consumed = self.consumed.saturating_add(gas);
-        self.limit.is_none_or(|limit| self.consumed <= limit)
-    }
-}
 
 /// Runs `f` until it returns, runs out of gas or panics (in Go). The `bool`
 /// is whether it returned.
@@ -252,7 +226,7 @@ fn run_phases(
     let depth = ctx.multistore().depth();
     let branch = ctx.branch();
     let (messages, returned) = if runs_messages(ctx.mode) {
-        let router = Router::new(contracts, index, block_gas.consumed);
+        let router = Router::new(contracts, index, block_gas.consumed());
         catch(ctx, None, |ctx| run_messages(ctx, router, tx.gogo_msgs()))
     } else {
         // Whether the messages succeed is not checked.
@@ -323,10 +297,11 @@ impl NewFields {
         let now = ctx.header.time;
         match &self.timeout_timestamp {
             Some(timeout)
-                if *timeout != time::go_zero()
-                    && timeout.seconds != 0
-                    && (time::before(timeout, &now)
-                        || (ctx.mode != ExecMode::Finalize && *timeout == now)) =>
+                if cosmos_sdk_types::tx::Rules::for_sdk(crate::SDK_VERSION).timestamp_expired(
+                    basic::timeout_phase(ctx),
+                    (now.seconds, now.nanos),
+                    (timeout.seconds, timeout.nanos),
+                ) =>
             {
                 let log = format!(
                     "block time: {}, timeout timestamp: {}: tx timeout",
@@ -444,7 +419,6 @@ fn ante(ctx: &mut Context<'_>, contracts: &Contracts, tx: &Tx) -> x_ante::R<Opti
     basic::extension_options(tx)?;
     basic::validate_basic(ctx, tx)?;
     basic::timeout_height(ctx, tx)?;
-    check_next_height(ctx, tx)?;
     let new_fields = NewFields::of(tx)?;
     new_fields.check_timeout(ctx)?;
     basic::validate_memo(ctx, tx)?;
@@ -511,10 +485,11 @@ fn limit_simulation(ctx: &mut Context<'_>) {
 }
 
 fn pay_for_size(ctx: &mut Context<'_>, params: &Params, bytes: u64) -> Result<()> {
-    let gas = params.tx_size_cost_per_byte.wrapping_mul(bytes);
-    ctx.gas
-        .consume(gas, "txSize")
-        .map_err(|_| errors::out_of_gas("txSize"))
+    charge_size(bytes, params.tx_size_cost_per_byte, |gas, label| {
+        ctx.gas
+            .consume(gas, label)
+            .map_err(|_| errors::out_of_gas(label))
+    })
 }
 
 /// The part of `ConsumeTxSizeGasDecorator` for simulations: wallets leave out
@@ -524,7 +499,7 @@ fn pay_for_missing_signatures(ctx: &mut Context<'_>, tx: &Tx, params: &Params) -
     let signatures = txview::signatures_v2(tx)?;
     for (i, signer) in txview::signers(tx)?.iter().enumerate() {
         let given = signatures.get(i);
-        if given.is_some_and(|given| !is_incomplete(given.data.as_ref())) {
+        if given.is_some_and(|given| !txview::is_incomplete(given.data.as_ref())) {
             continue;
         }
         let account = x_auth::get_account(ctx, signer)?;
@@ -532,57 +507,26 @@ fn pay_for_missing_signatures(ctx: &mut Context<'_>, tx: &Tx, params: &Params) -
             Some(key) => PubKey::from_any(key)?,
             None => PubKey::sim(),
         };
-        // `StdSignature` in amino: the key and 64 bytes, each with a tag and
-        // its length.
-        let encoded = key.amino_bytes()?.len();
-        let key_size = 1 + prost::length_delimiter_len(encoded) + encoded;
-        let mut size = (key_size + 2 + 64 + 6) as u64;
-        if matches!(key, PubKey::Multisig { .. }) {
-            size = size.wrapping_mul(params.tx_sig_limit);
-        }
+        let limit = matches!(key, PubKey::Multisig { .. }).then_some(params.tx_sig_limit);
+        let size = simulated_signature_bytes(&key.amino_bytes()?, limit);
         pay_for_size(ctx, params, size)?;
-    }
-    Ok(())
-}
-
-/// `isIncompleteSignature`.
-fn is_incomplete(signature: Option<&SigData>) -> bool {
-    match signature {
-        None => true,
-        Some(SigData::Single { signature, .. }) => signature.is_empty(),
-        Some(SigData::Multi { signatures, .. }) => {
-            signatures.is_empty() || signatures.iter().any(|one| is_incomplete(one.as_ref()))
-        }
-    }
-}
-
-/// The part of `TxTimeoutHeightDecorator` for the mempool: the next block is too
-/// late for a transaction that times out at the last one.
-fn check_next_height(ctx: &Context<'_>, tx: &Tx) -> Result<()> {
-    let timeout = tx.body.timeout_height;
-    if ctx.mode != ExecMode::Finalize && timeout > 0 && ctx.height().unsigned_abs() == timeout {
-        return Err(errors::tx_timeout_height(format!(
-            "block height: {}, timeout height: {timeout}",
-            ctx.height()
-        )));
     }
     Ok(())
 }
 
 /// wasmd's `CountTXDecorator`: numbers the transactions of a block.
 fn count_tx(ctx: &mut Context<'_>) -> Result<u32> {
-    const STORE: &str = "wasm";
-    const KEY: &[u8] = &[8];
-    let height = ctx.height().to_be_bytes();
+    use cosmos_sdk_store::wasmd::{self, STORE, TX_COUNTER};
+    let height = ctx.height();
     let count = ctx
-        .get(STORE, KEY)?
-        .and_then(|value| {
-            let count = value.strip_prefix(&height)?;
-            Some(u32::from_be_bytes(count.try_into().ok()?))
-        })
+        .get(STORE, TX_COUNTER)?
+        .and_then(|value| wasmd::count_at(height, &value))
         .unwrap_or(0);
-    let next = count.wrapping_add(1).to_be_bytes();
-    ctx.set(STORE, KEY.to_vec(), [&height[..], &next].concat())?;
+    ctx.set(
+        STORE,
+        TX_COUNTER.to_vec(),
+        wasmd::encode_count(height, count.wrapping_add(1)),
+    )?;
     Ok(count)
 }
 
@@ -692,6 +636,39 @@ mod tests {
     }
 
     #[test]
+    fn wasm_transaction_index_uses_the_prior_count_only_for_this_height() {
+        configure();
+        let mut stores = MultiStore::new();
+        stores.mount("wasm", Kind::Iavl).unwrap();
+        let header = Header {
+            height: 42,
+            ..Header::default()
+        };
+        let ctx = &mut Context::new(&mut stores, header, ExecMode::Finalize);
+        assert_eq!(count_tx(ctx).unwrap(), 0);
+        assert_eq!(count_tx(ctx).unwrap(), 1);
+        let raw = ctx.get("wasm", &[8]).unwrap().unwrap();
+        assert_eq!(raw, [0, 0, 0, 0, 0, 0, 0, 42, 0, 0, 0, 2]);
+
+        for prior in [
+            vec![0, 0, 0, 0, 0, 0, 0, 41, 0, 0, 0, 9],
+            vec![0, 0, 0, 0, 0, 0, 0, 42, 9],
+            vec![0, 0, 0, 0, 0, 0, 0, 42, 0, 0, 0, 9, 1],
+        ] {
+            ctx.set("wasm", vec![8], prior).unwrap();
+            assert_eq!(count_tx(ctx).unwrap(), 0);
+        }
+        ctx.set(
+            "wasm",
+            vec![8],
+            vec![0, 0, 0, 0, 0, 0, 0, 42, 255, 255, 255, 255],
+        )
+        .unwrap();
+        assert_eq!(count_tx(ctx).unwrap(), u32::MAX);
+        assert_eq!(count_tx(ctx).unwrap(), 0);
+    }
+
+    #[test]
     fn checks_amino_signatures_of_contract_messages() {
         let tx = hex::decode(AMINO_TX).unwrap();
         verify(&tx, SEQUENCE).unwrap();
@@ -747,6 +724,27 @@ mod tests {
         for message in [unknown_field, unknown_message] {
             let result = txdecode::default_tx_decode(&with_messages(vec![message]));
             assert_eq!(result.unwrap_err().code, 2);
+        }
+    }
+
+    #[test]
+    fn timeout_equality_follows_the_committed_check_state() {
+        configure();
+        let mut stores = MultiStore::new();
+        let ctx = &mut Context::new(&mut stores, Header::default(), ExecMode::Finalize);
+        ctx.header.height = 10;
+        ctx.header.time.seconds = 100;
+        let bytes = with_messages(vec![contract_message("{}")]);
+        let mut tx = txdecode::default_tx_decode(&bytes).unwrap();
+        tx.body.timeout_height = 10;
+        let mut fields = NewFields::of(&tx).unwrap();
+        fields.timeout_timestamp = Some(ctx.header.time);
+        basic::timeout_height(ctx, &tx).unwrap();
+        fields.check_timeout(ctx).unwrap();
+        for mode in [ExecMode::Check, ExecMode::ReCheck, ExecMode::Simulate] {
+            ctx.mode = mode;
+            assert!(basic::timeout_height(ctx, &tx).is_err(), "{mode:?}");
+            assert_eq!(fields.check_timeout(ctx).unwrap_err().code, TX_TIMEOUT);
         }
     }
 

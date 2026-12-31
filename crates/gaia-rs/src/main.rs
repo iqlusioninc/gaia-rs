@@ -13,7 +13,7 @@ use celestia_core_proto::abci::{Event, ExecTxResult, Validator, VoteInfo};
 use clap::{Args, Parser, Subcommand};
 use gaia_app::App;
 use gaia_verify::chain::{Config, Follower, Verified, now};
-use gaia_verify::source::{self, Rpc};
+use gaia_verify::source::{self, Paced, Rpc};
 use gaia_verify::state;
 use protobuf_wkt::Timestamp;
 
@@ -34,6 +34,9 @@ struct Trust {
     /// CometBFT RPC server. It is not trusted.
     #[arg(long)]
     rpc: String,
+    /// Minimum milliseconds between RPC requests. Zero keeps reads immediate.
+    #[arg(long, default_value_t = 0)]
+    rpc_interval_ms: u32,
     /// Height of the trusted header.
     #[arg(long)]
     trust_height: i64,
@@ -66,18 +69,16 @@ enum Command {
     Restore {
         #[command(flatten)]
         trust: Trust,
-        /// Directory of an unpacked `gaiad snapshots dump` archive. It is not
-        /// trusted.
+        /// A gaiad snapshots dump .tar.gz file or its unpacked directory.
         #[arg(long)]
         snapshot: PathBuf,
         /// Directory to create for the state.
         #[arg(long)]
         state: PathBuf,
     },
-    /// Execute the blocks after the trusted height, which must be the state's,
-    /// and check each app hash (Gaia v29). A block is saved to the state only
-    /// if the next header has its app hash. Stops at the first block with
-    /// transactions: they are not implemented.
+    /// Execute blocks after the trusted height, starting at the matching
+    /// Gaia v29 state. Save each block only after the following header
+    /// confirms its app hash and transaction results.
     Replay {
         #[command(flatten)]
         trust: Trust,
@@ -146,19 +147,26 @@ enum Command {
 }
 
 impl Trust {
-    fn rpc(&self) -> Rpc {
-        Rpc::new(&self.rpc, Duration::from_secs(20))
+    fn rpc(&self) -> Paced<Rpc> {
+        Paced::new(
+            Rpc::new(&self.rpc, Duration::from_secs(20)),
+            Duration::from_millis(u64::from(self.rpc_interval_ms)),
+        )
     }
 
-    fn start(&self) -> Result<(Rpc, Follower)> {
+    fn start(&self) -> Result<(Paced<Rpc>, Follower)> {
         let rpc = self.rpc();
+        let follower = self.follower(&rpc)?;
+        Ok((rpc, follower))
+    }
+
+    fn follower(&self, rpc: &dyn source::Source) -> Result<Follower> {
         let hash = hex::decode(&self.trust_hash).context("--trust-hash")?;
         let config = Config {
             max_clock_drift_ns: i64::from(self.max_clock_drift_secs) * 1_000_000_000,
             ..Config::default()
         };
-        let follower = Follower::new(&rpc, self.trust_height, &hash, config)?;
-        Ok((rpc, follower))
+        Follower::new(rpc, self.trust_height, &hash, config)
     }
 }
 
@@ -323,9 +331,9 @@ fn replay(trust: &Trust, state: &Path, blocks: u64) -> Result<()> {
         let took = started.elapsed();
         let height = next.height;
         next = follower.advance(&rpc, now())?;
-        let results = source::tx_results(&rpc, height)?;
+        let results = next.previous_results();
         if ctypes::results_hash(&executed.tx_results) != next.block.header.last_results_hash {
-            for (i, (ours, expected)) in zip(&executed.tx_results, &results).enumerate() {
+            for (i, (ours, expected)) in zip(&executed.tx_results, results).enumerate() {
                 let result = |r: &ExecTxResult| (r.code, r.gas_wanted, r.gas_used, r.data.clone());
                 if result(ours) != result(expected) {
                     eprintln!("transaction {i}: {:?} {}", result(ours), ours.log);
@@ -346,9 +354,8 @@ fn replay(trust: &Trust, state: &Path, blocks: u64) -> Result<()> {
             );
         }
         // No header commits to these, so a difference is not an error.
-        let expected = source::block_events(&rpc, height)?;
-        let mut same = report_events(&executed.events, &expected);
-        for (ours, expected) in zip(&executed.tx_results, &results) {
+        let mut same = report_events(&executed.events, next.previous_events());
+        for (ours, expected) in zip(&executed.tx_results, results) {
             same &= report_events(&ours.events, &expected.events);
         }
         app.commit()?;
@@ -402,5 +409,66 @@ fn main() -> Result<()> {
             chain_id,
             snapshots,
         } => serve::serve(&state, &chain_id, listen, snapshots),
+    }
+}
+
+#[cfg(test)]
+mod archive_tests {
+    use super::*;
+
+    #[test]
+    fn trust_settings_accept_a_request_interval() -> Result<()> {
+        let args = [
+            "gaia-rs",
+            "stores",
+            "--rpc",
+            "https://example.com",
+            "--trust-height",
+            "10",
+            "--trust-hash",
+            "01",
+        ];
+        let parse =
+            |extra: &[&str]| Cli::try_parse_from(args.into_iter().chain(extra.iter().copied()));
+        let Command::Stores { trust } = parse(&[])?.command else {
+            anyhow::bail!("expected stores")
+        };
+        assert_eq!(trust.rpc_interval_ms, 0);
+        let Command::Stores { trust } = parse(&["--rpc-interval-ms", "1500"])?.command else {
+            anyhow::bail!("expected stores")
+        };
+        assert_eq!(trust.rpc_interval_ms, 1500);
+        assert!(parse(&["--rpc-interval-ms", "-1"]).is_err());
+        assert!(parse(&["--rpc-interval-ms", "4294967296"]).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn sync_uses_the_configured_archive_for_the_checkpoint() -> Result<()> {
+        let cli = Cli::try_parse_from([
+            "gaia-rs",
+            "sync",
+            "--rpc",
+            "https://example.com",
+            "--trust-height",
+            "10",
+            "--trust-hash",
+            &"01".repeat(32),
+            "--state",
+            "state",
+            "--rpc-interval-ms",
+            "1500",
+        ])?;
+        let Command::Sync { trust, .. } = cli.command else {
+            anyhow::bail!("expected sync")
+        };
+        assert_eq!(trust.rpc_interval_ms, 1500);
+        let checkpoint = |path: &str| anyhow::bail!("recorded {path}");
+        let rpc = Paced::new(checkpoint, Duration::ZERO);
+        let Err(err) = trust.follower(&rpc) else {
+            anyhow::bail!("missing checkpoint")
+        };
+        assert!(format!("{err:#}").contains("recorded /commit?height=10"));
+        Ok(())
     }
 }

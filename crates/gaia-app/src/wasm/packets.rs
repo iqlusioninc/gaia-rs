@@ -161,10 +161,7 @@ impl Router<'_> {
             Err(Failure { error, .. }) => {
                 attributes.push(("success", "false".to_owned()));
                 attributes.push(("error", error.log.clone()));
-                Some(Acknowledgement::error_string(&format!(
-                    "ABCI error: {}/{}: error handling packet: see events for details",
-                    error.codespace, error.code
-                )))
+                Some(Acknowledgement::error_with_codespace(ibc::HOST, &error))
             }
             Ok(ack) => {
                 let success = ack.as_ref().is_none_or(|ack| ack.success);
@@ -209,7 +206,7 @@ impl Router<'_> {
             .map_err(go_panic)?;
         let response = match result {
             Ok(response) => response.ok_or_else(no_response)?,
-            Err(error) => return Ok(Some(Acknowledgement::error_string(&error))),
+            Err(error) => return Ok(Some(Acknowledgement::error_string_for(ibc::HOST, &error))),
         };
         let data = self.handle_response(ctx, contract, &info.ibc_port_id, response.into())?;
         let Some(data) = data else {

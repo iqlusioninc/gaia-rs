@@ -32,8 +32,9 @@ struct Callback {
 
 /// `GetCallbackData`. `None` if the memo does not ask for a callback.
 fn find(memo: &str, key: &str, gas_left: u64) -> Result<Option<Callback>> {
-    let found = instruction(memo, key);
-    let Some(Kind::Object(callback)) = found.as_ref().map(|value| &value.kind) else {
+    let memo = memo_value(memo);
+    let found = memo.as_ref().and_then(|value| value.map_field(key));
+    let Some(Kind::Object(callback)) = found.map(|value| &value.kind) else {
         return Ok(None);
     };
     let get = |key| {
@@ -47,21 +48,10 @@ fn find(memo: &str, key: &str, gas_left: u64) -> Result<Option<Callback>> {
     let mut full_gas_limit = match get("gas_limit") {
         None => 0,
         Some(Kind::String(limit)) if limit.is_empty() => 0,
-        Some(Kind::String(limit)) => {
-            let is_number = limit.bytes().all(|b| b.is_ascii_digit());
-            let reason = if is_number {
-                "value out of range"
-            } else {
-                "invalid syntax"
-            };
-            let parsed = limit.parse().ok().filter(|_| is_number);
-            parsed.ok_or_else(|| {
-                invalid_data().wrap(format!(
-                    "gas limit must be a valid uint64: strconv.ParseUint: parsing {}: {reason}",
-                    gostr::quote(limit)
-                ))
-            })?
-        }
+        Some(Kind::String(limit)) => go_compat_strconv::parse_uint(limit.as_bytes(), 10, 64)
+            .map_err(|error| {
+                invalid_data().wrap(format!("gas limit must be a valid uint64: {error}"))
+            })?,
         Some(other) => {
             let other = match other {
                 Kind::Null => "<nil>",
@@ -80,8 +70,8 @@ fn find(memo: &str, key: &str, gas_left: u64) -> Result<Option<Callback>> {
     match get("calldata") {
         None => {}
         Some(Kind::String(data)) => {
-            if let Some(error) = hex_error(data) {
-                let log = format!("calldata must be a valid hex string: encoding/hex: {error}");
+            if let Err(error) = go_compat_hex::validate(data.as_bytes()) {
+                let log = format!("calldata must be a valid hex string: {error}");
                 return Err(invalid_data().wrap(log));
             }
         }
@@ -92,21 +82,6 @@ fn find(memo: &str, key: &str, gas_left: u64) -> Result<Option<Callback>> {
         gas_limit: gas_left.min(full_gas_limit),
         full_gas_limit,
     }))
-}
-
-/// Why `hex.DecodeString` cannot read a text.
-fn hex_error(text: &str) -> Option<String> {
-    let mut bytes = text.bytes();
-    if let Some(byte) = bytes.find(|byte| !byte.is_ascii_hexdigit()) {
-        let c = char::from(byte);
-        let printed = if gostr::is_print(c) {
-            format!(" '{c}'")
-        } else {
-            String::new()
-        };
-        return Some(format!("invalid byte: U+{byte:04X}{printed}"));
-    }
-    (text.len() % 2 == 1).then(|| "odd length hex string".to_owned())
 }
 
 /// What a packet goes through.
@@ -435,6 +410,32 @@ mod tests {
             r#"{"address":"a","gas_limit":"10000001","calldata":"0aFF"}"#,
         ] {
             assert_eq!(limits(json, u64::MAX), (MAX_GAS, MAX_GAS), "{json}");
+        }
+    }
+
+    /// A base-ten gas limit can overflow before the first non-digit.
+    #[test]
+    fn callback_gas_uses_go_uint64_errors() {
+        let value = callback(r#"{"address":"a","gas_limit":"18446744073709551615"}"#, 9)
+            .unwrap()
+            .unwrap();
+        assert_eq!(value.gas_limit, 9);
+        assert_eq!(value.full_gas_limit, MAX_GAS);
+        for (text, reason) in [
+            ("0x10", "invalid syntax"),
+            ("+1", "invalid syntax"),
+            ("18446744073709551615x", "invalid syntax"),
+            ("18446744073709551616x", "value out of range"),
+        ] {
+            let json = format!(r#"{{"address":"a","gas_limit":"{text}"}}"#);
+            let error = callback(&json, 10).unwrap_err();
+            assert_eq!(error.code, 8);
+            assert_eq!(
+                error.log,
+                format!(
+                    r#"gas limit must be a valid uint64: strconv.ParseUint: parsing "{text}": {reason}: invalid callback data"#
+                )
+            );
         }
     }
 

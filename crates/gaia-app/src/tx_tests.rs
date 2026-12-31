@@ -111,6 +111,65 @@ fn validates_messages_as_gaia_does() {
     report(differences, cases.len());
 }
 
+/// Compare both protobuf handlers with the SDK chosen by Gaia v29.2.1.
+/// The fixture records the digest of the ordered per-transaction digests.
+#[test]
+#[expect(
+    deprecated,
+    reason = "the registered auxiliary handler must omit the deprecated tip"
+)]
+fn direct_signing_matches_the_gaia_sdk() {
+    use celestia_proto::cosmos::tx::v1beta1::{Fee, Tip};
+    use x_ante::signing::{SIGN_MODE_DIRECT, SIGN_MODE_DIRECT_AUX, SignerData, get_sign_bytes};
+
+    #[derive(Deserialize)]
+    struct Digests {
+        count: usize,
+        direct: String,
+        auxiliary: String,
+    }
+
+    crate::configure_shared_crates().unwrap();
+    sdk::version::set_app_version(crate::SHARED_MODULE_RULES);
+    assert_eq!(sdk::version::sdk_version(0), crate::SDK_VERSION);
+    let expected: Digests = serde_json::from_str(include_str!("../testdata/direct.json")).unwrap();
+    let cases: Vec<Case> =
+        serde_json::from_str(include_str!("../testdata/transactions.json")).unwrap();
+    let signer = SignerData {
+        address: "signer".into(),
+        chain_id: "cosmoshub-4".into(),
+        account_number: 1 << 20,
+        sequence: 17,
+        pub_key: celestia_proto::Any {
+            type_url: "/example.PublicKey".into(),
+            value: vec![1, 2, 3],
+        },
+    };
+    let mut direct = Sha256::new();
+    let mut auxiliary = Sha256::new();
+    let mut count = 0;
+    for case in cases.into_iter().filter(|c| c.messages.is_some()) {
+        let mut tx = txdecode::default_tx_decode(&case.tx).unwrap();
+        // The direct handler must retain the exact original wire bytes.
+        // Give the auxiliary handler an explicit payer, as in direct_test.go.
+        tx.auth_info.fee = Some(Fee {
+            payer: "other".into(),
+            ..Fee::default()
+        });
+        tx.auth_info.tip = Some(Tip {
+            tipper: "signer".into(),
+            ..Tip::default()
+        });
+        let sign = |mode| get_sign_bytes(mode, &signer, &tx).unwrap().unwrap();
+        direct.update(Sha256::digest(sign(SIGN_MODE_DIRECT)));
+        auxiliary.update(Sha256::digest(sign(SIGN_MODE_DIRECT_AUX)));
+        count += 1;
+    }
+    assert_eq!(count, expected.count);
+    assert_eq!(hex::encode(direct.finalize()), expected.direct);
+    assert_eq!(hex::encode(auxiliary.finalize()), expected.auxiliary);
+}
+
 #[test]
 fn signs_amino_json_as_gaia_does() {
     crate::configure_shared_crates().unwrap();
@@ -344,4 +403,47 @@ fn report(mut differences: Vec<String>, cases: usize) {
         "{count} of {cases}:\n{}",
         differences.join("\n")
     );
+}
+
+#[test]
+fn explicit_payer_uses_gaia_signer_order_and_address_identity() {
+    use celestia_proto::Any;
+    use celestia_proto::cosmos::bank::v1beta1::MsgSend;
+    use celestia_proto::cosmos::tx::v1beta1::Fee;
+    use prost::Message as _;
+    use sdk::tx::Tx;
+    use x_ante::txview::signers;
+
+    crate::configure_shared_crates().unwrap();
+    sdk::version::set_app_version(crate::SHARED_MODULE_RULES);
+    assert_eq!(sdk::version::sdk_version(0), crate::SDK_VERSION);
+    let first = [2; 20];
+    let second = [1; 20];
+    let third = [3; 20];
+    let payer = x_auth::bech32(&first).unwrap();
+    assert!(payer.starts_with("cosmos1"));
+    let mut tx = Tx::default();
+    for sender in [first, second, first] {
+        let msg = MsgSend {
+            from_address: x_auth::bech32(&sender).unwrap(),
+            to_address: x_auth::bech32(&third).unwrap(),
+            amount: vec![],
+        };
+        tx.body.messages.push(Any {
+            type_url: "/cosmos.bank.v1beta1.MsgSend".into(),
+            value: msg.encode_to_vec(),
+        });
+    }
+    for spelling in [payer.to_ascii_uppercase(), payer] {
+        tx.auth_info.fee = Some(Fee {
+            payer: spelling,
+            ..Fee::default()
+        });
+        assert_eq!(signers(&tx).unwrap(), [first, second]);
+    }
+    tx.auth_info.fee = Some(Fee {
+        payer: x_auth::bech32(&third).unwrap(),
+        ..Fee::default()
+    });
+    assert_eq!(signers(&tx).unwrap(), [first, second, third]);
 }

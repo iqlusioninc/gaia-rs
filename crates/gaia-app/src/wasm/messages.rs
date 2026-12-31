@@ -9,9 +9,10 @@ use celestia_proto::cosmos::gov::v1::{MsgVote, MsgVoteWeighted, VoteOption, Weig
 use celestia_proto::cosmos::staking::v1beta1::{MsgBeginRedelegate, MsgDelegate, MsgUndelegate};
 use celestia_proto::ibc::applications::transfer::v1::MsgTransfer;
 use celestia_proto::ibc::core::channel::v1::MsgChannelCloseInit;
+use cosmos_sdk_wasmd::submessage::{ChildExit, LimitedGas};
 use cosmwasm_std::Binary;
-use kvstore::GasMeter;
 use kvstore::unwind::{self, Unwind};
+use kvstore::{ChargeError, GasMeter};
 use math::{Int, LegacyDec};
 use prost::{Message, Name};
 use sdk::Context;
@@ -28,10 +29,7 @@ use super::response::{
     self, Attribute, BankMsg, CosmosMsg, DistributionMsg, GovMsg, IbcMsg, ReplyOn, StakingMsg,
     SubMsg, WasmMsg,
 };
-use super::{
-    MsgExecuteContract, PINNED_INSTANCE_COST, Result, attribute_costs, charge, is_unwinding,
-    packets, wasm_error,
-};
+use super::{MsgExecuteContract, Result, charge, fields, is_unwinding, packets, wasm_error};
 use crate::interchain::host::read_message;
 use crate::router::{Router, as_held_by_go};
 use crate::{gov, tokenfactory};
@@ -101,16 +99,16 @@ struct MsgResponse {
 impl Reply {
     /// `ReplyCosts`.
     pub(super) fn cost(&self) -> u64 {
-        let mut gas = PINNED_INSTANCE_COST;
-        if let SubMsgResult::Ok(response) = &self.result {
-            let mut all = vec![];
-            for event in &response.events {
-                gas += event.kind.len() as u64;
-                all.extend_from_slice(&event.attributes);
-            }
-            gas += attribute_costs(&all, &mut 100);
-        }
-        gas
+        let events = match &self.result {
+            SubMsgResult::Ok(response) => response.events.as_slice(),
+            SubMsgResult::Err(_) => &[],
+        };
+        cosmos_sdk_wasmd::events::reply_costs(
+            true,
+            events
+                .iter()
+                .map(|event| (event.kind.as_str(), fields(&event.attributes))),
+        )
     }
 }
 
@@ -123,16 +121,20 @@ impl Router<'_> {
         port: &str,
         messages: Vec<SubMsg>,
     ) -> Result<Option<Binary>> {
+        use cosmos_sdk_wasmd::submessage::{Action, ChildEvents, ReplyOn as Policy};
+
         let mut data = None;
         for message in messages {
-            if message.reply_on == ReplyOn::Unset {
-                return Err(wasm_error(14, "replyOn value").into());
-            }
+            let policy = match message.reply_on {
+                ReplyOn::Never => Policy::Never,
+                ReplyOn::Success => Policy::Success,
+                ReplyOn::Error => Policy::Error,
+                ReplyOn::Always => Policy::Always,
+                ReplyOn::Unset => return Err(wasm_error(14, "replyOn value").into()),
+            };
             let is_wasm = message.msg.wasm.is_some();
-            let left = ctx.gas.remaining();
-            let gas_limit = message
-                .gas_limit
-                .filter(|limit| left.is_none_or(|left| *limit < left));
+            let gas_limit =
+                LimitedGas::select(ctx.gas.limit(), ctx.gas.consumed(), message.gas_limit);
 
             let before = ctx.events.take();
             let branch = ctx.branch();
@@ -143,32 +145,34 @@ impl Router<'_> {
                 None => self.dispatch(ctx, contract, port, message.msg),
             };
             let mut events = ctx.events.take();
-            if result.is_ok() {
+            let action = policy.after(result);
+            if action.commits() {
                 ctx.write(branch);
                 ctx.events.emit_all(before);
-                events.retain(|event| event.r#type != "message");
-                if is_wasm {
-                    // Go sorts them for the reply, but in place.
-                    for event in &mut events {
-                        event.attributes.sort_by(|a, b| a.key.cmp(&b.key));
-                    }
-                }
-                ctx.events.emit_all(events.clone());
+                let child = ChildEvents::new(
+                    events,
+                    is_wasm,
+                    |event| (&event.r#type, &mut event.attributes),
+                    |attr| &attr.key,
+                );
+                events = if policy.on_success() {
+                    child.reply().to_vec()
+                } else {
+                    Vec::new()
+                };
+                ctx.events.emit_all(child.into_committed());
             } else {
                 // This also drops the events since the branch.
                 ctx.discard(branch);
                 ctx.events.emit_all(before);
             }
 
-            let result = match (result, message.reply_on) {
-                (Err(failure), _) if is_unwinding(ctx, &failure) => return Err(failure),
-                (Err(failure), ReplyOn::Success | ReplyOn::Never) => return Err(failure),
-                (Ok(_), ReplyOn::Error | ReplyOn::Never) => continue,
-                (Err(failure), _) => SubMsgResult::Err(failure.into_text()),
-                (Ok(answer), _) => {
-                    let events = if is_wasm { events } else { vec![] };
-                    SubMsgResult::Ok(response(events, answer))
-                }
+            let result = match action {
+                Action::Abort(failure) => return Err(failure),
+                Action::Continue => continue,
+                Action::Reply(Err(failure)) if is_unwinding(ctx, &failure) => return Err(failure),
+                Action::Reply(Err(failure)) => SubMsgResult::Err(failure.into_text()),
+                Action::Reply(Ok(answer)) => SubMsgResult::Ok(response(events, answer)),
             };
             let reply = Reply {
                 gas_used: 0,
@@ -529,12 +533,12 @@ fn response(events: Vec<celestia_core_proto::abci::Event>, answer: Answer) -> Su
 }
 
 /// `dispatchMsgWithGasLimit`.
-fn with_gas_limit<T>(
+pub(super) fn with_gas_limit<T>(
     ctx: &mut Context<'_>,
-    limit: u64,
+    limit: LimitedGas,
     dispatch: impl FnOnce(&mut Context<'_>) -> Result<T>,
 ) -> Result<T> {
-    let outer = std::mem::replace(&mut ctx.gas, GasMeter::new(limit));
+    let outer = std::mem::replace(&mut ctx.gas, GasMeter::new(limit.units()));
     let depth = ctx.multistore().depth();
     let (result, unwound) = unwind::scope(|| dispatch(ctx));
     if unwound.is_some() {
@@ -543,19 +547,27 @@ fn with_gas_limit<T>(
         }
     }
     let spent = std::mem::replace(&mut ctx.gas, outer).consumed();
+    let exit = match &unwound {
+        None => ChildExit::Returned,
+        Some(Unwind::OutOfGas) => ChildExit::OutOfGas,
+        Some(Unwind::Panic(_)) => ChildExit::Panicked,
+    };
+    // Settlement may itself unwind and charge the parent again.
+    // Report the label of the operation that actually failed.
+    let mut last_charge = "";
+    limit
+        .settle(spent, exit, |amount, descriptor| {
+            last_charge = descriptor;
+            ctx.gas.consume_deferred(amount, descriptor)
+        })
+        .map_err(|error| match error {
+            ChargeError::OutOfGas { .. } => errors::out_of_gas(last_charge),
+            ChargeError::Overflow => sdk::error::go_panic(format!("{{{last_charge}}}")),
+        })?;
     match unwound {
-        None => {
-            charge(ctx, spent, "From limited Sub-Message")?;
-            result
-        }
-        Some(Unwind::OutOfGas) => {
-            charge(ctx, limit, "Sub-Message OutOfGas panic")?;
-            Err(errors::out_of_gas("SubMsg hit gas limit").into())
-        }
-        Some(Unwind::Panic(log)) => {
-            charge(ctx, spent, "From limited Sub-Message")?;
-            Err(sdk::error::go_panic(log).into())
-        }
+        None => result,
+        Some(Unwind::OutOfGas) => Err(errors::out_of_gas("SubMsg hit gas limit").into()),
+        Some(Unwind::Panic(log)) => Err(sdk::error::go_panic(log).into()),
     }
 }
 
@@ -572,9 +584,11 @@ fn coin(coin: &response::Coin) -> Result<Coin> {
 
 /// `ConvertWasmCoinsToSdkCoins`.
 fn coins(amounts: &[response::Coin]) -> Result<Coins> {
-    let mut sum = Coins::new();
+    let mut sum = sdk::coins::CoinTotals::default();
     for amount in amounts {
-        sum = sum.add(&Coins(vec![coin(amount)?]))?;
+        let coin = coin(amount)?;
+        sum.add(coin.denom, coin.amount)
+            .map_err(sdk::coins::add_panic)?;
     }
-    Ok(sum)
+    Ok(Coins::from(sum))
 }

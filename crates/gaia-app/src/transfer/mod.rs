@@ -9,10 +9,10 @@ pub(crate) mod queries;
 pub(crate) mod send;
 pub(crate) mod v2;
 
-use celestia_proto::cosmos::bank::v1beta1::Metadata;
-use celestia_proto::ibc::applications::transfer::v1::DenomTrace;
 use celestia_proto::ibc::core::channel::v1::Packet;
-use gojson::Kind;
+use cosmos_sdk_ibc::transfer::credit::{Credit, Flow};
+pub(crate) use cosmos_sdk_ibc::transfer::is_valid_client_id as is_client_id;
+use cosmos_sdk_ibc::transfer::{DenomError, ReceiveAction, Trace};
 use kvstore::unwind::{self, Unwind};
 use math::Int;
 use prost::Message;
@@ -31,11 +31,7 @@ use crate::router::Router;
 use crate::unsupported;
 use crate::wasm::settle_out_of_gas;
 
-pub(crate) const PORT: &str = "transfer";
-pub(crate) const VERSION: &str = "ics20-1";
-const DENOM_KEY: u8 = 3;
-/// `DenomMetadataPrefix` of x/bank.
-const BANK_METADATA_KEY: u8 = 1;
+pub(crate) use x_transfer::{PORT_ID as PORT, VERSION};
 
 /// A token's name on its own chain, and the channels it came through.
 #[derive(Clone, Debug, PartialEq)]
@@ -64,40 +60,34 @@ struct Hop {
 impl Denom {
     /// `ExtractDenomFromPath`.
     pub(crate) fn parse(path: &str) -> Result<Self> {
-        let parts: Vec<&str> = path.split('/').collect();
-        let mut trace = vec![];
-        let mut rest = parts.as_slice();
-        while let [port, channel, after @ ..] = rest
-            && parts.len() > 2
-        {
-            // IBC v2 has client IDs in place of channel IDs.
-            if !x_ibc::channel::is_valid_channel_id(channel) && !is_client_id(channel) {
-                break;
-            }
-            trace.push(Hop {
-                port_id: (*port).to_owned(),
-                channel_id: (*channel).to_owned(),
-            });
-            rest = after;
-        }
-        Ok(Self {
-            base: rest.join("/"),
-            trace,
-        })
+        Ok(Self::from_trace(crate::ibc::HOST.parse_denom(path)))
     }
 
-    /// `Denom.Validate`.
-    fn validate(&self) -> Result<()> {
-        if self.base.trim().is_empty() {
-            return Err(transfer_errors::invalid_denom_for_transfer(
-                "base denomination cannot be blank",
-            ));
+    /// The DenomHash query validates the trace before consulting the store.
+    fn validated(path: &str) -> Result<Self> {
+        crate::ibc::HOST
+            .validate_transfer_denom_with(path, gostr::to_go_bytes)
+            .map(Self::from_trace)
+            .map_err(|error| match error {
+                DenomError::BlankBase => {
+                    transfer_errors::invalid_denom_for_transfer(&error.to_string())
+                }
+                DenomError::InvalidHop(reason) => x_ibc::host::err_invalid_id(&reason),
+            })
+    }
+
+    fn from_trace(parsed: Trace<'_>) -> Self {
+        let trace = parsed
+            .hops()
+            .map(|(port, channel)| Hop {
+                port_id: port.to_owned(),
+                channel_id: channel.to_owned(),
+            })
+            .collect();
+        Self {
+            base: parsed.base.to_owned(),
+            trace,
         }
-        for hop in &self.trace {
-            x_ibc::host::port_identifier_validator(&hop.port_id)?;
-            x_ibc::host::channel_identifier_validator(&hop.channel_id)?;
-        }
-        Ok(())
     }
 
     fn path(&self) -> String {
@@ -106,6 +96,7 @@ impl Denom {
         hops.chain([self.base.clone()]).collect()
     }
 
+    #[cfg(test)]
     fn stored(&self) -> Vec<u8> {
         let stored = StoredDenom {
             base: gostr::to_go_bytes(&self.base).into_owned(),
@@ -128,6 +119,7 @@ impl Denom {
     }
 
     /// `HasPrefix`: whether the channel is the last that the token came through.
+    #[cfg(test)]
     fn came_through(&self, port: &str, channel: &str) -> bool {
         let last = self.trace.first();
         last.is_some_and(|hop| hop.port_id == port && hop.channel_id == channel)
@@ -141,9 +133,9 @@ impl Denom {
                 trace: vec![],
             });
         };
-        let bytes = hex::decode(hash)
+        let bytes = cosmos_sdk_ibc::transfer::parse_hex_hash(&gostr::to_go_bytes(hash))
             .map_err(|e| transfer_errors::invalid_denom_for_transfer(&e.to_string()))?;
-        let key = [&[DENOM_KEY], bytes.as_slice()].concat();
+        let key = crate::ibc::HOST.denom_key(&bytes);
         let denom = ctx.get(x_transfer::STORE_KEY, &key)?;
         let denom = denom
             .filter(|denom| !denom.is_empty())
@@ -156,23 +148,14 @@ impl Denom {
         })
     }
 
-    /// The denom of a received packet on this chain, and whether it returns
-    /// to this chain.
-    pub(crate) fn received(packet: &Packet, path: &str) -> Result<(Self, bool)> {
-        let mut denom = Self::parse(path)?;
-        let returns = denom.came_through(&packet.source_port, &packet.source_channel);
-        if returns {
-            denom.trace.remove(0);
-        } else {
-            denom.trace.insert(
-                0,
-                Hop {
-                    port_id: packet.destination_port.clone(),
-                    channel_id: packet.destination_channel.clone(),
-                },
-            );
-        }
-        Ok((denom, returns))
+    /// The denom and bank action for a received packet on this chain.
+    fn received(packet: &Packet, path: &str) -> (Self, ReceiveAction) {
+        let local = crate::ibc::HOST.receive_denom(
+            (&packet.source_port, &packet.source_channel),
+            (&packet.destination_port, &packet.destination_channel),
+            path,
+        );
+        (Self::from_trace(local.trace()), local.action)
     }
 
     /// Go's JSON, in which a denom without channels has no empty list.
@@ -195,124 +178,40 @@ impl Denom {
         )
     }
 
-    fn metadata(&self) -> Metadata {
-        let hops = self.trace.iter();
-        let hops: Vec<String> = hops
+    fn register(&self, ctx: &mut Context<'_>) -> Result<()> {
+        let path = self
+            .trace
+            .iter()
             .map(|hop| format!("{}/{}", hop.port_id, hop.channel_id))
-            .collect();
-        let shared = x_transfer::denom_metadata(&DenomTrace {
-            path: hops.join("/"),
-            base_denom: self.base.clone(),
-        });
-        // The shared name has another hash if the base is not UTF-8.
-        Metadata {
-            base: self.local_name(),
-            ..shared
-        }
+            .collect::<Vec<_>>()
+            .join("/");
+        // Validated hop IDs are text. Keep the original bytes of the base
+        // for the IBC hash, v10 trace and bank display denomination.
+        let base = gostr::to_go_bytes(&self.base);
+        let voucher =
+            cosmos_sdk_ibc::transfer::voucher::Voucher::new(crate::ibc::HOST, &path, &base)
+                .ok_or_else(|| go_panic("invalid received voucher path"))?;
+        x_transfer::register_voucher(ctx, &voucher)
     }
 }
 
-/// `IsValidClientID`.
-pub(crate) fn is_client_id(id: &str) -> bool {
-    let is_word = |c: char| c.is_ascii_alphanumeric() || c == '_';
-    let Some((name, number)) = id.rsplit_once('-') else {
-        return false;
-    };
-    id == "09-localhost"
-        || name.starts_with(is_word)
-            && name.ends_with(is_word)
-            && name.chars().all(|c| is_word(c) || c == '-')
-            && number.len() <= 20
-            && number.chars().all(|c| c.is_ascii_digit())
-            && number.parse::<u64>().is_ok()
+/// Parse the Go memo once. Callers use map_field for exact keys and
+/// the numeric range checks of encoding/json on the whole value.
+fn memo_value(memo: &str) -> Option<gojson::Value> {
+    gojson::parse(&gostr::to_go_bytes(memo)).ok()
 }
 
-/// What a memo has under a key, if it is a JSON object as `encoding/json` reads
-/// one into a map. Others are plain text.
-fn instruction(memo: &str, key: &str) -> Option<gojson::Value> {
-    let memo = memo.as_bytes();
-    gojson::on_large_stack(memo.len(), || {
-        let mut memo = gojson::parse(memo).ok()?;
-        let is_float = |n: &str| n.parse::<f64>().is_ok_and(f64::is_finite);
-        if !memo.all(|v| !matches!(&v.kind, Kind::Number(n) if !is_float(n))) {
-            return None;
-        }
-        let Kind::Object(members) = &mut memo.kind else {
-            return None;
-        };
-        let found = members.iter().rposition(|(name, _)| name == key)?;
-        Some(members.swap_remove(found).1)
-    })
-}
-
-/// `FungibleTokenPacketData.UnmarshalJSON`: what `encoding/json` reads, but only
-/// with fields that it knows.
+/// A concrete packet retains its default fields on JSON null. The
+/// channel's v2 interface handles a nil message separately.
 pub(crate) fn packet_data(packet: &Packet) -> Result<PacketData> {
-    decode_packet_data(&packet.data).map_err(x_ibc::errors::unregistered)
-}
-
-fn held_by_go(text: &str) -> String {
-    gostr::from_go_bytes(text.as_bytes()).into_owned()
-}
-
-fn decode_packet_data(json: &[u8]) -> std::result::Result<PacketData, String> {
-    let parsed = gojson::on_large_stack(json.len(), || gojson::parse(json))?;
-    let mut data = PacketData::default();
-    let members = match &parsed.kind {
-        Kind::Object(members) => members.as_slice(),
-        Kind::Null => &[][..],
-        other => return Err(format!("json: cannot unmarshal {}", other.type_name())),
-    };
-    for (name, value) in members {
-        let is = |field: &str| name == field || gostr::equal_fold(&held_by_go(name), field);
-        let field = if is("denom") {
-            &mut data.denom
-        } else if is("amount") {
-            &mut data.amount
-        } else if is("sender") {
-            &mut data.sender
-        } else if is("receiver") {
-            &mut data.receiver
-        } else if is("memo") {
-            &mut data.memo
-        } else {
-            return Err(format!("json: unknown field {name:?}"));
-        };
-        match &value.kind {
-            Kind::String(value) => *field = held_by_go(value),
-            Kind::Null => {}
-            other => {
-                let kind = other.type_name();
-                return Err(format!("json: cannot unmarshal {kind} into {name}"));
-            }
-        }
-    }
-    Ok(data)
+    PacketData::decode_for(crate::ibc::HOST, &packet.data)
+        .map(Option::unwrap_or_default)
+        .map_err(x_ibc::errors::unregistered)
 }
 
 /// `FungibleTokenPacketData.ValidateBasic`.
 fn validate(data: &PacketData) -> Result<Int> {
-    let amount = Int::parse(&data.amount).map_err(|_| {
-        let log = format!(
-            "unable to parse transfer amount ({}) into math.Int",
-            data.amount
-        );
-        transfer_errors::invalid_amount(&log)
-    })?;
-    if !amount.is_positive() {
-        // Go adds where the number is in its memory.
-        return Err(transfer_errors::invalid_amount(
-            "amount must be strictly positive",
-        ));
-    }
-    if data.sender.trim().is_empty() {
-        return Err(errors::invalid_address("sender address cannot be blank"));
-    }
-    if data.receiver.trim().is_empty() {
-        return Err(errors::invalid_address("receiver address cannot be blank"));
-    }
-    Denom::parse(&data.denom)?.validate()?;
-    Ok(amount)
+    data.validate_for(crate::ibc::HOST)
 }
 
 /// The transfer module's `OnRecvPacket`, with the callbacks middleware's.
@@ -402,67 +301,44 @@ fn receive_tokens(
         let receiver = &data.receiver;
         errors::invalid_address(format!("failed to decode receiver address: {receiver}"))
     })?;
-    if is_blocked(&receiver) {
+    let (denom, action) = Denom::received(packet, &data.denom);
+    let credit = Credit {
+        host: crate::ibc::HOST,
+        flow: Flow::Receipt,
+        action,
+    };
+    if relay::credit_blocked(credit, &receiver) {
         return Err(errors::unauthorized(format!(
             "{} is not allowed to receive funds",
             data.receiver
         )));
     }
 
-    let (denom, returns) = Denom::received(packet, &data.denom)?;
     let coin = relay::new_coin(&denom.local_name(), amount)?;
-    if returns {
-        let (port, id) = (&packet.destination_port, &packet.destination_channel);
-        return release(ctx, port, id, &coin, &receiver);
+    if action == ReceiveAction::Mint {
+        denom.register(ctx)?;
+        ctx.events.emit(event(
+            "denomination",
+            [
+                ("denom_hash", hex::encode_upper(denom.hash())),
+                ("denom", denom.json()),
+            ],
+        ));
     }
-
-    let key = [&[DENOM_KEY], &denom.hash()[..]].concat();
-    if !ctx.has(x_transfer::STORE_KEY, &key)? {
-        ctx.set(x_transfer::STORE_KEY, key, denom.stored())?;
-    }
-    let key = [&[BANK_METADATA_KEY], coin.denom.as_bytes()].concat();
-    if !ctx.has(x_bank::STORE_KEY, &key)? {
-        x_bank::set_denom_metadata(ctx, &denom.metadata())?;
-    }
-    ctx.events.emit(event(
-        "denomination",
-        [
-            ("denom_hash", hex::encode_upper(denom.hash())),
-            ("denom", denom.json()),
-        ],
-    ));
-    mint(ctx, &coin, &receiver)
-}
-
-/// `UnescrowCoin`.
-fn release(
-    ctx: &mut Context<'_>,
-    port: &str,
-    channel: &str,
-    coin: &Coin,
-    receiver: &[u8],
-) -> Result<()> {
-    let escrow = x_transfer::escrow_address(port, channel);
-    x_bank::send_coins(ctx, &escrow, receiver, &Coins(vec![coin.clone()])).map_err(|e| {
-        e.wrap(
-            "unable to unescrow tokens, this may be caused by a malicious counterparty module \
-                 or a bug: please open an issue on counterparty module",
-        )
-    })?;
-    relay::sub_escrow(ctx, coin)
+    relay::credit_tokens(
+        ctx,
+        credit,
+        (&packet.destination_port, &packet.destination_channel),
+        &receiver,
+        &data.receiver,
+        &coin,
+    )
 }
 
 /// `IsBlockedAddr`: unlike other modules' accounts, this one's may send and
 /// receive.
 fn is_blocked(address: &[u8]) -> bool {
     x_auth::module_address(x_transfer::MODULE_NAME) != address && x_bank::is_blocked(address)
-}
-
-fn mint(ctx: &mut Context<'_>, coin: &Coin, receiver: &[u8]) -> Result<()> {
-    let coins = Coins(vec![coin.clone()]);
-    x_bank::mint_coins(ctx, "transfer", &coins).map_err(|e| e.wrap("failed to mint IBC tokens"))?;
-    x_bank::send_coins(ctx, &x_auth::module_address("transfer"), receiver, &coins)
-        .map_err(|e| e.wrap("failed to send coins to receiver"))
 }
 
 #[cfg(test)]
@@ -489,8 +365,8 @@ mod tests {
     #[test]
     fn names_received_tokens() {
         // From mainnet block 34394008.
-        let (denom, returns) = Denom::received(&packet(), "ulava").unwrap();
-        assert!(!returns);
+        let (denom, action) = Denom::received(&packet(), "ulava");
+        assert_eq!(action, ReceiveAction::Mint);
         assert_eq!(
             denom.local_name(),
             "ibc/DA8A15E8BC3962CC433F2B4CA0B3233723DE4A1A68B17DB85C63ECC5B0F83F65"
@@ -502,9 +378,88 @@ mod tests {
     }
 
     #[test]
+    fn receives_the_return_packet_committed_by_osmosis() {
+        // osmosis-1 height 79255111, transfer/channel-0. Check the v8
+        // sender's bytes with the v10 receiver before removing its hop.
+        let packet = Packet {
+            sequence: 4_667_860,
+            source_channel: "channel-0".into(),
+            destination_channel: "channel-141".into(),
+            data: concat!(
+                r#"{"denom":"transfer/channel-0/uatom","amount":"4299408","#,
+                r#""sender":"osmo1m8wg4vxkefhs374qxmmqpyusgz289wmulex5qdwpfx7jnrxzer5s9cv83q","#,
+                r#""receiver":"cosmos1m50uqddrhnkjv2gna5h6yxwhns8churry0udkf"}"#,
+            )
+            .as_bytes()
+            .to_vec(),
+            timeout_height: Some(Default::default()),
+            timeout_timestamp: 1_798_466_495_198_840_600,
+            ..packet()
+        };
+        assert_eq!(
+            hex::encode(x_ibc::channel::commit_packet(&packet)),
+            "a818af6a4f667e9243f1f7d838a5fdd4ea497b4a57287bcd9a4ecc580161bff0"
+        );
+        let data = packet_data(&packet).unwrap();
+        assert_eq!(validate(&data).unwrap(), Int::from_u64(4_299_408));
+        let outgoing = Denom::parse(&data.denom).unwrap();
+        assert_eq!(
+            outgoing.local_name(),
+            "ibc/27394FB092D2ECCD56123C74F36E4C1F926001CEADA9CA97EA622B25F41E5EB2"
+        );
+        let (denom, action) = Denom::received(&packet, &data.denom);
+        assert_eq!(action, ReceiveAction::Unescrow);
+        assert_eq!(denom.local_name(), "uatom");
+    }
+
+    #[test]
+    fn packet_validation_retains_v10_trace_context() {
+        let mut data = PacketData {
+            denom: "transfer/channel-1/factory/alice/".into(),
+            amount: "0x10".into(),
+            sender: "sender".into(),
+            receiver: "receiver".into(),
+            memo: String::new(),
+        };
+        assert_eq!(validate(&data).unwrap(), Int::from_u64(16));
+        data.denom = "transfer/channel-1/transfer/channel-2".into();
+        assert_eq!(validate(&data).unwrap_err().code, 3);
+        data.denom = "p/channel-2/base".into();
+        let error = validate(&data).unwrap_err();
+        assert_eq!(error.codespace, "host");
+        assert_eq!(error.code, 2);
+        assert_eq!(Denom::validated(&data.denom).unwrap_err().log, error.log);
+        assert!(
+            error
+                .log
+                .starts_with("invalid trace: invalid hop source port ID p: "),
+            "{}",
+            error.log
+        );
+    }
+
+    #[test]
+    fn preserves_unparsed_suffixes_and_checks_empty_bases() {
+        let short = Denom::parse("transfer/channel-1").unwrap();
+        assert!(short.trace.is_empty());
+        assert_eq!(short.base, "transfer/channel-1");
+        let empty = Denom::parse("transfer/channel-1/transfer/channel-2").unwrap();
+        assert_eq!(empty.trace.len(), 2);
+        assert!(empty.base.is_empty());
+        assert_eq!(
+            Denom::validated("transfer/channel-1/transfer/channel-2")
+                .unwrap_err()
+                .code,
+            3
+        );
+        let token = Denom::parse("transfer/channel-1/factory/a///b/").unwrap();
+        assert_eq!(token.base, "factory/a///b/");
+    }
+
+    #[test]
     fn removes_the_channel_of_returning_tokens() {
-        let (denom, returns) = Denom::received(&packet(), "transfer/channel-6/uatom").unwrap();
-        assert!(returns);
+        let (denom, action) = Denom::received(&packet(), "transfer/channel-6/uatom");
+        assert_eq!(action, ReceiveAction::Unescrow);
         assert_eq!(denom.local_name(), "uatom");
     }
 
@@ -538,8 +493,10 @@ mod tests {
     #[test]
     fn finds_instructions_in_the_memo() {
         let has_one = |memo: &str| {
-            let found = instruction(memo, "dest_callback");
-            found.is_some_and(|value| matches!(value.kind, Kind::Object(_)))
+            memo_value(memo)
+                .as_ref()
+                .and_then(|value| value.map_field("dest_callback"))
+                .is_some_and(|value| matches!(value.kind, gojson::Kind::Object(_)))
         };
         let nested = |depth: usize, inner: &str| {
             format!(

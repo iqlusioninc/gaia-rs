@@ -10,12 +10,8 @@ pub(crate) const JSON: &str = "application/json";
 const PROTOBUF: &str = "application/x-protobuf";
 const ABI: &str = "application/x-solidity-abi";
 
-/// Go's names for the type of the data, and for it in JSON.
+/// Fully qualified Go type for protobuf diagnostics.
 const TYPE: &str = "types.FungibleTokenPacketData";
-const JSON_TYPE: &str = "ftpdAlias";
-
-/// Their names in JSON. Protobuf numbers them in this order, from 1.
-const FIELDS: [&str; 5] = ["denom", "amount", "sender", "receiver", "memo"];
 
 type Fields = [String; 5];
 
@@ -63,68 +59,34 @@ pub(super) fn decode(value: &[u8], version: &str, encoding: &str) -> Result<(Pac
     Ok((data, amount))
 }
 
-/// `encoding/json` without other fields. It does not mind the case of names.
-/// `None` for `null`.
 fn from_json(value: &[u8]) -> core::result::Result<Option<Fields>, String> {
-    let value = gojson::on_large_stack(value.len(), || gojson::parse(value))?;
-    let mut fields = Fields::default();
-    let mut error = None;
-    match &value.kind {
-        Kind::Null => return Ok(None),
-        Kind::Object(members) => {
-            for (key, value) in members {
-                let named = FIELDS.iter().zip(&mut fields);
-                let Some((name, field)) = named
-                    .into_iter()
-                    .find(|(name, _)| gostr::equal_fold(name, key))
-                else {
-                    // Go reads the rest before it returns the first error.
-                    let unknown = || format!("json: unknown field {}", gostr::quote(key));
-                    error.get_or_insert_with(unknown);
-                    continue;
-                };
-                match &value.kind {
-                    Kind::Null => {}
-                    Kind::String(text) => {
-                        *field = gostr::from_go_bytes(text.as_bytes()).into_owned();
-                    }
-                    other => {
-                        error.get_or_insert_with(|| {
-                            format!(
-                                "json: cannot unmarshal {} into Go struct field \
-                                 {JSON_TYPE}.{name} of type string",
-                                other.type_name()
-                            )
-                        });
-                    }
-                }
-            }
-        }
-        other => {
-            error = Some(format!(
-                "json: cannot unmarshal {} into Go value of type types.{JSON_TYPE}",
-                other.type_name()
-            ));
-        }
-    }
-    error.map_or(Ok(Some(fields)), Err)
+    PacketData::decode_for(crate::ibc::HOST, value).map(|packet| {
+        packet.map(|data| {
+            [
+                data.denom,
+                data.amount,
+                data.sender,
+                data.receiver,
+                data.memo,
+            ]
+        })
+    })
 }
 
-/// Takes a varint off the front.
+/// Use the streaming decoder so ten continuation bytes count as
+/// overflow immediately, as in Go's protowire.ConsumeVarint.
 fn varint(bytes: &mut &[u8]) -> core::result::Result<u64, &'static str> {
-    let mut value = 0;
-    for index in 0..10 {
-        let (&byte, rest) = bytes.split_first().ok_or("unexpected EOF")?;
-        *bytes = rest;
-        if index == 9 && byte > 1 {
-            break;
-        }
-        value |= u64::from(byte & 0x7f) << (7 * index);
-        if byte < 0x80 {
-            return Ok(value);
-        }
-    }
-    Err("proto: variable length integer overflow")
+    use go_compat_binary::ReadError;
+
+    go_compat_binary::read_uvarint(|| {
+        Ok::<_, core::convert::Infallible>(bytes.split_off_first().copied())
+    })
+    .map(|(value, _)| value)
+    .map_err(|failure| match failure.error {
+        ReadError::Eof | ReadError::UnexpectedEof => "unexpected EOF",
+        ReadError::Overflow => "proto: variable length integer overflow",
+        ReadError::Reader(never) => match never {},
+    })
 }
 
 /// Protobuf without other fields: `RejectUnknownFieldsStrict` and `Unmarshal`.
@@ -317,6 +279,59 @@ mod tests {
             let (data, amount) = decode(value, VERSION, encoding).unwrap();
             assert_eq!(data, expected, "{encoding}");
             assert_eq!(amount.to_string(), "42");
+        }
+    }
+
+    /// v10 preserves field order and emits a JSON escape per invalid Go byte.
+    #[test]
+    fn json_omits_empty_memo_and_preserves_go_byte_boundaries() {
+        let data = PacketData {
+            denom: "uatom".into(),
+            amount: "1".into(),
+            sender: "alice".into(),
+            receiver: gostr::from_go_bytes(b"a\xff<").into_owned(),
+            memo: String::new(),
+        };
+        let expected =
+            br#"{"denom":"uatom","amount":"1","sender":"alice","receiver":"a\ufffd\u003c"}"#;
+        assert_eq!(encode(&data, JSON).unwrap(), expected);
+    }
+
+    #[test]
+    fn protobuf_lengths_follow_the_tenth_byte_boundary() {
+        // ibc-go v10.7.0 accepts a non-minimal denom length, memo length
+        // or denom tag, then validates the same transfer packet.
+        for bytes in [
+            b"\x0a\x85\x00uatom\x12\x011\x1a\x01s\x22\x01r\x2a\x01m",
+            b"\x0a\x05uatom\x12\x011\x1a\x01s\x22\x01r\x2a\x81\x00m",
+            b"\x8a\x00\x05uatom\x12\x011\x1a\x01s\x22\x01r\x2a\x01m",
+        ] {
+            let (data, amount) = decode(bytes, VERSION, PROTOBUF).unwrap();
+            assert_eq!(data.denom, "uatom");
+            assert_eq!(amount.to_string(), "1");
+            assert_eq!(data.sender, "s");
+            assert_eq!(data.receiver, "r");
+            assert_eq!(data.memo, "m");
+        }
+
+        // A tag failure and a length failure have different SDK context.
+        assert_eq!(from_protobuf(&[0x80; 10]).unwrap_err(), "invalid length");
+        let context = r#"could not consume field value for tagNum: 1, wireType: "bytes"; "#;
+        for (width, last, error) in [
+            (0, 0, "unexpected EOF"),
+            (9, 0x80, "unexpected EOF"),
+            (10, 0x80, "proto: variable length integer overflow"),
+            (10, 0x02, "proto: variable length integer overflow"),
+        ] {
+            let mut input = vec![0x0a];
+            if width > 0 {
+                input.resize(width, 0x80);
+                input.push(last);
+            }
+            assert_eq!(
+                from_protobuf(&input).unwrap_err(),
+                format!("{context}{error}")
+            );
         }
     }
 

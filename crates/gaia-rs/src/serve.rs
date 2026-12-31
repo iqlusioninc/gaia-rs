@@ -221,6 +221,9 @@ impl Node {
 
     fn offer(&self, offer: RequestOfferSnapshot) -> Result<response_offer_snapshot::Result> {
         use response_offer_snapshot::Result as Answer;
+        if offer.app_hash.len() != 32 {
+            return Ok(Answer::Reject);
+        }
         let Some(snapshot) = offer.snapshot else {
             return Ok(Answer::Reject);
         };
@@ -240,7 +243,7 @@ impl Node {
             hash: snapshot.hash,
             metadata: snapshot.metadata,
         };
-        Ok(match Incoming::new(&self.dir, offered)? {
+        Ok(match Incoming::for_empty_node(&self.dir, offered)? {
             Ok(new) => {
                 println!("receiving a snapshot of {height} in {chunks} chunks");
                 *incoming = Some((new, offer.app_hash));
@@ -261,10 +264,10 @@ impl Node {
         use response_apply_snapshot_chunk::Result as Answer;
         let mut receiving = self.incoming.lock().unwrap_or_else(PoisonError::into_inner);
         let (incoming, _) = receiving.as_mut().context("no snapshot was accepted")?;
-        let answer = match incoming.add(&chunk.chunk)? {
+        let answer = match incoming.add_at(chunk.index, &chunk.chunk)? {
             Added::More => Answer::Accept,
             Added::Wrong => {
-                eprintln!("chunk {} has another hash", chunk.index);
+                eprintln!("invalid snapshot chunk {}", chunk.index);
                 return Ok(ResponseApplySnapshotChunk {
                     result: Answer::Retry.into(),
                     refetch_chunks: vec![chunk.index],
@@ -272,7 +275,7 @@ impl Node {
                 });
             }
             Added::Last => {
-                let (incoming, app_hash) = receiving.take().context("no snapshot")?;
+                let (mut incoming, app_hash) = receiving.take().context("no snapshot")?;
                 let started = Instant::now();
                 match incoming.restore(&app_hash, &STORES_V29) {
                     Ok(restored) => {
