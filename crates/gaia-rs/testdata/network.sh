@@ -1,9 +1,11 @@
 #!/bin/bash
 # A network of two validators of gaiad v29.2.1 and two of gaia-rs that goes on from the
-# Hub's state. Sends transactions to all of them, kills one of each kind, and compares
-# all blocks and results.
+# Hub's state. Restarts one validator of each kind, then stops the other two
+# together. Checks the halt and recovery, all blocks and all transaction results.
 #
-#   network.sh <gaiad> <gaia-rs> <directory> <first height>
+#   network.sh <gaiad> <gaia-rs> <directory> <first height> [--soak]
+#
+# --soak spreads 512 bank transfers across several minutes instead of a burst of 40.
 #
 # The directory must have:
 #   nodes   from `forkhub <home of gaiad> nodes 4` (forkhub.go, built in Gaia's module)
@@ -12,6 +14,14 @@
 # It gets `run`, with copies of the states. Files that never change are linked.
 set -u
 umask 077
+if [ "$#" -eq 4 ]; then
+  sends=40
+elif [ "$#" -eq 5 ] && [ "$5" = --soak ]; then
+  sends=512
+else
+  echo "usage: $0 <gaiad> <gaia-rs> <directory> <first height> [--soak]" >&2
+  exit 2
+fi
 gaiad=$1 gaia_rs=$2 dir=$3 first=$4
 here=$(dirname "$(realpath "$0")")
 forkhub=${FORKHUB:-forkhub}
@@ -100,12 +110,28 @@ tx() { # user, node, arguments; the expected result is in `code`
     -s "${sequences[u]}" --gas "${gas:-900000}" --fees 60000uatom -y -o json 2>&1)
   if grep -q '"code":0' <<< "$out"; then
     sequences[u]=$((sequences[u] + 1))
-    echo "$(grep -o '"txhash":"[^"]*"' <<< "$out" | cut -d'"' -f4) ${code:-0} $*" >> "$dir/run/sent"
+    txhash=$(grep -o '"txhash":"[^"]*"' <<< "$out" | cut -d'"' -f4)
+    [[ $txhash =~ ^[a-fA-F0-9]{64}$ ]] || fail "missing transaction hash from $n"
+    echo "$txhash ${code:-0} $*" >> "$dir/run/sent"
   else
     fail "$n refused $*: $(grep -e '^Error' -e raw_log <<< "$out" | cut -c1-500)"
   fi
 }
-kill_node() { kill -9 "${pids[$1]}"; wait "${pids[$1]}" 2>/dev/null; }
+wait_tx() { # node, transaction hash
+  local url deadline=$((SECONDS + 60))
+  url="http://$(rpc "$1")/tx?hash=0x$2"
+  while ((SECONDS < deadline)); do
+    curl -s -m 2 "$url" | grep -q '"tx_result"' && return
+    sleep 0.2
+  done
+  fail "node $1 did not index transaction $2"
+}
+kill_node() {
+  local i=$1
+  kill -9 "${pids[i]}" || fail "could not stop node $i"
+  wait "${pids[i]}" 2>/dev/null || true
+  unset 'pids[i]'
+}
 
 for i in 0 1 2 3; do start $i; done
 for i in 0 1 2 3; do until_height $i $((first + 1)); done
@@ -123,8 +149,15 @@ END
 proposal=$("$gaiad" q gov proposals --home "$cli" --page-limit 1 --page-reverse -o json \
   --node "tcp://$(rpc 0)" | grep -o '"id": *"[0-9]*"' | grep -o '[0-9]*')
 [ -n "$proposal" ] || fail "no proposals"
-( # One user sends through one node of each kind that stays.
-  for k in $(seq 40); do tx 3 $((k % 2 ? 1 : 3)) bank send "${users[3]}" "${users[0]}" "${k}uatom"; done
+( # Send through the two nodes that stay up during the individual restarts.
+  # Send in bursts. Before switching nodes, wait for the new node to
+  # commit the previous sequence instead of depending on gossip timing.
+  for k in $(seq "$sends"); do
+    node=$(( (k - 1) / 8 % 2 == 0 ? 1 : 3 ))
+    if ((k > 1 && (k - 1) % 8 == 0)); then wait_tx "$node" "$txhash"; fi
+    tx 3 "$node" bank send "${users[3]}" "${users[0]}" "${k}uatom"
+    if [ "$sends" -gt 40 ]; then sleep 0.35; fi
+  done
 ) & load=$!
 gas=3000000 tx 0 0 gov submit-proposal "$dir/run/proposal.json"
 tx 1 1 staking delegate "${validators[0]}" 5000000uatom
@@ -170,9 +203,40 @@ until_height 1 $(($(height 1) + 3))
 start 2
 until_height 2 "$(height 1)"
 heights "2 is back"
-wait $load || fail "user 3 could not go on"
-newest=$(height 1)
-for i in 0 1 2 3; do until_height $i $((newest + 2)); done
+wait "$load" || fail "user 3 could not go on"
+
+# Drain the last transfers before stopping both nodes that accepted them.
+while read -r hash _; do wait_tx 0 "$hash"; done < "$dir/run/sent"
+kill_node 1
+kill_node 3
+# A block signed before the stops can still commit. After that, both
+# surviving RPC servers must answer and neither chain height may advance.
+sleep 4
+rust_height=$(height 0)
+go_height=$(height 2)
+paused=$((rust_height > go_height ? rust_height : go_height))
+[ "$paused" -ge "$first" ] || fail "lost both surviving nodes"
+for i in 0 2; do until_height "$i" "$paused"; done
+heights "without quorum"
+sleep 10
+for i in 0 2; do
+  [ "$(height "$i")" = "$paused" ] || fail "node $i advanced or became unavailable without quorum"
+done
+
+# A third validator must restore progress on its own. Submit a new transfer
+# through the fourth once it catches up and include it in the comparisons.
+start 3
+for i in 0 2 3; do until_height "$i" $((paused + 3)); done
+heights "quorum restored"
+start 1
+until_height 1 $((paused + 3))
+tx 2 1 bank send "${users[2]}" "${users[0]}" 17uatom
+wait_tx 1 "$txhash"
+# Use a height that includes the new transfer. Give all four validators
+# several chances to vote after it before comparing their RPC answers.
+rejoined=$(height 1)
+[ "$rejoined" -ge $((paused + 3)) ] || fail "node 1 did not recover"
+for i in 0 1 2 3; do until_height "$i" $((rejoined + 7)); done
 heights "the end"
 
 while read -r hash expected what; do
@@ -186,4 +250,4 @@ while read -r hash expected what; do
   echo "code $code: $(cut -d' ' -f1,2 <<< "$what")" >> "$dir/run/results"
 done < "$dir/run/sent"
 sort "$dir/run/results" | uniq -c
-python3 -I "$here/compare.py" "$first" "$chain" "$dir/run/sent" "$(rpc 0)" "$(rpc 1)" "$(rpc 2)" "$(rpc 3)"
+python3 -I "$here/compare.py" "$first" "$chain" "$dir/run/sent" "$rejoined" "$(rpc 0)" "$(rpc 1)" "$(rpc 2)" "$(rpc 3)"
