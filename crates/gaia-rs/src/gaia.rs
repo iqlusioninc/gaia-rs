@@ -9,7 +9,10 @@ use ctypes::proto::abci::{
 };
 use gaia_app::{App, Block, Checks};
 
-use crate::{Application, CheckTx, Queries};
+use cosmos_sdk_comet_execution::{Application, BlockContext, CheckTx, Queries};
+
+/// Gaia's checks implement the shared SDK trait through a local adapter.
+struct GaiaChecks(Checks);
 
 /// Gaia v29 with its default configuration.
 #[derive(Debug)]
@@ -69,6 +72,7 @@ impl Application for Gaia {
     fn finalize_block(
         &mut self,
         request: RequestFinalizeBlock,
+        _: BlockContext<'_>,
     ) -> Result<ResponseFinalizeBlock, String> {
         let height = request.height;
         let mut app = self.0.app();
@@ -89,7 +93,9 @@ impl Application for Gaia {
     /// They refuse all until this node executed its first block: before that, Gaia
     /// does not know its height and chain ID, and finds most signatures wrong.
     fn checks(&mut self) -> Result<Arc<dyn CheckTx>, String> {
-        Ok(Arc::new(self.0.app().checks().map_err(|e| e.to_string())?))
+        Ok(Arc::new(GaiaChecks(
+            self.0.app().checks().map_err(|e| e.to_string())?,
+        )))
     }
 
     fn queries(&mut self) -> Arc<dyn Queries> {
@@ -115,8 +121,8 @@ impl Queries for Shared {
     }
 }
 
-impl CheckTx for Checks {
+impl CheckTx for GaiaChecks {
     fn check_tx(&self, tx: &[u8], again: bool) -> Result<ResponseCheckTx, String> {
-        Self::check_tx(self, tx, again).map_err(|e| e.to_string())
+        self.0.check_tx(tx, again).map_err(|e| e.to_string())
     }
 }

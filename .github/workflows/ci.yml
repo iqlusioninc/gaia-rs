@@ -23,11 +23,13 @@ jobs:
           packages = tomllib.loads(Path("Cargo.lock").read_text())["package"]
           for prefix in ("cosmos-sdk-", "go-compat-"):
               sources = {p.get("source", "local") for p in packages if p["name"].startswith(prefix)}
-              if len(sources) != 1:
-                  raise SystemExit(f"Expected one source for {prefix}* crates, found {sorted(sources)}")
+              if len(sources) != 1 or "local" in sources:
+                  raise SystemExit(f"Expected one pinned source for {prefix}* crates, found {sorted(sources)}")
+          wire = {p["source"] for p in packages if "celestia-rs?" in p.get("source", "")}
+          if len(wire) != 1:
+              raise SystemExit(f"Expected one celestia-rs revision, found {sorted(wire)}")
       - run: rustup toolchain install
       - run: cargo fmt --all --check
       - run: cargo clippy --locked --workspace --all-targets
       - run: cargo test --locked -p gaia-state --no-default-features
-      - run: cargo test --locked -p gaia-execution --no-default-features
       - run: cargo test --locked --workspace

@@ -166,7 +166,7 @@ celestia-rs ports Celestia's CometBFT fork. Known differences to handle:
   encoding. `gaia-verify` works around this.
 - Celestia's mempool protocol and app-driven timeouts are not CometBFT's.
 
-`gaia-consensus` replaces the Go process in these steps:
+`cosmos-sdk-comet-consensus` replaces the Go process in these steps:
 
 1. The round state machine of CometBFT v0.38.27, without I/O. **Done**: with
    random messages, many of them wrong, it gets the states, votes, timeouts, log
@@ -178,7 +178,7 @@ celestia-rs ports Celestia's CometBFT fork. Known differences to handle:
    crashes. In a second test, four validators crash at random points of what they
    do.
 3. Validating, making, storing and executing blocks with `gaia-app`, and evidence.
-   **Done** (`gaia-execution`): on recorded random chains it accepts and refuses
+   **Done** (`cosmos-sdk-comet-execution`): on recorded random chains it accepts and refuses
    the blocks that CometBFT v0.38.27 does, and makes the same ones, with the same
    requests to the application, states and databases. A crash at any write leaves
    nothing that it cannot continue from. `gaia-rs sync` executed the Hub's blocks
@@ -187,16 +187,16 @@ celestia-rs ports Celestia's CometBFT fork. Known differences to handle:
    same hashes.
 4. The reactors for consensus, the mempool, evidence, block sync and state sync,
    on the network stack of celestia-rs. All but state sync are
-   there (`gaia-network`). On one machine, a CometBFT v0.38.27 node
+   there (`cosmos-sdk-comet-network`). On one machine, a CometBFT v0.38.27 node
    gave `gaia-rs sync` 200 of the Hub's blocks, and another one got them from
-   it. Two CometBFT nodes and two of `gaia-network`, with a small application,
+   it. Two CometBFT nodes and two of `cosmos-sdk-comet-network`, with a small application,
    agree on blocks while any one of them is killed and restarted, and
    transactions that users send to one of them get into one block each, except the
    last ones that a killed node had. In such a network, nodes that only know one
    other find the rest, evidence passes from each kind to the other, and blocks get
    it when a validator's key is used twice. With 400 recorded series of random
    transactions and blocks, the mempool does what CometBFT's does. The RPC server
-   (`gaia-rpc`) answers 964 recorded requests and 38 WebSocket messages as CometBFT
+   (`cosmos-sdk-comet-rpc`) answers 964 recorded requests and 38 WebSocket messages as CometBFT
    does, byte for byte. With 200 of the Hub's blocks, it also sent the same events to
    subscribers. It has no TLS, CORS, gRPC or unsafe routes.
 5. A node that follows mainnet, and test networks together with Go nodes.
