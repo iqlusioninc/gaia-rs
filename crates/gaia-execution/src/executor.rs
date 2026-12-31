@@ -18,6 +18,18 @@ use nodestore::State;
 use crate::rules;
 use crate::stores::Stores;
 
+/// Block data available to an in-process application in addition to ABCI.
+/// The sets belong to this block even during recovery of an older height.
+#[derive(Clone, Copy, Debug)]
+pub struct BlockContext<'a> {
+    /// The block whose transactions are being executed.
+    pub block: &'a ctypes::Block,
+    /// The set that signed the parent, empty at the initial height.
+    pub last_validators: &'a ValidatorSet,
+    /// The set responsible for this block.
+    pub validators: &'a ValidatorSet,
+}
+
 /// The state machine that blocks are for. After an error, the node stops.
 pub trait Application {
     /// The height and app hash of the last block that was committed.
@@ -35,6 +47,16 @@ pub trait Application {
         &mut self,
         request: RequestFinalizeBlock,
     ) -> Result<ResponseFinalizeBlock, String>;
+
+    /// Executes with the full header and validator sets. By default, pass
+    /// through the same ABCI request that an external application receives.
+    fn finalize_with_context(
+        &mut self,
+        request: RequestFinalizeBlock,
+        _context: BlockContext<'_>,
+    ) -> Result<ResponseFinalizeBlock, String> {
+        self.finalize_block(request)
+    }
 
     /// Saves the state after the block that was executed (`Commit`). Returns the
     /// first height whose block is still needed, or 0 to keep all.
@@ -248,11 +270,12 @@ fn finalize(
     state: &State,
     block: &Proposed,
     last_validators: &ValidatorSet,
+    validators: &ValidatorSet,
 ) -> Result<ResponseFinalizeBlock, String> {
     let decided_last_commit = Some(last_commit(state, block, last_validators)?);
     let hash = block.hash().to_vec();
     let block = block.block();
-    let response = app.finalize_block(RequestFinalizeBlock {
+    let request = RequestFinalizeBlock {
         txs: block.data.txs.iter().map(|tx| tx.0.clone()).collect(),
         decided_last_commit,
         misbehavior: evidence_list_to_abci(&block.evidence.evidence),
@@ -262,7 +285,13 @@ fn finalize(
         next_validators_hash: block.header.next_validators_hash.clone(),
         proposer_address: block.header.proposer_address.clone(),
         ..RequestFinalizeBlock::default()
-    })?;
+    };
+    let context = BlockContext {
+        block,
+        last_validators,
+        validators,
+    };
+    let response = app.finalize_with_context(request, context)?;
     let (txs, results) = (block.data.txs.len(), response.tx_results.len());
     if txs != results {
         return Err(format!("{results} results for {txs} transactions"));
@@ -357,7 +386,9 @@ impl<A: Application, T: Transactions> Executor<A, T> {
                 validators.map_err(error)?
             };
             tracing::info!(height = next, "executing a block again");
-            app_hash = finalize(&mut self.app, &self.state, &block, &validators)?.app_hash;
+            let current = self.stores.validators(next)?;
+            app_hash =
+                finalize(&mut self.app, &self.state, &block, &validators, &current)?.app_hash;
             self.app.commit()?;
             (height, next) = (next, next + 1);
         }
@@ -399,7 +430,13 @@ impl<A: Application, T: Transactions> Executor<A, T> {
     /// [`Self::open`] continues.
     fn execute(&mut self, id: BlockId, block: &Proposed) -> Result<(), String> {
         let validators = &self.state.last_validators;
-        let response = finalize(&mut self.app, &self.state, block, validators)?;
+        let response = finalize(
+            &mut self.app,
+            &self.state,
+            block,
+            validators,
+            &self.state.validators,
+        )?;
         let block_ = block.block();
         let height = block_.header.height;
         self.stores

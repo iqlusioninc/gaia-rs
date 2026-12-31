@@ -11,11 +11,15 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = ["gaia"]
+gaia = ["dep:gaia-app"]
+
 [dependencies]
 celestia-core-proto.workspace = true
 ctypes.workspace = true
 evidence.workspace = true
-gaia-app.workspace = true
+gaia-app = { workspace = true, optional = true }
 gaia-consensus.workspace = true
 hex.workspace = true
 kvdb.workspace = true

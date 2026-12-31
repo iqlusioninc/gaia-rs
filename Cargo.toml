@@ -87,7 +87,7 @@ privval = { git = "https://github.com/zmanian/celestia-rs", rev = "571e3ca75d66b
 rpc = { git = "https://github.com/zmanian/celestia-rs", rev = "571e3ca75d66b4e44d198abf09c3b73f209b3948", default-features = false }
 gaia-app = { path = "crates/gaia-app" }
 gaia-consensus = { path = "crates/gaia-consensus" }
-gaia-execution = { path = "crates/gaia-execution" }
+gaia-execution = { path = "crates/gaia-execution", default-features = false }
 gaia-network = { path = "crates/gaia-network" }
 gaia-rpc = { path = "crates/gaia-rpc" }
 gaia-state = { path = "crates/gaia-state" }
