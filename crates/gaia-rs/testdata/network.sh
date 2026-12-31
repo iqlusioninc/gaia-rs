@@ -11,10 +11,13 @@
 #   rust    the same state for gaia-rs, after `cargo run -p gaia-state --example change`
 # It gets `run`, with copies of the states. Files that never change are linked.
 set -u
+umask 077
 gaiad=$1 gaia_rs=$2 dir=$3 first=$4
 here=$(dirname "$(realpath "$0")")
 forkhub=${FORKHUB:-forkhub}
-chain=gaia-rs-test-1
+# Keep signatures scoped to the disposable chain in this fixture.
+chain=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["chain_id"])' "$dir/nodes/genesis.json") || exit 1
+[[ "$chain" =~ ^gaia-rs-[a-zA-Z0-9_.-]+$ ]] || { echo "expected a gaia-rs test chain"; exit 1; }
 export NO_PROXY=127.0.0.1 no_proxy=127.0.0.1
 [ ! -e "$dir/run" ] || { echo "$dir/run exists"; exit 1; }
 
@@ -93,7 +96,7 @@ tx() { # user, node, arguments; the expected result is in `code`
   local u=$1 n=$2 out
   shift 2
   out=$("$gaiad" tx "$@" --from "u$u" --home "$cli" --keyring-backend test \
-    --chain-id $chain --node "tcp://$(rpc "$n")" --offline -a "${accounts[u]}" \
+    --chain-id "$chain" --node "tcp://$(rpc "$n")" --offline -a "${accounts[u]}" \
     -s "${sequences[u]}" --gas "${gas:-900000}" --fees 60000uatom -y -o json 2>&1)
   if grep -q '"code":0' <<< "$out"; then
     sequences[u]=$((sequences[u] + 1))
@@ -108,7 +111,7 @@ for i in 0 1 2 3; do start $i; done
 for i in 0 1 2 3; do until_height $i $((first + 1)); done
 heights "all started"
 for u in 0 1 2 3; do
-  account=$("$gaiad" q auth account "${users[u]}" --node "tcp://$(rpc 0)" -o json)
+  account=$("$gaiad" q auth account --home "$cli" "${users[u]}" --node "tcp://$(rpc 0)" -o json)
   accounts[u]=$(grep -o '"account_number": *"[0-9]*"' <<< "$account" | grep -o '[0-9]*')
   sequences[u]=0
   [ -n "${accounts[u]}" ] || fail "no account $u: $account"
@@ -117,7 +120,7 @@ done
 cat > "$dir/run/proposal.json" << END
 {"messages": [], "metadata": "A test", "deposit": "500000000uatom", "title": "A test", "summary": "A test"}
 END
-proposal=$("$gaiad" q gov proposals --page-limit 1 --page-reverse -o json \
+proposal=$("$gaiad" q gov proposals --home "$cli" --page-limit 1 --page-reverse -o json \
   --node "tcp://$(rpc 0)" | grep -o '"id": *"[0-9]*"' | grep -o '[0-9]*')
 [ -n "$proposal" ] || fail "no proposals"
 ( # One user sends through one node of each kind that stays.
@@ -143,7 +146,23 @@ heights "0 is back"
 kill_node 2
 heights "killed 2"
 tx 1 0 distribution withdraw-rewards "${validators[0]}"
-tx 0 1 tokenfactory mint "1000factory/${users[0]}/test"
+denom="factory/${users[0]}/test"
+tx 0 1 tokenfactory mint "1000$denom"
+until_height 1 $(($(height 1) + 2))
+tx 0 1 tokenfactory mint-to "${users[1]}" "29$denom"
+tx 0 1 tokenfactory burn "11$denom"
+code=11 tx 0 1 tokenfactory burn-from "${users[0]}" "2$denom"
+code=3 tx 2 3 tokenfactory burn-from "${users[0]}" "1$denom"
+until_height 1 $(($(height 1) + 2))
+tx 0 1 tokenfactory modify-metadata "$denom" gtest "Initial display" 6
+tx 0 1 tokenfactory change-admin "$denom" "${users[1]}"
+until_height 1 $(($(height 1) + 2))
+# The old admin can no longer change metadata or transfer authority.
+code=3 tx 0 1 tokenfactory modify-metadata "$denom" gold "Former admin" 3
+code=3 tx 0 1 tokenfactory change-admin "$denom" "${users[2]}"
+tx 1 1 tokenfactory modify-metadata "$denom" gnew "New display" 9
+tx 1 1 tokenfactory mint "53$denom"
+until_height 1 $(($(height 1) + 2))
 tx 2 3 ibc-transfer transfer transfer channel-141 \
   osmo1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqmcn030 5uatom
 code=5 tx 1 0 bank send "${users[1]}" "${users[2]}" 999999999999999uatom # too much
@@ -167,4 +186,4 @@ while read -r hash expected what; do
   echo "code $code: $(cut -d' ' -f1,2 <<< "$what")" >> "$dir/run/results"
 done < "$dir/run/sent"
 sort "$dir/run/results" | uniq -c
-python3 -I "$here/compare.py" "$first" "$(rpc 0)" "$(rpc 1)" "$(rpc 2)" "$(rpc 3)"
+python3 -I "$here/compare.py" "$first" "$chain" "$dir/run/sent" "$(rpc 0)" "$(rpc 1)" "$(rpc 2)" "$(rpc 3)"

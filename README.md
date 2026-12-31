@@ -26,18 +26,17 @@ installing its database can accept the identical offer again. It checks
 the incoming chunks and restores the published files against the trusted
 app hash. A different offer at that height cannot displace the dump.
 
-**Status: early.** Today this verifies blocks read from an untrusted RPC server,
-restores the Hub's state from a snapshot, and executes blocks with the more
-common transactions, including calls of CosmWasm contracts. It does **not**
-find other nodes by itself, and is not ready to validate. Do not use it to
-secure funds.
+**Experimental.** The node verifies blocks from untrusted RPC servers,
+restores Hub snapshots and executes common transactions, including CosmWasm
+calls. It can discover peers and participate in isolated Hub test networks.
+Do not use it to secure funds.
 
 ## What works
 
 - **`follow`** verifies every block after a trusted header: the validator
   signatures, that the block encodes to the part set they signed, and the
   roots of its transactions, last commit, evidence, transaction results and
-  consensus params. The [shared verifier](https://github.com/iqlusioninc/cosmos-sdk-rs/tree/75a532c50a0f95c32ee1ab30990cc165757e4d65/crates/comet)
+  consensus params. The [shared verifier](https://github.com/iqlusioninc/cosmos-sdk-rs/tree/32a6cf2df9df931e3c89e5b81888a8eeef292332/crates/comet)
   receives Gaia's chain ID, 21-day unbonding period and local trust
   settings. The Hub default trusts a header for 14 days.
 - **`stores`** proves the root of each of Gaia v29's 25 stores and rebuilds the
@@ -60,7 +59,7 @@ secure funds.
   transactions of blocks to propose as Gaia does. Do not validate with it: that
   is not tested.
 - **`gaia_verify::state::get`** reads one key with a proof that it is present
-  or absent. The [shared query reader](https://github.com/iqlusioninc/cosmos-sdk-rs/tree/75a532c50a0f95c32ee1ab30990cc165757e4d65/crates/query)
+  or absent. The [shared query reader](https://github.com/iqlusioninc/cosmos-sdk-rs/tree/32a6cf2df9df931e3c89e5b81888a8eeef292332/crates/query)
   checks the response height and key, the IAVL operation and the multistore
   commitment. Gaia selects the complete store list and verifies the signed header.
   The verifier rebuilds the app hash from those roots without mounting
@@ -135,7 +134,9 @@ for test networks so far.
 `gaia-rs start --genesis genesis.json --state state` runs a node of another network that
 goes on from the Hub's state, with the same options. The genesis file has the app hash
 of the state. `crates/gaia-rs/testdata/network.sh` makes such a network of two `gaiad` and
-two gaia-rs validators.
+two gaia-rs validators. It restarts one validator of each kind, compares every
+block and its results, and checks that all four validators proposed blocks
+and each submitted transaction appears exactly once.
 
 Or let a CometBFT node execute new blocks with it. In the home directory of a
 Go node that has no blocks, set `rpc_servers`, `trust_height` and `trust_hash`
@@ -178,21 +179,10 @@ The tests replay recorded mainnet answers and restore small generated
 snapshots, both intact and tampered with. `scripts/record-fixture.py` makes a
 new recording.
 
-To compare consensus with CometBFT v0.38.27, build the Go validator
-following the instructions in `crates/gaia-network/testdata/validator.go`.
-Pass its path and a new directory to the loopback test.
-
-```sh
-cargo build --locked -p gaia-network --example validator
-bash crates/gaia-network/testdata/mixed.sh target/debug/examples/validator /path/to/go-validator /path/to/new-directory
-```
-
-This test runs a small application, restarts validators and temporarily
-removes quorum. After stopping the nodes it checks the app hash at each
-common height against both Rust databases and the Go execution logs.
-The next header commits the previous height's app hash. Use
-`target/debug/examples/validator -check-mixed /path/to/new-directory`
-to repeat the comparison on the stopped nodes. The separate
+Gaia uses the shared `cosmos-sdk-rs` Comet crates for consensus, execution,
+networking and RPC. See the SDK's
+[instructions for running a CometBFT node](https://github.com/iqlusioninc/cosmos-sdk-rs#running-a-cometbft-node)
+for the mixed Go and Rust validator test. Gaia's own
 `crates/gaia-rs/testdata/network.sh` test runs the Hub application.
 
 ## License

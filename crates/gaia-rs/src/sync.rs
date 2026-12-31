@@ -7,14 +7,14 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow, ensure};
 use consensus::FileWal;
+use cosmos_sdk_comet_consensus::{Blocks as _, Proposed};
+use cosmos_sdk_comet_execution::{
+    Application as _, Config, Executor, Stores, after_snapshot, at_genesis,
+};
+use cosmos_sdk_comet_network::{Discovery, Mempool, Node, NodeKey, Role};
+use cosmos_sdk_comet_rpc::{Index, Server};
 use ctypes::PubKey;
 use gaia_app::App;
-use gaia_consensus::{Blocks as _, Proposed};
-use gaia_execution::{
-    Application as _, Config, Executor, Gaia, Stores, after_snapshot, at_genesis,
-};
-use gaia_network::{Discovery, Mempool, Node, NodeKey, Role};
-use gaia_rpc::{Index, Server};
 use gaia_verify::CHAIN_ID;
 use gaia_verify::chain::{now, signed_block};
 use gaia_verify::source::{self, Source};
@@ -22,6 +22,7 @@ use gaia_verify::state::STORES_V29;
 use nodestore::GenesisDoc;
 use privval::{FilePv, PrivValidator as _};
 
+use crate::gaia::Gaia;
 use crate::{FAILURES_MAX, TIP_POLL, Trust};
 
 /// The first block of cosmoshub-4.
@@ -168,11 +169,12 @@ fn from_peers(
     let log = dir.join("consensus");
     std::fs::create_dir_all(&log)?;
     let role = Role {
-        config: gaia_consensus::Config::default(),
+        config: cosmos_sdk_comet_consensus::Config::default(),
         log: Box::new(FileWal::open(log.join("wal"), now()).map_err(|e| anyhow!("{e}"))?),
         signer: signer.map(|signer| Box::new(signer) as _),
     };
-    let config = gaia_network::Config {
+    let config = cosmos_sdk_comet_network::Config {
+        node_version: concat!("gaia-rs-", env!("CARGO_PKG_VERSION")).into(),
         chain_id,
         app_version: executor.state().version.app,
         moniker: peers.moniker,
@@ -197,7 +199,7 @@ fn from_peers(
     // It must stop before the node, whose databases it reads.
     let server = match peers.rpc_listen {
         Some(address) => {
-            let config = gaia_rpc::Config::new(address);
+            let config = cosmos_sdk_comet_rpc::Config::new(address);
             let index = Index::open(dir).map_err(|e| anyhow!(e))?;
             let server = Server::start(config, node.view(), queries, public_key, index)?;
             node.listen(server.listener());
@@ -338,7 +340,7 @@ fn from_rpc(
             Err(e) => {
                 let height = node.state().last_block_height + 1;
                 failures += 1;
-                let halted = e.is::<gaia_consensus::Halt>();
+                let halted = e.is::<cosmos_sdk_comet_consensus::Halt>();
                 ensure!(!halted && failures < FAILURES_MAX, "block {height}: {e:#}");
                 eprintln!("block {height}: {e:#} (attempt {failures})");
                 std::thread::sleep(TIP_POLL);

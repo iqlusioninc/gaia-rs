@@ -1,5 +1,6 @@
 //! `gaia-rs`: follows the Cosmos Hub over RPC and verifies what it reads.
 
+mod gaia;
 mod serve;
 mod sync;
 
