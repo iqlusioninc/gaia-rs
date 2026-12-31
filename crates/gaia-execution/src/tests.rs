@@ -261,6 +261,24 @@ impl Application for App {
         Ok(true)
     }
 
+    fn finalize_with_context(
+        &mut self,
+        request: RequestFinalizeBlock,
+        context: crate::BlockContext<'_>,
+    ) -> Result<ResponseFinalizeBlock, String> {
+        let header = &context.block.header;
+        assert_eq!(request.height, header.height);
+        assert_eq!(context.validators.hash(), header.validators_hash);
+        let votes = &request.decided_last_commit.as_ref().unwrap().votes;
+        assert_eq!(votes.len(), context.last_validators.size());
+        for (vote, validator) in votes.iter().zip(&context.last_validators.validators) {
+            let signer = vote.validator.as_ref().unwrap();
+            assert_eq!(signer.address, validator.address);
+            assert_eq!(signer.power, validator.voting_power);
+        }
+        self.finalize_block(request)
+    }
+
     fn finalize_block(
         &mut self,
         request: RequestFinalizeBlock,

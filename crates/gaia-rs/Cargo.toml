@@ -20,7 +20,7 @@ consensus.workspace = true
 ctypes.workspace = true
 gaia-app.workspace = true
 gaia-consensus.workspace = true
-gaia-execution.workspace = true
+gaia-execution = { workspace = true, features = ["gaia"] }
 gaia-network.workspace = true
 gaia-rpc.workspace = true
 gaia-state.workspace = true
