@@ -183,7 +183,14 @@ Gaia uses the shared `cosmos-sdk-rs` Comet crates for consensus, execution,
 networking and RPC. See the SDK's
 [instructions for running a CometBFT node](https://github.com/iqlusioninc/cosmos-sdk-rs#running-a-cometbft-node)
 for the mixed Go and Rust validator test. Gaia's own
-`crates/gaia-rs/testdata/network.sh` test runs the Hub application.
+`crates/gaia-rs/testdata/network.sh` test runs the Hub application on
+a disposable fork. It restarts both kinds of validator, checks that two
+validators cannot advance the chain and that a third restores progress,
+then submits a transfer through the last validator to rejoin. It requires
+all four to sign blocks after recovery. It compares every block and
+result and checks that each submitted transaction appears exactly once.
+Add `--soak` to pace 512 bank transfers over several minutes.
+Use the test keys from `forkhub` only on this isolated network.
 
 ## License
 
